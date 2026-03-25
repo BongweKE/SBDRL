@@ -131,3 +131,89 @@ compute_fddr_mbd
  function to apply a rolling min-max scaling across a dynamic window of window * n_curves. This ensures that the MBD score is naturally distributed between 0 and 1 relative to recent historical market behavior, allowing 1.0 to constantly represent the most currently typical price action.
 Reduce Curve Volatility (MBD Score Extraction): Swapped out the individual Z-score normalization of each rolling window curve before calculating Modified Band Depth (MBD). Instead, the MBD formula now directly compares the actual fractionally differenced sequences (Close_fd), removing unwanted volatility and signal loss that individual normalization introduced.
 Breadcrumb Calibration: Lowered the standard of excellence for the RL Agent inside SilverBulletEnvV4._compute_potential. The POTENTIAL_FVG_BONUS requirement uses the newly bounded MBD, scaling trigger logic down from 0.6 to 0.4, thereby rewarding exploration earlier based on relative (not absolute) typicality.
+
+
+###################################################################3
+
+1. Critic Blindness & Hyperparameters:
+
+DOL_REWARD_SCALE is now 1.0 (down from 10.0).
+TERMINAL_DOL_BONUS is now 2.0 (down from 20.0).
+N_STEPS is increased to 4096 to give the LSTM a wider horizon.
+The RecurrentPPO model now explicitly includes vf_coef=0.1 to lower the critic learning dominance.
+2. Trader Specific Evaluation Metrics:
+
+Profit Factor, Expectancy per Trade, and the Silver Bullet Hitrate Edge calculations have all been added to run_full_evaluation. The print statements are integrated into the dashboard summary logs at the end of the evaluation.
+
+
+#########################################################################
+
+All Trial 7 updates to break the "Survival Trap" are now fully integrated into the SBDRL_Colab.py file!
+
+Goal-Oriented Terminal State: The environment now grants a massive +100.0 terminal bonus and triggers done=True the moment the price touches the 1H BSL/SSL targets.
+Trajectory-Based Rewards: I removed the dense tick-by-tick NAV noise (nav_return * 1000.0) and replaced it with a macroscopic reward based purely on your realized_return. The agent will now focus on the outcome of the entire trade cycle instead of chasing minute bumps.
+Adaptive Killzones: The out_of_window_steps penalty now explicitly checks if self.unrealized_pnl <= 0.0. Profitable trend-following trades will no longer be punished just for crossing beyond the killzone window.
+Trader Metric Alignment: The updated structured trades list logic has been built into run_full_evaluation. It precisely detects entries, closures, and trade reversals seamlessly, bringing absolute perfection to your Hitrate and R/R data in the terminal outputs.
+
+
+##############################################################################
+
+Strict DoL Architecture Implementation Walkthrough
+The 
+SBDRL_Colab.py
+ agent environment has been fully upgraded to focus on the Level-Relative State Space with Unrestricted Exits and Binary Success Rewards.
+
+Here is what was changed across the pipeline:
+
+1. News Impact Volatility Mask
+Location: Stage 2 (
+load_and_clean_data
+)
+
+Integrated 
+news.csv
+ directly from the raw GitHub URL.
+Created a News_Impact binary flag that marks rows falling in the 45-minute Volatility Window (15 minutes prior to 30 minutes post 08:30 AM EST news events like NFP, CPI, PPI).
+2. Timezone Normalization
+Location: Stage 2 & Stage 4
+
+Removed all tz_localize and tz_convert pandas function calls to eliminate DeprecationWarning: datetime.datetime.utcnow() errors and ensure the raw naive data is seamlessly treated as EST time without indexing conflicts.
+3. Strict Anchor Levels (HTF DoL Targets)
+Location: Stage 5 & 6 (
+engineer_ict_features
+ & 
+apply_fuzzy_preprocessing
+)
+
+Replaced the arbitrary 1H, 4H, and 1D rolling MTF loops.
+Implemented Priority IV & I: Resampled W-MON and D data to find the Previous Week and Previous Day High/Low, securely shifted to prevent data lookahead.
+Implemented Priority II: Created cumulative max/min anchors specifically mapping the high/low of the Tokyo Session (19:00 - 00:00) and London Session (02:00 - 05:00) using .cummax() bounded chronologically by the session length.
+Maintained Priority III: The 15m Chart MSS and FVG logic for local structure.
+Swapped the ATR distance metric and fuzzy preprocessing to track distances to these precise 4 Anchor structures.
+4. Killzone Entry Masking & Binary Reward Shaping
+Location: Stage 8 (
+SilverBulletEnvV4
+)
+
+Entry Masking: target_pos is forced flat (action = 0) when the In_SB_Window flag is false and the agent is not in holding.
+Unrestricted Playout: Continuity of the 1-minute steps persists universally, allowing the agent to ride positions deep into the afternoon to hit higher timeframe DoL targets.
+Binary Success Rewards: Substituted continuous macro point NAV reward with terminal hits exclusively:
+Weekly High/Low sweep: +50.0
+Daily High/Low sweep: +25.0
+Session Level sweep (London/Tokyo): +10.0
+0.5% Hard Stop out: -10.0
+5. Strict DoL Trader Dashboard Metrics
+Location: Stage 10 (
+run_full_evaluation
+)
+
+Added tracking metrics into the main loop iteration to parse out complete trade sequences seamlessly through the In_SB_Window periods context.
+Configured final stdout to print:
+Profit Factor
+Drawdown to Target (avg_mae), measuring maximum adverse excursion balance before trade completion.
+Expectancy per Session for distinct granular tracking of NY AM, NY PM, and London entry efficiency.
+
+######################################################################################################
+
+
+######################################################################################################
