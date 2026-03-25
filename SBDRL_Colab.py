@@ -143,7 +143,7 @@ CFG = {
 
     # ---- Feature Engineering ----
     "SWING_N":      5,                 # pivot lookback for liquidity pool detection
-    "FVG_CONF_TF":  "15T",            # primary timeframe for FVG
+    "FVG_CONF_TF":  "1T",              # primary timeframe for FVG (Version 12 1m alignment)
     "FDDR_WINDOW":  50,               # rolling window (curves) for MBD
     "FDDR_N_CURVES":60,               # number of historical curves to compare
 
@@ -174,9 +174,9 @@ CFG = {
     # ---- RPPO Hyperparams ----
     "LEARNING_RATE": 5e-5,            # Trial 9: slower learning rate for critic stability
     "N_STEPS":       4096,            # FIX: Version 2 larger buffer (64-batch)
-    "ENT_COEF_START": 0.20,           # FIX: Version 4 entropy decay start
-    "ENT_COEF_END":   0.01,           # FIX: Version 4 entropy decay end
-    "ENT_DECAY_FRAC": 0.5,            # FIX: Version 4 decay over 50% of steps
+    "ENT_COEF_START": 0.30,           # Trial 12: Force short exploration
+    "ENT_COEF_END":   0.01,           # Trial 12: entropy decay end
+    "ENT_DECAY_FRAC": 0.8,            # Trial 12: decay over 80% of steps
     "LSTM_HIDDEN":   256,
     "NET_ARCH":      [256, 128],
     "GAE_LAMBDA":    0.95,
@@ -604,9 +604,16 @@ def engineer_ict_features(df_1m: "pd.DataFrame") -> "pd.DataFrame":
     All HTF features are broadcast to 1-min resolution WITHOUT lookahead.
     """
     ohlc_agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
-    timeframes = {"15m": "15T"}
+    timeframes = {"1m": "1T"}
 
     df_merged = df_1m.copy()
+
+    # Daily Macro Trend Flag (EMA 20/200 crossover)
+    df_1D = df_1m.resample("D").agg(ohlc_agg).dropna()
+    df_1D["EMA_20"] = df_1D["Close"].ewm(span=20, adjust=False).mean()
+    df_1D["EMA_200"] = df_1D["Close"].ewm(span=200, adjust=False).mean()
+    df_1D["Daily_Trend_Flag"] = np.where(df_1D["EMA_20"] > df_1D["EMA_200"], 1, -1)
+    df_merged["Daily_Trend_Flag"] = df_1D["Daily_Trend_Flag"].shift(1).reindex(df_merged.index, method="ffill")
 
     for tf_name, tf_rule in timeframes.items():
         df_htf = df_1m.resample(tf_rule, closed="left", label="left").agg(ohlc_agg).dropna()
@@ -668,21 +675,50 @@ def engineer_ict_features(df_1m: "pd.DataFrame") -> "pd.DataFrame":
     df_merged['BSL_1D'] = df_1m['High'].resample('D').max().shift(1).reindex(df_1m.index, method='ffill')
     df_merged['SSL_1D'] = df_1m['Low'].resample('D').min().shift(1).reindex(df_1m.index, method='ffill')
 
-    # 2. Session Highs/Lows (Priority II)
+    # 2. Session Highs/Lows (Priority II) - Relational Buffer
     hour = df_merged.index.hour
-    london_mask = (hour >= 2) & (hour < 5)
-    tokyo_mask = (hour >= 19)
+    minute = df_merged.index.minute
 
-    df_merged['BSL_London'] = df_merged['High'].where(london_mask).groupby(df_merged.index.date).cummax().ffill()
-    df_merged['SSL_London'] = df_merged['Low'].where(london_mask).groupby(df_merged.index.date).cummin().ffill()
-    df_merged['BSL_Tokyo']  = df_merged['High'].where(tokyo_mask).groupby(df_merged.index.date).cummax().ffill()
-    df_merged['SSL_Tokyo']  = df_merged['Low'].where(tokyo_mask).groupby(df_merged.index.date).cummin().ffill()
+    tokyo_mask = (hour >= 19)
+    london_mask = (hour >= 2) & (hour < 5)
+    am_mask = ((hour == 8) & (minute >= 30)) | ((hour >= 9) & (hour < 12))
+    pm_mask = ((hour == 13) & (minute >= 30)) | ((hour >= 14) & (hour < 16))
+
+    # Tokyo (19:00 - 00:00 EST). Ends at midnight, available for Day T+1
+    t_max = df_merged['High'].where(tokyo_mask).resample('D').max().shift(1)
+    t_min = df_merged['Low'].where(tokyo_mask).resample('D').min().shift(1)
+    df_merged['BSL_Tokyo'] = t_max.reindex(df_merged.index, method='ffill')
+    df_merged['SSL_Tokyo'] = t_min.reindex(df_merged.index, method='ffill')
+
+    # London (02:00 - 05:00). Ends at 05:00
+    l_max = df_merged['High'].where(london_mask).resample('D').max()
+    l_min = df_merged['Low'].where(london_mask).resample('D').min()
+    df_merged['BSL_London'] = l_max.reindex(df_merged.index, method='ffill').where(hour >= 5)
+    df_merged['SSL_London'] = l_min.reindex(df_merged.index, method='ffill').where(hour >= 5)
+    df_merged['BSL_London'] = df_merged['BSL_London'].ffill()
+    df_merged['SSL_London'] = df_merged['SSL_London'].ffill()
+
+    # NY AM (08:30 - 12:00). Ends at 12:00
+    am_max = df_merged['High'].where(am_mask).resample('D').max()
+    am_min = df_merged['Low'].where(am_mask).resample('D').min()
+    df_merged['BSL_NY_AM'] = am_max.reindex(df_merged.index, method='ffill').where(hour >= 12)
+    df_merged['SSL_NY_AM'] = am_min.reindex(df_merged.index, method='ffill').where(hour >= 12)
+    df_merged['BSL_NY_AM'] = df_merged['BSL_NY_AM'].ffill()
+    df_merged['SSL_NY_AM'] = df_merged['SSL_NY_AM'].ffill()
+
+    # NY PM (13:30 - 16:00). Ends at 16:00
+    pm_max = df_merged['High'].where(pm_mask).resample('D').max()
+    pm_min = df_merged['Low'].where(pm_mask).resample('D').min()
+    df_merged['BSL_NY_PM'] = pm_max.reindex(df_merged.index, method='ffill').where(hour >= 16)
+    df_merged['SSL_NY_PM'] = pm_min.reindex(df_merged.index, method='ffill').where(hour >= 16)
+    df_merged['BSL_NY_PM'] = df_merged['BSL_NY_PM'].ffill()
+    df_merged['SSL_NY_PM'] = df_merged['SSL_NY_PM'].ffill()
 
     # --- ATR-Normalized Distances ---
     atr = df_merged["ATR_14"].replace(0, np.nan).ffill()
     
     # Anchor Levels
-    for anchor in ["1W", "1D", "London", "Tokyo"]:
+    for anchor in ["1W", "1D", "London", "Tokyo", "NY_AM", "NY_PM"]:
         df_merged[f"Dist_BSL_{anchor}"] = (df_merged[f"BSL_{anchor}"] - df_merged["Close"]) / atr
         df_merged[f"Dist_SSL_{anchor}"] = (df_merged["Close"] - df_merged[f"SSL_{anchor}"]) / atr
 
@@ -717,8 +753,8 @@ def engineer_ict_features(df_1m: "pd.DataFrame") -> "pd.DataFrame":
         print(f"  [{tf}] Bull Sweeps: {bs:,}  Bear Sweeps: {bes:,}  "
               f"Bull MSS: {(mss>0).sum():,}  Bear MSS: {(mss<0).sum():,}")
 
-    print("\n  Sample ICT feature statistics (15m timeframe):")
-    sample_cols = [c for c in df_merged.columns if "15m" in c and "Dist" in c][:4]
+    print("\n  Sample ICT feature statistics (1m timeframe):")
+    sample_cols = [c for c in df_merged.columns if "1m" in c and "Dist" in c][:4]
     print(df_merged[sample_cols].describe().round(3).to_string())
     print("=" * 65)
 
@@ -736,89 +772,23 @@ df_ict = engineer_ict_features(df_temporal)
 
 def apply_fuzzy_preprocessing(df: "pd.DataFrame") -> "pd.DataFrame":
     """
-    Converts ATR-normalized distances into fuzzy membership values.
-    Membership functions:
-      - Very_Close (zmf)     : 0–1 ATR   → price is sweeping/mitigating level
-      - Optimal   (trimf)    : 0.5–4 ATR → in the golden execution zone
-      - Far       (smf)      : >3 ATR    → level not yet relevant
-    If skfuzzy is unavailable, falls back to sigmoid-based approximations.
+    (REMOVED IN VERSION 10) 
+    Bypassing fuzzy logic membership in favor of pure ATR-normalized 
+    distances to reduce feature space and eliminate noise.
     """
     df_out = df.copy()
-    timeframes = ["15m", "1W", "1D", "London", "Tokyo"]
-    level_prefixes = ["Dist_BSL", "Dist_SSL", "Dist_BullFVG", "Dist_BearFVG"]
-    cols_to_drop = []
-
-    if FUZZY_AVAILABLE:
-        x = np.arange(0, 20, 0.05)
-        mf_close   = fuzz.zmf(x, 0, 1.0)
-        mf_optimal = fuzz.trimf(x, [0.5, 2.0, 4.0])
-        mf_far     = fuzz.smf(x, 3.0, 8.0)
-
-        def interp(vals):
-            clipped = np.clip(vals.abs().values, 0, 19.9)
-            vc = np.array([fuzz.interp_membership(x, mf_close,   v) for v in clipped])
-            op = np.array([fuzz.interp_membership(x, mf_optimal, v) for v in clipped])
-            fa = np.array([fuzz.interp_membership(x, mf_far,     v) for v in clipped])
-            return vc, op, fa
-    else:
-        # Sigmoid approximations
-        def interp(vals):
-            v = vals.abs().values
-            vc = 1 / (1 + np.exp(5 * (v - 0.5)))        # high near 0
-            op = np.exp(-0.5 * ((v - 2.0) / 1.0) ** 2)  # gaussian around 2
-            fa = 1 / (1 + np.exp(-2 * (v - 4.0)))        # high beyond 4
-            return vc, op, fa
-
-    for tf in timeframes:
-        for prefix in level_prefixes:
-            col = f"{prefix}_{tf}"
-            if col not in df_out.columns:
-                continue
-            base = col.replace("Dist_", "")
-            vc, op, fa = interp(df_out[col])
-            df_out[f"{base}_VeryClose"] = vc.astype(np.float32)
-            df_out[f"{base}_Optimal"]   = op.astype(np.float32)
-            df_out[f"{base}_Far"]       = fa.astype(np.float32)
-            cols_to_drop.append(col)
-
-    # Drop raw distance cols (replaced by fuzzy memberships)
-    raw_level_cols = [c for c in df_out.columns if any(
-        c.startswith(p) and not any(s in c for s in ["VeryClose","Optimal","Far"])
-        for p in ["BSL_","SSL_","Bull_FVG_","Bear_FVG_","Bear_Sweep","Bull_Sweep"]
-    )]
-    cols_to_drop += raw_level_cols
-    cols_to_drop = [c for c in set(cols_to_drop) if c in df_out.columns]
-    df_out.drop(columns=cols_to_drop, inplace=True)
-
+    
+    # Ensure all Distance variables are properly filled without applying fuzzy mem.
     df_out = df_out.ffill().bfill().dropna()
 
     print("\n" + "=" * 65)
-    print("  STAGE 6 COMPLETE — Fuzzy Preprocessing Summary")
+    print("  STAGE 6 COMPLETE — Fuzzy Preprocessing (BYPASSED)")
     print("=" * 65)
-    fuzzy_cols = [c for c in df_out.columns if any(s in c for s in
-                  ["VeryClose","Optimal","Far"])]
-    print(f"  Fuzzy features generated : {len(fuzzy_cols)}")
-    print(f"  Remaining columns        : {len(df_out.columns)}")
-    print(f"  Rows after dropna        : {len(df_out):,}")
-    print(f"  Fuzzy library used       : {'skfuzzy' if FUZZY_AVAILABLE else 'sigmoid approx'}")
-
-    # Visualise a sample membership distribution
-    try:
-        import matplotlib.pyplot as plt
-        sample_cols = [c for c in fuzzy_cols if "BSL_1H" in c][:3]
-        if sample_cols:
-            fig, ax = plt.subplots(figsize=(12, 3))
-            for col in sample_cols:
-                ax.plot(df_out[col].values[:500], lw=1, label=col.split("_")[-1])
-            ax.set_title("BSL 1H Fuzzy Membership Values (first 500 rows)", fontweight="bold")
-            ax.set_ylabel("Membership [0–1]")
-            ax.legend()
-            plt.tight_layout()
-            plt.savefig("models/sb_drl_v4/stage6_fuzzy.png", dpi=120, bbox_inches="tight")
-            plt.show()
-            print("  [SAVED] stage6_fuzzy.png")
-    except Exception as e:
-        print(f"  [WARN] Plot skipped: {e}")
+    print(f"  Fuzzy operations systematically bypassed in Version 10.")
+    print(f"  Total cols remaining    : {len(df_out.columns)}")
+    print(f"  Rows after format       : {len(df_out):,}")
+    print("=" * 65)
+    return df_out
 
     return df_out
 
@@ -1014,7 +984,7 @@ class SilverBulletEnvV4(gym.Env):
         # Identify feature column groups
         fd_cols       = [c for c in df.columns if c.endswith("_fd")]
         ict_sig_cols  = [c for c in df.columns if any(s in c for s in
-                         ["Optimal", "VeryClose", "Far", "MBD", "Dist_"])]
+                         ["Optimal", "VeryClose", "Far", "MBD", "Dist_"])] + ["News_Impact"]
         ict_flag_cols = [c for c in df.columns if any(s in c for s in
                          ["Sweep", "MSS_", "News_Impact"])]
         ict_flag_cols = ict_flag_cols[:16]
@@ -1151,23 +1121,18 @@ class SilverBulletEnvV4(gym.Env):
         }
 
     def _compute_potential(self, row: "pd.Series") -> float:
-        """Φ(s): state desirability for potential-based shaping."""
-        cfg = self.cfg
-        phi = 0.0
-        in_sb = bool(row.get("SB_AM_flag", 0))
-
-        # In AM Silver Bullet window
-        if in_sb:
-            phi += cfg["POTENTIAL_SB_MULT"]
-            # FVG present and MBD is high (good setup)
-            mbd = float(row.get("MBD_score", 0.5))
-            if mbd > 0.4:
-                phi += cfg["POTENTIAL_FVG_BONUS"] * mbd
-            # MSS occurred on 15m
-            mss_15m = row.get("MSS_15m", 0)
-            if mss_15m != 0:
-                phi += cfg["POTENTIAL_MSS_BONUS"]
-
+        """Φ(s): state desirability for potential-based shaping (Version 10 PBRS)."""
+        dists = []
+        for anchor in ["1W", "1D", "London", "Tokyo", "NY_AM", "NY_PM"]:
+            d_bsl = row.get(f"Dist_BSL_{anchor}", np.inf)
+            d_ssl = row.get(f"Dist_SSL_{anchor}", np.inf)
+            if not pd.isna(d_bsl) and d_bsl >= 0: dists.append(d_bsl)
+            if not pd.isna(d_ssl) and d_ssl >= 0: dists.append(d_ssl)
+        
+        min_dist = min(dists) if dists else 1.0
+        
+        # PBRS Function: 1.0 / (1.0 + Distance)
+        phi = 1.0 / (1.0 + min_dist)
         return phi
 
     # ---- Gym API ----
@@ -1187,6 +1152,7 @@ class SilverBulletEnvV4(gym.Env):
         self.out_of_window_steps = 0
         self.prev_dol_dist       = 0.0
         self.entry_atr           = 0.0
+        self.sb_window_elapsed_steps = 0
         
         return self._get_obs(), {}
 
@@ -1198,6 +1164,11 @@ class SilverBulletEnvV4(gym.Env):
         current_price = float(row.get("Close", 1.0))
         in_sb         = bool(row.get("In_SB_Window", 0))
         mbd_score     = float(row.get("MBD_score", 0.5))
+
+        if in_sb:
+            self.sb_window_elapsed_steps += 1
+        else:
+            self.sb_window_elapsed_steps = 0
 
         # --- Curriculum stats ---
         total_steps  = max(cfg.get("TRAIN_STEPS", 100_000), 1)
@@ -1234,13 +1205,19 @@ class SilverBulletEnvV4(gym.Env):
             if self.inventory > 0:
                 is_weekly  = current_price >= float(row.get('BSL_1W', np.inf))
                 is_daily   = current_price >= float(row.get('BSL_1D', np.inf))
-                is_session = current_price >= float(max(row.get('BSL_London', 0), row.get('BSL_Tokyo', 0)))
-                is_stop    = current_price <= self.entry_price - (2.0 * getattr(self, 'entry_atr', 1.0))
+                is_session = current_price >= float(max((
+                    row.get('BSL_London', 0), row.get('BSL_Tokyo', 0),
+                    row.get('BSL_NY_AM', 0),  row.get('BSL_NY_PM', 0)
+                )))
+                is_stop    = current_price <= self.entry_price - (2.5 * float(row.get('ATR_14', getattr(self, 'entry_atr', 1.0))))
             else:
                 is_weekly  = current_price <= float(row.get('SSL_1W', -np.inf))
                 is_daily   = current_price <= float(row.get('SSL_1D', -np.inf))
-                is_session = current_price <= float(min(row.get('SSL_London', 999999), row.get('SSL_Tokyo', 999999)))
-                is_stop    = current_price >= self.entry_price + (2.0 * getattr(self, 'entry_atr', 1.0))
+                is_session = current_price <= float(min((
+                    row.get('SSL_London', 999999), row.get('SSL_Tokyo', 999999),
+                    row.get('SSL_NY_AM', 999999),  row.get('SSL_NY_PM', 999999)
+                )))
+                is_stop    = current_price >= self.entry_price + (2.5 * float(row.get('ATR_14', getattr(self, 'entry_atr', 1.0))))
 
             if is_weekly:
                 terminal_bonus = 50.0
@@ -1281,10 +1258,13 @@ class SilverBulletEnvV4(gym.Env):
         
         # Binary Success Reward (No dense NAV noise)
         base_signal = 0.0
+        
+        # Dense Breadcrumb Reward (Version 12 Volatility Scaling Update)
+        dense_pnl_reward = (nav_return * 10.0) / (float(row.get('ATR_14', 1.0)) + 1e-8)
 
         if is_phase1:
             # Phase 1: Rewards are solely terminal bonuses for hitting targets
-            reward = terminal_bonus
+            reward = terminal_bonus + dense_pnl_reward
         elif gs < phase3_start:
             # Phase 2: Add temporal shaping (rewarding SB entries)
             gamma    = 0.99
@@ -1293,7 +1273,15 @@ class SilverBulletEnvV4(gym.Env):
             nr       = self._get_row(min(self.current_step, self.max_steps - 1))
             phi_next = self._compute_potential(nr)
             shaping  = gamma * phi_next - phi_prev
-            reward  = terminal_bonus + shaping
+            
+            penalty = 0.0
+            if in_sb and self.inventory == 0:
+                if self.sb_window_elapsed_steps > 20:
+                    penalty += cfg["IDLENESS_PEN"] * (self.sb_window_elapsed_steps - 19)
+                else:
+                    penalty += cfg["IDLENESS_PEN"]
+                    
+            reward  = terminal_bonus + shaping + dense_pnl_reward + penalty
         else:
             # Phase 3: Full reward structure
             # (Stripped out survival baseline penalties for DoL strictness)
@@ -1305,12 +1293,20 @@ class SilverBulletEnvV4(gym.Env):
             shaping  = gamma * phi_next - phi_prev
 
             penalty = 0.0
+            # --- Dynamic IDLENESS_PEN ("Pressure Cooker") ---
+            if in_sb and self.inventory == 0:
+                if self.sb_window_elapsed_steps > 20:
+                    # Linearly scale penalty after 20 minutes flat
+                    penalty += cfg["IDLENESS_PEN"] * (self.sb_window_elapsed_steps - 19)
+                else:
+                    penalty += cfg["IDLENESS_PEN"]
+
             if position_changed:
                 penalty += cfg["TRANSACTION_PEN"]
             if mbd_score < 0.25 and abs(target_pos) > 0.01:
                 penalty -= 0.2      # soft FDDR filter
                 
-            reward = terminal_bonus + shaping + penalty
+            reward = terminal_bonus + shaping + penalty + dense_pnl_reward
 
         # Advance step for phases 1 (phases 2/3 already advanced above)
         if gs < phase2_start:
@@ -1397,6 +1393,7 @@ class TrainingMonitorCallback(BaseCallback):
     """
     Logs per-rollout stats to stdout and accumulates for plotting.
     Saves a checkpoint every `save_freq` steps.
+    Also implements a ReduceLROnPlateau style learning limit check.
     """
     def __init__(self, save_freq: int = 10_000, verbose: int = 0):
         super().__init__(verbose)
@@ -1404,6 +1401,8 @@ class TrainingMonitorCallback(BaseCallback):
         self.ep_rewards  = []
         self.ep_lengths  = []
         self.rollout_num = 0
+        self.best_reward = -np.inf
+        self.wait_rollouts = 0
 
     def _on_rollout_end(self):
         self.rollout_num += 1
@@ -1413,6 +1412,19 @@ class TrainingMonitorCallback(BaseCallback):
         ep_rew = float(np.mean(rewards)) if len(rewards) > 0 else 0.0
         self.ep_rewards.append(ep_rew)
         self.ep_lengths.append(self.num_timesteps)
+        
+        # LR Reduce on Plateau (Version 12 Automation)
+        if ep_rew > self.best_reward + 1e-4:
+            self.best_reward = ep_rew
+            self.wait_rollouts = 0
+        else:
+            self.wait_rollouts += 1
+            if self.wait_rollouts >= 50:
+                for param_group in getattr(self.model.policy, "optimizer", self.model.policy.optimizer).param_groups:
+                    param_group['lr'] *= 0.5
+                print(f"  [AUTOMATION] Plateau reached ({self.wait_rollouts} rollouts). Reducing Learning Rate by 50%!")
+                self.best_reward = ep_rew
+                self.wait_rollouts = 0
 
         # FIX: Sync curriculum global_step so all envs see correct phase
         SilverBulletEnvV4.global_step = self.num_timesteps
@@ -1676,14 +1688,33 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
                 "in_sb": info.get("in_sb", False),
                 "session": info.get("session", "None"),
                 "entry_step": step_i,
-                "min_balance": info["balance"]
+                "min_balance": info["balance"],
+                "min_dist_1W": np.inf,
+                "min_dist_1D": np.inf,
+                "min_dist_sess": np.inf,
             }
             mbd_at_trade.append(info.get("mbd_score", 0.5))
             
-        # 1.5. Track Drawdown (Maximum Adverse Excursion logic)
+        # 1.5. Track Drawdown and DoL Proximity
         if current_trade is not None:
             if info["balance"] < current_trade["min_balance"]:
                 current_trade["min_balance"] = info["balance"]
+            
+            # Target is BSL if we are Long, SSL if Short
+            row = eval_env.df.iloc[eval_env.current_step - 1]
+            p_type = "BSL" if curr_inv > 0 else "SSL"
+            
+            d_1W = row.get(f"Dist_{p_type}_1W", np.inf)
+            d_1D = row.get(f"Dist_{p_type}_1D", np.inf)
+            d_sess = min((
+                row.get(f"Dist_{p_type}_London", np.inf),
+                row.get(f"Dist_{p_type}_Tokyo", np.inf),
+                row.get(f"Dist_{p_type}_NY_AM", np.inf),
+                row.get(f"Dist_{p_type}_NY_PM", np.inf)
+            ))
+            if d_1W < current_trade["min_dist_1W"]: current_trade["min_dist_1W"] = float(d_1W)
+            if d_1D < current_trade["min_dist_1D"]: current_trade["min_dist_1D"] = float(d_1D)
+            if d_sess < current_trade["min_dist_sess"]: current_trade["min_dist_sess"] = float(d_sess)
             
         # 2. Detect Exit (or reverse)
         if current_trade is not None and abs(curr_inv) < 0.01:
@@ -1708,7 +1739,10 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
                 "in_sb": info.get("in_sb", False),
                 "session": info.get("session", "None"),
                 "entry_step": step_i,
-                "min_balance": info["balance"]
+                "min_balance": info["balance"],
+                "min_dist_1W": np.inf,
+                "min_dist_1D": np.inf,
+                "min_dist_sess": np.inf,
             }
             mbd_at_trade.append(info.get("mbd_score", 0.5))
                     
@@ -1805,6 +1839,15 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
         "expectancy_pm":      round(session_metrics["PM"], 2)
     }
 
+    # DoL Proximity calculations
+    valid_prox_1W = [t["min_dist_1W"] for t in trades if t["min_dist_1W"] < 100]
+    valid_prox_1D = [t["min_dist_1D"] for t in trades if t["min_dist_1D"] < 100]
+    valid_prox_sess = [t["min_dist_sess"] for t in trades if t["min_dist_sess"] < 100]
+    
+    avg_prox_1W = np.mean(valid_prox_1W) if valid_prox_1W else 0.0
+    avg_prox_1D = np.mean(valid_prox_1D) if valid_prox_1D else 0.0
+    avg_prox_sess = np.mean(valid_prox_sess) if valid_prox_sess else 0.0
+
     print("\n" + "=" * 65)
     print("  EVALUATION RESULTS (STRICT DOL DASHBOARD)")
     print("=" * 65)
@@ -1817,6 +1860,13 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
     print(f"  Avg MBD at Trade     : {avg_mbd:.4f}")
     print(f"  Profit Factor        : {profit_factor:.2f}")
     print(f"  Drawdown to Target   : ${avg_mae:.2f} (Avg M.A.E.)")
+    print(f"  Avg DoL Proximity    : 1W: {avg_prox_1W:.2f} ATR | 1D: {avg_prox_1D:.2f} ATR | Sess: {avg_prox_sess:.2f} ATR")
+    if avg_prox_1D < 0.2 and avg_prox_1W > 1.0:
+        print(f"  [AUTOMATION] Agent consistently hits Daily levels but fails Weekly. Suggesting TERMINAL_DOL_BONUS weight shift.")
+    
+    if sb_total < 10:
+        print(f"  [AUTOMATION] Agent paralyzed (sb_window_trades < 10). Suggesting IDLENESS_PEN decreased by 50% for next run.")
+        
     print(f"  Expectancy/Trade     : ${expectancy:.2f}")
     print(f"    - London SB Exp.   : ${session_metrics['London']:.2f}")
     print(f"    - NY AM SB Exp.    : ${session_metrics['AM']:.2f}")

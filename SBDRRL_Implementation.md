@@ -214,6 +214,32 @@ Drawdown to Target (avg_mae), measuring maximum adverse excursion balance before
 Expectancy per Session for distinct granular tracking of NY AM, NY PM, and London entry efficiency.
 
 ######################################################################################################
+Version 10
 
+Feature Streamlining: Bypassed fuzzy logic preprocessing entirely, reducing combinatorial complexity by passing raw ATR-normalized distances. Moved ICT feature detection to 1-minute timeframes.
+Relational Session Buffer: Overhauled the High/Low tracking for Tokyo, London, NY AM, and NY PM. Extrema are strictly mapped forward only after their specific respective closing hours to serve as strict anchor benchmarks. Macro context has been enriched with the incorporation of the scalar Daily_Trend_Flag leveraging a 20/200 EMA crossover.
+Potential-Based Reward Shaping (PBRS): Replaced static bonuses inside the Phase 2 & 3 SilverBulletEnvV4 loops with dynamic reward gradients defined by $\Phi(s) = \frac{1}{1 + \min(\text{Distances})}$. Enforced realistic volatility survivability with a dynamic 2.5 * ATR_14 simulated Stop Loss execution.
+Evaluation / Automation Mechanics: Integrated inference tracking that records proximity paths over the duration of every trade iteration (min_dist_1W, 1D, sess), directly automating alerts on adjusting the depth weight parameter (TERMINAL_DOL_BONUS) during stage 10 analysis.
+
+######################################################################################################
+
+Version 11.
+
+
+Dense Rewards: Wrote nav_return * 10.0 into the main DSR logic stream across all 3 implementation phases so the agent can continually rely on that "compass" moving directly into the Draw on Liquidity nodes.
+Dynamic ATR Stop loss: Validated and updated is_stop logic ensuring it references the continuous float(row.get('ATR_14', getattr(self, 'entry_atr', 1.0))). This provides structural breathing room.
+Observation Restructuring: Bound News_Impact directly inside the ict_sig_cols configuration parameters preventing the agent's observation blindness.
+Evaluative Check: Set an evaluation trigger reporting [AUTOMATION] Agent paralyzed... Suggesting IDLENESS_PEN decreased by 50% for next run when sb_window_trades < 10.
+
+
+######################################################################################################
+
+Version 13 upgrades directed at combating the "Inefficiency Trap" (Extreme Selectivity Paralysis) during model convergence.
+
+
+Frictionless Phase 1 Curriculum: Confirmed that is_phase1 successfully acts as a total sandbox without any idleness penalties or transaction costs, forcing the primary focus strictly on Draw on Liquidity target hunting.
+The Pressure Cooker Dynamic Penalty: Built out the sb_window_elapsed_steps logic to strictly track the number of minutes inside the killzones. If the agent fails to establish a position by the 20th minute, a linearly scaling idleness penalty (IDLENESS_PEN * (minutes_elapsed - 19)) violently engages. The model will now find remaining flat significantly worse than exploring the setup!
+News-Aware Environment Validation: Conclusive validations were executed to ensure News_Impact is structurally fused within the continuous ict_sig_cols matrix protecting the agent from walking into AM spikes blindly.
+The python updates naturally compile efficiently without syntactical blocks.
 
 ######################################################################################################
