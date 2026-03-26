@@ -158,7 +158,7 @@ CFG = {
     # ---- Training ----
     # FIX: RPPO+LSTM needs >=1M steps on multi-year data for convergence.
     # Adjusted for small size / single-year fast iteration:
-    "TRAIN_STEPS":  500_000,
+    "TRAIN_STEPS":  1_000_000,
     "EVAL_STEPS":   3_000,             # smaller eval set
     "MODEL_DIR":    "models/sb_drl_v4",
     "LOG_DIR":      "models/sb_drl_v4/logs",
@@ -613,7 +613,20 @@ def engineer_ict_features(df_1m: "pd.DataFrame") -> "pd.DataFrame":
     df_1D["EMA_20"] = df_1D["Close"].ewm(span=20, adjust=False).mean()
     df_1D["EMA_200"] = df_1D["Close"].ewm(span=200, adjust=False).mean()
     df_1D["Daily_Trend_Flag"] = np.where(df_1D["EMA_20"] > df_1D["EMA_200"], 1, -1)
+    
+    # --- New Version 14 Bias Flag ---
+    df_1D["Prev_Day_High"] = df_1D["High"].shift(1)
+    df_1D["Prev_Day_Low"]  = df_1D["Low"].shift(1)
+
     df_merged["Daily_Trend_Flag"] = df_1D["Daily_Trend_Flag"].shift(1).reindex(df_merged.index, method="ffill")
+    df_merged["Prev_Day_High"] = df_1D["Prev_Day_High"].reindex(df_merged.index, method="ffill")
+    df_merged["Prev_Day_Low"]  = df_1D["Prev_Day_Low"].reindex(df_merged.index, method="ffill")
+
+    bias_conditions = [
+        df_merged["Close"] > df_merged["Prev_Day_High"],
+        df_merged["Close"] < df_merged["Prev_Day_Low"]
+    ]
+    df_merged["Daily_Bias_Flag"] = np.select(bias_conditions, [1, -1], default=0)
 
     for tf_name, tf_rule in timeframes.items():
         df_htf = df_1m.resample(tf_rule, closed="left", label="left").agg(ohlc_agg).dropna()
@@ -984,7 +997,7 @@ class SilverBulletEnvV4(gym.Env):
         # Identify feature column groups
         fd_cols       = [c for c in df.columns if c.endswith("_fd")]
         ict_sig_cols  = [c for c in df.columns if any(s in c for s in
-                         ["Optimal", "VeryClose", "Far", "MBD", "Dist_"])] + ["News_Impact"]
+                         ["Optimal", "VeryClose", "Far", "MBD", "Dist_", "Daily_Bias_Flag"])] + ["News_Impact"]
         ict_flag_cols = [c for c in df.columns if any(s in c for s in
                          ["Sweep", "MSS_", "News_Impact"])]
         ict_flag_cols = ict_flag_cols[:16]
@@ -1261,6 +1274,9 @@ class SilverBulletEnvV4(gym.Env):
         
         # Dense Breadcrumb Reward (Version 12 Volatility Scaling Update)
         dense_pnl_reward = (nav_return * 10.0) / (float(row.get('ATR_14', 1.0)) + 1e-8)
+        
+        # Global Step Penalty Tracker
+        penalty = 0.0
 
         if is_phase1:
             # Phase 1: Rewards are solely terminal bonuses for hitting targets
@@ -1274,7 +1290,6 @@ class SilverBulletEnvV4(gym.Env):
             phi_next = self._compute_potential(nr)
             shaping  = gamma * phi_next - phi_prev
             
-            penalty = 0.0
             if in_sb and self.inventory == 0:
                 if self.sb_window_elapsed_steps > 20:
                     penalty += cfg["IDLENESS_PEN"] * (self.sb_window_elapsed_steps - 19)
@@ -1292,7 +1307,6 @@ class SilverBulletEnvV4(gym.Env):
             phi_next = self._compute_potential(nr)
             shaping  = gamma * phi_next - phi_prev
 
-            penalty = 0.0
             # --- Dynamic IDLENESS_PEN ("Pressure Cooker") ---
             if in_sb and self.inventory == 0:
                 if self.sb_window_elapsed_steps > 20:
@@ -1313,6 +1327,9 @@ class SilverBulletEnvV4(gym.Env):
             self.current_step += 1
 
         done = self.current_step >= self.max_steps
+        
+        # Reward Clipping (Version 14 Update)
+        reward = float(np.clip(reward, -10.0, 10.0))
 
         # Determine session name
         if bool(row.get("SB_AM_flag", 0)): session_name = "AM"
@@ -1868,6 +1885,9 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
         print(f"  [AUTOMATION] Agent paralyzed (sb_window_trades < 10). Suggesting IDLENESS_PEN decreased by 50% for next run.")
         
     print(f"  Expectancy/Trade     : ${expectancy:.2f}")
+    if expectancy < 0:
+        print(f"  [AUTOMATION] Expectancy < 0. Suggesting ATR_MULTIPLIER increased by 0.5 for next run.")
+        
     print(f"    - London SB Exp.   : ${session_metrics['London']:.2f}")
     print(f"    - NY AM SB Exp.    : ${session_metrics['AM']:.2f}")
     print(f"    - NY PM SB Exp.    : ${session_metrics['PM']:.2f}")
