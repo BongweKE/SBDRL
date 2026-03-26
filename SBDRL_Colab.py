@@ -130,6 +130,17 @@ CFG = {
     "SOURCE_BLOB":  "SPX/DAT_MT_SPXUSD_M1_2023.csv",
     "USE_GITHUB": True,                 # FIX: Version 2 multi-year sourcing
     "USE_SINGLE_YEAR": False,           # Trial 9: Focus on full 3-year data
+    
+    # --- New Version 16 Hugging Face Integration ---
+    "USE_HF": True,
+    "HF_BASE_URL": "https://huggingface.co/datasets/h0d4r1/SPX/raw/main/",
+    "HF_FILES": [
+        "DAT_MT_SPXUSD_M1_2021.csv",
+        "DAT_MT_SPXUSD_M1_2022.csv",
+        "DAT_MT_SPXUSD_M1_2023.csv"
+    ],
+    "HF_NEWS": "news.csv",
+    
     "GITHUB_URLS": [
         "https://raw.githubusercontent.com/BongweKE/Hist_Data_SPX/refs/heads/main/SPX/1m_data/DAT_MT_SPXUSD_M1_2021.csv",
         "https://raw.githubusercontent.com/BongweKE/Hist_Data_SPX/refs/heads/main/SPX/1m_data/DAT_MT_SPXUSD_M1_2022.csv",
@@ -291,6 +302,33 @@ def load_and_clean_data(cfg: dict) -> pd.DataFrame:
             print(f"  [WARN] GitHub sourcing failed: {e}")
             df = None
 
+    # --- Path 0.5: Hugging Face Fallback ---
+    if df is None and cfg.get("USE_HF", False):
+        try:
+            print(f"[DATA] Fetching data from Hugging Face Mirror …")
+            dfs = []
+            for filename in cfg["HF_FILES"]:
+                url = cfg["HF_BASE_URL"] + filename
+                resp = requests.get(url)
+                resp.raise_for_status()
+                tmp = pd.read_csv(BytesIO(resp.content), header=None)
+                if tmp.shape[1] >= 6:
+                    tmp = tmp.iloc[:, :6]
+                    tmp.columns = ["Date", "Time", "Open", "High", "Low", "Close"]
+                dfs.append(tmp)
+            
+            if dfs:
+                df = pd.concat(dfs, ignore_index=True)
+                df["datetime"] = pd.to_datetime(df["Date"].astype(str) + " " + df["Time"].astype(str), format="mixed")
+                df.set_index("datetime", inplace=True)
+                df.sort_index(inplace=True)
+                df.drop(columns=["Date", "Time"], errors="ignore", inplace=True)
+                if "Volume" not in df.columns: df["Volume"] = 1000.0
+                print(f"  [OK] Successfully merged {len(df):,} rows from HF.")
+        except Exception as e:
+            print(f"  [WARN] Hugging Face sourcing failed: {e}")
+            df = None
+
     # --- Path 1: GCS ---
     if df is None and cfg["USE_GCS"]:
         try:
@@ -350,7 +388,13 @@ def load_and_clean_data(cfg: dict) -> pd.DataFrame:
     try:
         print("[DATA] Fetching news.csv ...")
         news_url = cfg.get("NEWS_URL", "https://raw.githubusercontent.com/BongweKE/Hist_Data_SPX/refs/heads/main/SPX/1m_data/news.csv")
-        news_df = pd.read_csv(news_url)
+        try:
+            news_df = pd.read_csv(news_url)
+        except Exception as e:
+            print(f"  [WARN] GitHub News failed ({e}), attempting HF mirror...")
+            news_url = cfg.get("HF_BASE_URL", "") + cfg.get("HF_NEWS", "")
+            news_df = pd.read_csv(news_url)
+            
         # Parse Dates string like '2021.01.08 08:30'
         news_df["datetime"] = pd.to_datetime(news_df["Date"].astype(str) + " " + news_df["Time"].astype(str), format="%Y.%m.%d %H:%M")
         
@@ -364,7 +408,7 @@ def load_and_clean_data(cfg: dict) -> pd.DataFrame:
         df["News_Impact"] = vol_mask
         print(f"  [OK] Processed {len(news_df)} news events. Generated News_Impact mask.")
     except Exception as e:
-        print(f"  [WARN] News processing failed: {e}")
+        print(f"  [WARN] News processing failed completely: {e}")
         df["News_Impact"] = 0
 
     # Silver Bullet killzone flags (NY time)
@@ -756,6 +800,18 @@ def engineer_ict_features(df_1m: "pd.DataFrame") -> "pd.DataFrame":
         df_merged[f"Dist_BullFVG_{tf_name}"]  = (df_merged[f"Bull_FVG_{tf_name}"] - df_merged["Close"]).abs() / atr
         df_merged[f"Dist_BearFVG_{tf_name}"]  = (df_merged[f"Bear_FVG_{tf_name}"] - df_merged["Close"]).abs() / atr
 
+    # --- V17: Judas Swing Precision Flags (1m resolution) ---
+    # is_sweeping_BSL: wick above rolling BSL but candle closes back below → Bear sweep / short setup
+    # is_sweeping_SSL: wick below rolling SSL but candle closes back above → Bull sweep / long setup
+    bsl_1m = df_merged.get("BSL_1m", df_merged["High"].rolling(20).max())
+    ssl_1m = df_merged.get("SSL_1m", df_merged["Low"].rolling(20).min())
+    df_merged["is_sweeping_BSL"] = (
+        (df_merged["High"] > bsl_1m) & (df_merged["Close"] < bsl_1m)
+    ).astype(np.int8)
+    df_merged["is_sweeping_SSL"] = (
+        (df_merged["Low"] < ssl_1m) & (df_merged["Close"] > ssl_1m)
+    ).astype(np.int8)
+
     # Only ffill/bfill the newly generated distance columns to avoid obscuring original flags
     dist_cols = [c for c in df_merged.columns if "Dist_" in c]
     if dist_cols:
@@ -1013,8 +1069,8 @@ class SilverBulletEnvV4(gym.Env):
         ict_sig_cols  = [c for c in df.columns if any(s in c for s in
                          ["Optimal", "VeryClose", "Far", "MBD", "Dist_", "Daily_Bias_Flag", "is_above_ny_open", "is_discount", "is_premium"])] + ["News_Impact"]
         ict_flag_cols = [c for c in df.columns if any(s in c for s in
-                         ["Sweep", "MSS_", "News_Impact"])]
-        ict_flag_cols = ict_flag_cols[:16]
+                         ["Sweep", "MSS_", "News_Impact", "is_sweeping"])]
+        ict_flag_cols = ict_flag_cols[:20]  # V17: bumped cap to include 2 new Judas Swing flags
 
         self.fd_cols       = fd_cols[:5]
         self.ict_sig_cols  = ict_sig_cols[:48]
@@ -1295,7 +1351,15 @@ class SilverBulletEnvV4(gym.Env):
                 target_pos = 0.0
                 target_hit = "BSL_Session" if self.inventory > 0 else "SSL_Session"
             elif is_stop:
-                terminal_bonus = -10.0 if not is_phase4 else 0.0
+                # V17: ATR-relative stop penalty — a blown 2.5-ATR stop hurts like a 2.5-R loss,
+                # not a flat -10 regardless of how tight/wide the actual stop was.
+                if not is_phase4:
+                    raw_stop_penalty = -10.0 * (
+                        abs(current_price - self.entry_price) / (self.entry_atr + 1e-8)
+                    )
+                    terminal_bonus = float(np.clip(raw_stop_penalty, -25.0, 0.0))
+                else:
+                    terminal_bonus = 0.0
                 target_pos = 0.0
                 target_hit = "Stop"
 
@@ -1719,11 +1783,13 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
     steps = min(steps, eval_env.max_steps - eval_env.W - 1)
 
     # Storage
-    balances       = [eval_env.initial_balance]
-    actions_taken  = []
-    rewards_log    = []
-    mbd_at_trade   = []
-    all_returns    = []
+    balances              = [eval_env.initial_balance]
+    actions_taken         = []
+    rewards_log           = []
+    mbd_at_trade          = []
+    all_returns           = []
+    cumulative_commission = [0.0]   # V17: per-step running commission total
+    _running_commission   = 0.0
     
     # New trade stats (Trial 7 Objects)
     trades = []
@@ -1760,6 +1826,13 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
         actions_taken.append(act_val)
         rewards_log.append(float(reward))
         all_returns.append(info.get("nav_return", 0.0))
+
+        # V17: Accumulate commission cost each time a trade is opened or closed
+        curr_inv_track = info.get("inventory", 0.0)
+        if abs(curr_inv_track - prev_inv) > 0.05:
+            step_commission = abs(curr_inv_track - prev_inv) * eval_env.tc * info["balance"]
+            _running_commission += step_commission
+        cumulative_commission.append(_running_commission)
 
         # Detect trade outcomes and openings
         curr_inv = info.get("inventory", 0.0)
@@ -2133,6 +2206,41 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
             plt.show()
             print("  [SAVED] stage10_v16_diagnostics.png")
 
+        # 8. V17: Cumulative Commission vs. Profit plot
+        cum_comm_arr = np.array(cumulative_commission)
+        cum_pnl_arr  = balances_arr - balances_arr[0]  # running realized PnL relative to start
+        # align lengths (cumulative_commission has one entry per step, balances has steps+1)
+        min_len = min(len(cum_comm_arr), len(cum_pnl_arr))
+
+        if min_len > 10:
+            fig4, ax_cp = plt.subplots(figsize=(14, 4))
+            ax_cp.plot(cum_pnl_arr[:min_len],  lw=1.4, color="#22c55e", label="Cumulative Profit (PnL)")
+            ax_cp.plot(cum_comm_arr[:min_len], lw=1.4, color="#ef4444", label="Cumulative Commission")
+            ax_cp.fill_between(range(min_len), cum_pnl_arr[:min_len], cum_comm_arr[:min_len],
+                               where=(cum_pnl_arr[:min_len] > cum_comm_arr[:min_len]),
+                               alpha=0.15, color="#22c55e", label="Net Positive Zone")
+            ax_cp.fill_between(range(min_len), cum_pnl_arr[:min_len], cum_comm_arr[:min_len],
+                               where=(cum_pnl_arr[:min_len] <= cum_comm_arr[:min_len]),
+                               alpha=0.15, color="#ef4444", label="Commission Drag Zone")
+            ax_cp.axhline(0, color="#64748b", lw=0.8, ls="--")
+            ax_cp.set_xlabel("Step")
+            ax_cp.set_ylabel("Cumulative $ Value")
+            ax_cp.set_title("V17 Diagnostic: Cumulative Commission vs. Profit", fontweight="bold")
+            ax_cp.legend(fontsize=9)
+            ax_cp.grid(alpha=0.2)
+            plt.tight_layout()
+            plt.savefig("models/sb_drl_v4/stage10_commission_vs_profit.png", dpi=130, bbox_inches="tight")
+            plt.show()
+            print("  [SAVED] stage10_commission_vs_profit.png")
+            
+            # Automation tip: if commission slope > profit slope, TRANSACTION_PEN is too low
+            if len(cum_comm_arr) > 100:
+                comm_slope  = (cum_comm_arr[-1] - cum_comm_arr[0]) / max(len(cum_comm_arr), 1)
+                profit_slope = (cum_pnl_arr[min_len-1]  - cum_pnl_arr[0])  / max(min_len, 1)
+                if comm_slope > profit_slope:
+                    print("  [AUTOMATION] Commission slope > Profit slope. "
+                          "Increase TRANSACTION_PEN to force the model to take fewer, higher-quality trades.")
+
     except Exception as e:
         print(f"  [WARN] Dashboard plot failed: {e}")
 
@@ -2189,11 +2297,19 @@ print("  STAGE 11 — WALK-FORWARD VALIDATION (Version 16 Architect)")
 print("=" * 65)
 
 total_rows = len(df_fddr)
-# SPX 1-Yr approx 97,500 mins.
-# 6-Month chunk = 48,750
-train_len = 50_000
-eval_len  = 10_000
-step_size = 10_000
+
+# Dynamically scale Walk-Forward subset limits validating smaller DataFrames seamlessly
+if total_rows < 60_000:
+    train_len = int(total_rows * 0.6)
+    eval_len  = int(total_rows * 0.2)
+    step_size = eval_len
+else:
+    # V17: Expanded from 50k → 300k (~1 year of 1-min data).
+    # Gives the LSTM enough history to learn Weekly Power of 3 narrative
+    # (Accumulation/Manipulation/Distribution) instead of 1-min noise scalping.
+    train_len = 300_000
+    eval_len  = 10_000
+    step_size = 10_000
 
 print(f"  Configuration: Train={train_len:,} frames | Eval={eval_len:,} frames | Step={step_size:,}")
 
@@ -2201,10 +2317,13 @@ max_chunks = 3 # Constrained iterations ensuring reasonable Colab runtime
 for i in range(max_chunks):
     start_idx = i * step_size
     train_end = start_idx + train_len
-    eval_end  = min(train_end + eval_len, total_rows)
+    eval_end  = train_end + eval_len
     
-    if eval_end > total_rows:
+    if train_end >= total_rows - 100:
+        print("\n  [END] Insufficient timeline horizon remaining for Walk-Forward Validation.")
         break
+        
+    eval_end = min(eval_end, total_rows)
         
     df_train = df_fddr.iloc[start_idx:train_end].copy()
     df_eval  = df_fddr.iloc[train_end:eval_end].copy()
