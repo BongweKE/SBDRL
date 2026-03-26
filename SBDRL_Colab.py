@@ -158,8 +158,8 @@ CFG = {
     # ---- Training ----
     # FIX: RPPO+LSTM needs >=1M steps on multi-year data for convergence.
     # Adjusted for small size / single-year fast iteration:
-    "TRAIN_STEPS":  1_000_000,
-    "EVAL_STEPS":   3_000,             # smaller eval set
+    "TRAIN_STEPS":  750_000,
+    "EVAL_STEPS":   5_000,             # smaller eval set
     "MODEL_DIR":    "models/sb_drl_v4",
     "LOG_DIR":      "models/sb_drl_v4/logs",
 
@@ -170,6 +170,7 @@ CFG = {
     # Phase 3 (60-100% steps): full reward including DSR + FDDR filter
     "CURRICULUM_PHASE2_FRAC": 0.25,   # fraction of TRAIN_STEPS to end phase 1
     "CURRICULUM_PHASE3_FRAC": 0.60,   # fraction of TRAIN_STEPS to end phase 2
+    "CURRICULUM_PHASE4_FRAC": 0.90,   # Trial 15: Cooling Phase start
 
     # ---- RPPO Hyperparams ----
     "LEARNING_RATE": 5e-5,            # Trial 9: slower learning rate for critic stability
@@ -628,6 +629,19 @@ def engineer_ict_features(df_1m: "pd.DataFrame") -> "pd.DataFrame":
     ]
     df_merged["Daily_Bias_Flag"] = np.select(bias_conditions, [1, -1], default=0)
 
+    # --- New Version 16 ICT PO3 Flags ---
+    if isinstance(df_merged.index, pd.DatetimeIndex):
+        df_merged["Midnight_Open"] = df_merged.groupby(df_merged.index.date)["Open"].transform("first")
+    else:
+        df_merged["Midnight_Open"] = df_merged["Open"] # Fallback
+
+    df_1D["Prev_Day_Midpoint"] = (df_1D["High"].shift(1) + df_1D["Low"].shift(1)) / 2.0
+    df_merged["Prev_Day_Midpoint"] = df_1D["Prev_Day_Midpoint"].reindex(df_merged.index, method="ffill")
+    
+    df_merged["is_above_ny_open"] = np.where(df_merged["Close"] > df_merged["Midnight_Open"], 1, 0)
+    df_merged["is_discount"]      = np.where(df_merged["Close"] < df_merged["Prev_Day_Midpoint"], 1, 0)
+    df_merged["is_premium"]       = np.where(df_merged["Close"] > df_merged["Prev_Day_Midpoint"], 1, 0)
+
     for tf_name, tf_rule in timeframes.items():
         df_htf = df_1m.resample(tf_rule, closed="left", label="left").agg(ohlc_agg).dropna()
 
@@ -997,13 +1011,13 @@ class SilverBulletEnvV4(gym.Env):
         # Identify feature column groups
         fd_cols       = [c for c in df.columns if c.endswith("_fd")]
         ict_sig_cols  = [c for c in df.columns if any(s in c for s in
-                         ["Optimal", "VeryClose", "Far", "MBD", "Dist_", "Daily_Bias_Flag"])] + ["News_Impact"]
+                         ["Optimal", "VeryClose", "Far", "MBD", "Dist_", "Daily_Bias_Flag", "is_above_ny_open", "is_discount", "is_premium"])] + ["News_Impact"]
         ict_flag_cols = [c for c in df.columns if any(s in c for s in
                          ["Sweep", "MSS_", "News_Impact"])]
         ict_flag_cols = ict_flag_cols[:16]
 
         self.fd_cols       = fd_cols[:5]
-        self.ict_sig_cols  = ict_sig_cols[:32]
+        self.ict_sig_cols  = ict_sig_cols[:48]
         self.ict_flag_cols = ict_flag_cols
 
         n_ict_sig  = max(len(self.ict_sig_cols), 1)
@@ -1166,6 +1180,7 @@ class SilverBulletEnvV4(gym.Env):
         self.prev_dol_dist       = 0.0
         self.entry_atr           = 0.0
         self.sb_window_elapsed_steps = 0
+        self.mfe_trigger         = 0.0
         
         return self._get_obs(), {}
 
@@ -1188,7 +1203,9 @@ class SilverBulletEnvV4(gym.Env):
         gs            = SilverBulletEnvV4.global_step
         phase2_start  = int(total_steps * cfg.get("CURRICULUM_PHASE2_FRAC", 0.25))
         phase3_start  = int(total_steps * cfg.get("CURRICULUM_PHASE3_FRAC", 0.60))
+        phase4_start  = int(total_steps * cfg.get("CURRICULUM_PHASE4_FRAC", 0.90))
         is_phase1     = gs < phase2_start
+        is_phase4     = gs >= phase4_start
 
         # MASKING: Only allow entry actions during SB Killzones
         if not in_sb and self.inventory == 0:
@@ -1214,7 +1231,20 @@ class SilverBulletEnvV4(gym.Env):
 
         # --- Strict DoL Target Logic (Exit Masking) ---
         terminal_bonus = 0.0
+        target_hit = "None"
         if abs(self.inventory) > 0.01:
+            # --- Dynamic Stop-Loss (Breakeven Logic) ---
+            if self.inventory > 0:
+                mfe = current_price - self.entry_price
+            else:
+                mfe = self.entry_price - current_price
+            
+            if mfe > getattr(self, "mfe_trigger", 0.0):
+                self.mfe_trigger = mfe
+                
+            is_breakeven = self.mfe_trigger >= (1.0 * getattr(self, "entry_atr", 1.0))
+            is_asymmetric_profit = self.mfe_trigger >= (2.0 * getattr(self, "entry_atr", 1.0))
+
             if self.inventory > 0:
                 is_weekly  = current_price >= float(row.get('BSL_1W', np.inf))
                 is_daily   = current_price >= float(row.get('BSL_1D', np.inf))
@@ -1222,7 +1252,14 @@ class SilverBulletEnvV4(gym.Env):
                     row.get('BSL_London', 0), row.get('BSL_Tokyo', 0),
                     row.get('BSL_NY_AM', 0),  row.get('BSL_NY_PM', 0)
                 )))
-                is_stop    = current_price <= self.entry_price - (2.5 * float(row.get('ATR_14', getattr(self, 'entry_atr', 1.0))))
+                
+                if is_asymmetric_profit:
+                    stop_price = self.entry_price + (0.5 * float(row.get('ATR_14', getattr(self, 'entry_atr', 1.0))))
+                elif is_breakeven:
+                    stop_price = self.entry_price
+                else:
+                    stop_price = self.entry_price - (2.5 * float(row.get('ATR_14', getattr(self, 'entry_atr', 1.0))))
+                is_stop    = current_price <= stop_price
             else:
                 is_weekly  = current_price <= float(row.get('SSL_1W', -np.inf))
                 is_daily   = current_price <= float(row.get('SSL_1D', -np.inf))
@@ -1230,20 +1267,37 @@ class SilverBulletEnvV4(gym.Env):
                     row.get('SSL_London', 999999), row.get('SSL_Tokyo', 999999),
                     row.get('SSL_NY_AM', 999999),  row.get('SSL_NY_PM', 999999)
                 )))
-                is_stop    = current_price >= self.entry_price + (2.5 * float(row.get('ATR_14', getattr(self, 'entry_atr', 1.0))))
+                
+                if is_asymmetric_profit:
+                    stop_price = self.entry_price - (0.5 * float(row.get('ATR_14', getattr(self, 'entry_atr', 1.0))))
+                elif is_breakeven:
+                    stop_price = self.entry_price
+                else:
+                    stop_price = self.entry_price + (2.5 * float(row.get('ATR_14', getattr(self, 'entry_atr', 1.0))))
+                is_stop    = current_price >= stop_price
+
+            # R-Multiple calculation for grading target hits
+            if getattr(self, 'entry_atr', 1.0) > 1e-6:
+                r_multiple = abs(current_price - self.entry_price) / (2.5 * getattr(self, 'entry_atr', 1.0))
+            else:
+                r_multiple = 0.0
 
             if is_weekly:
-                terminal_bonus = 50.0
+                terminal_bonus = r_multiple * 10.0 if not is_phase4 else 0.0
                 target_pos = 0.0 # Force Exit
+                target_hit = "BSL_1W" if self.inventory > 0 else "SSL_1W"
             elif is_daily:
-                terminal_bonus = 25.0
+                terminal_bonus = r_multiple * 10.0 if not is_phase4 else 0.0
                 target_pos = 0.0
+                target_hit = "BSL_1D" if self.inventory > 0 else "SSL_1D"
             elif is_session:
-                terminal_bonus = 10.0
+                terminal_bonus = r_multiple * 10.0 if not is_phase4 else 0.0
                 target_pos = 0.0
+                target_hit = "BSL_Session" if self.inventory > 0 else "SSL_Session"
             elif is_stop:
-                terminal_bonus = -10.0
+                terminal_bonus = -10.0 if not is_phase4 else 0.0
                 target_pos = 0.0
+                target_hit = "Stop"
 
         delta_pos = target_pos - self.inventory
 
@@ -1320,7 +1374,10 @@ class SilverBulletEnvV4(gym.Env):
             if mbd_score < 0.25 and abs(target_pos) > 0.01:
                 penalty -= 0.2      # soft FDDR filter
                 
-            reward = terminal_bonus + shaping + penalty + dense_pnl_reward
+            if is_phase4:
+                reward = terminal_bonus + penalty + dense_pnl_reward
+            else:
+                reward = terminal_bonus + shaping + penalty + dense_pnl_reward
 
         # Advance step for phases 1 (phases 2/3 already advanced above)
         if gs < phase2_start:
@@ -1328,7 +1385,9 @@ class SilverBulletEnvV4(gym.Env):
 
         done = self.current_step >= self.max_steps
         
-        # Reward Clipping (Version 14 Update)
+        # Reward Clipping and Log Smoothing (Version 16 Update)
+        raw_reward = float(reward)
+        reward = float(np.sign(raw_reward) * np.log1p(abs(raw_reward)))
         reward = float(np.clip(reward, -10.0, 10.0))
 
         # Determine session name
@@ -1338,6 +1397,7 @@ class SilverBulletEnvV4(gym.Env):
         else: session_name = "None"
 
         obs  = self._get_obs()
+             # Return step
         info = {
             "balance":         self.balance,
             "inventory":       self.inventory,
@@ -1347,7 +1407,11 @@ class SilverBulletEnvV4(gym.Env):
             "mbd_score":       mbd_score,
             "nav_return":      nav_return,
             "realized_return": realized_return,
+            "pnl":             realized_return,
+            "terminal_bonus":  terminal_bonus,
             "curriculum_phase": (1 if gs < phase2_start else 2 if gs < phase3_start else 3),
+            "News_Impact":     bool(row.get("News_Impact", 0)),
+            "target_hit":      target_hit
         }
 
         return obs, float(reward), done, False, info
@@ -1362,14 +1426,13 @@ def make_env(df, cfg):
     return _init
 
 
-# Split data: 80% train / 20% eval
+# Split data limit for initial Sanity Check
 split = int(len(df_fddr) * 0.80)
-df_train = df_fddr.iloc[:split].copy()
-df_eval  = df_fddr.iloc[split:].copy()
+df_train_dummy = df_fddr.iloc[:1000].copy()
 
-# Create vectorised train env
-vec_env  = DummyVecEnv([make_env(df_train, CFG)])
-eval_env = SilverBulletEnvV4(df_eval, CFG)
+# Create vectorised train env for Sanity Check
+vec_env  = DummyVecEnv([make_env(df_train_dummy, CFG)])
+eval_env = SilverBulletEnvV4(df_train_dummy, CFG)
 
 # Sanity-check observation space
 obs, _   = eval_env.reset()
@@ -1381,8 +1444,7 @@ for k, v in obs.items():
     shape = np.array(v).shape
     print(f"    {k:20s} → shape {shape}")
 print(f"\n  Action space        : {eval_env.action_space}")
-print(f"  Train rows          : {len(df_train):,}")
-print(f"  Eval rows           : {len(df_eval):,}")
+print(f"  Sanity Rows         : {len(df_train_dummy):,}")
 
 # 5-step rollout sanity test
 print("\n  Running 5-step rollout sanity test …")
@@ -1514,6 +1576,13 @@ class EntropySchedulerCallback(BaseCallback):
             new_coef = self.coef_start + frac * (self.coef_end - self.coef_start)
         else:
             new_coef = self.coef_end
+            
+        # --- "News-Contrarian" Entropy ---
+        infos = self.locals.get("infos", [])
+        news_flag = any(i.get("News_Impact", False) for i in infos)
+        if news_flag:
+            new_coef = min(new_coef + 0.1, 0.5)
+
         # Update the model's entropy coefficient in-place
         self.model.ent_coef = float(new_coef)
         return True
@@ -1623,11 +1692,8 @@ def train_a2c_baseline(vec_env, cfg: dict):
     return a2c
 
 
-# ---- Run Training ----
-rppo_model, train_cb = train_rppo(vec_env, CFG)
-
-# Optional A2C baseline (comment out to skip)
-# a2c_model = train_a2c_baseline(vec_env, CFG)
+# ---- Stage 9 Placeholder ----
+# RPPO Training is dynamically evaluated across Walk-Forward execution loops in Stage 11.
 
 
 # ============================================================
@@ -1717,6 +1783,11 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
             if info["balance"] < current_trade["min_balance"]:
                 current_trade["min_balance"] = info["balance"]
             
+            # --- New Version 16 MAE & Hit Tracking ---
+            current_trade["mae"] = current_trade["entry_balance"] - current_trade["min_balance"]
+            if info.get("target_hit", "None") != "None":
+                current_trade["target_hit"] = info["target_hit"]
+
             # Target is BSL if we are Long, SSL if Short
             row = eval_env.df.iloc[eval_env.current_step - 1]
             p_type = "BSL" if curr_inv > 0 else "SSL"
@@ -2026,6 +2097,41 @@ def run_full_evaluation(model, eval_env: "SilverBulletEnvV4",
             plt.savefig("models/sb_drl_v4/stage10_trade_lifecycle.png", dpi=130, bbox_inches="tight")
             plt.show()
             print("  [SAVED] stage10_trade_lifecycle.png")
+            
+        # 7. Drawdown-to-Win Scatter Map & DoL Heatmap (Version 16 Update)
+        if valid_trades:
+            fig3 = plt.figure(figsize=(18, 6))
+            fig3.suptitle("Version 16 Diagnostics: MAE vs PnL & DoL Target Heatmap", fontsize=14, fontweight="bold")
+            gs3 = gridspec.GridSpec(1, 2, figure=fig3)
+            
+            # MAE Scatter
+            ax_scatter = fig3.add_subplot(gs3[0, 0])
+            mae_vals = [t.get("mae", 0.0) for t in valid_trades]
+            pnl_vals = [t.get("exit_pnl", 0.0) for t in valid_trades]
+            colors_scat = ["#10b981" if p > 0 else "#ef4444" for p in pnl_vals]
+            ax_scatter.scatter(mae_vals, pnl_vals, color=colors_scat, alpha=0.6, s=50)
+            ax_scatter.axhline(0, color="black", lw=1.2, ls="--")
+            ax_scatter.set_title("Drawdown-to-Win: Max Adverse Excursion vs PnL", fontweight="bold")
+            ax_scatter.set_xlabel("Max Adverse Excursion (MAE in $)")
+            ax_scatter.set_ylabel("Final PnL")
+            ax_scatter.grid(True, alpha=0.3)
+            
+            # Heatmap Bar
+            ax_bar = fig3.add_subplot(gs3[0, 1])
+            hit_types = [t.get("target_hit", "None") for t in valid_trades if t.get("target_hit", "None") != "None"]
+            if hit_types:
+                from collections import Counter
+                counter = Counter(hit_types)
+                ax_bar.bar(counter.keys(), counter.values(), color="#3b82f6", alpha=0.8)
+                ax_bar.set_title("Draw on Liquidity (DoL) Target Resolution", fontweight="bold")
+                ax_bar.set_ylabel("Hit Count")
+                plt.xticks(rotation=45)
+            
+            plt.tight_layout()
+            fig3.subplots_adjust(top=0.9)
+            plt.savefig("models/sb_drl_v4/stage10_v16_diagnostics.png", dpi=130, bbox_inches="tight")
+            plt.show()
+            print("  [SAVED] stage10_v16_diagnostics.png")
 
     except Exception as e:
         print(f"  [WARN] Dashboard plot failed: {e}")
@@ -2075,13 +2181,46 @@ def show_tensorboard_hint():
     print("=" * 65)
 
 
-# ---- Main evaluation call ----
-eval_results = run_full_evaluation(
-    rppo_model, eval_env, steps=CFG["EVAL_STEPS"], deterministic=True
-)
+# ============================================================
+# STAGE 11 — WALK-FORWARD VALIDATION LOOP (Version 16)
+# ============================================================
+print("\n" + "=" * 65)
+print("  STAGE 11 — WALK-FORWARD VALIDATION (Version 16 Architect)")
+print("=" * 65)
 
-if eval_results:
-    plot_sb_compliance(eval_results)
+total_rows = len(df_fddr)
+# SPX 1-Yr approx 97,500 mins.
+# 6-Month chunk = 48,750
+train_len = 50_000
+eval_len  = 10_000
+step_size = 10_000
+
+print(f"  Configuration: Train={train_len:,} frames | Eval={eval_len:,} frames | Step={step_size:,}")
+
+max_chunks = 3 # Constrained iterations ensuring reasonable Colab runtime 
+for i in range(max_chunks):
+    start_idx = i * step_size
+    train_end = start_idx + train_len
+    eval_end  = min(train_end + eval_len, total_rows)
+    
+    if eval_end > total_rows:
+        break
+        
+    df_train = df_fddr.iloc[start_idx:train_end].copy()
+    df_eval  = df_fddr.iloc[train_end:eval_end].copy()
+    
+    print(f"\n  ➤ Walk-Forward Chunk {i+1}/{max_chunks}")
+    print(f"    Train: [{start_idx:,} : {train_end:,}]  |  Eval: [{train_end:,} : {eval_end:,}]")
+    
+    chunk_vec  = DummyVecEnv([make_env(df_train, CFG)])
+    chunk_eval = SilverBulletEnvV4(df_eval, CFG)
+    
+    rppo_model, train_cb = train_rppo(chunk_vec, CFG)
+    if rppo_model is None: break
+    
+    eval_results = run_full_evaluation(rppo_model, chunk_eval, steps=CFG["EVAL_STEPS"], deterministic=True)
+    if eval_results:
+        plot_sb_compliance(eval_results)
 
 show_tensorboard_hint()
 
@@ -2089,18 +2228,3 @@ print("\n" + "=" * 65)
 print("  PIPELINE COMPLETE")
 print("=" * 65)
 print("  All stage outputs saved to:", CFG["MODEL_DIR"])
-print("  Notebook stages: 1 (imports) → 2 (data) → 3 (fracdiff)")
-print("                   → 4 (temporal) → 5 (ICT) → 6 (fuzzy)")
-print("                   → 7 (FDDR/MBD) → 8 (env) → 9 (train)")
-print("                   → 10 (eval)")
-print()
-print("  Key outputs:")
-print("    models/sb_drl_v4/rppo_silver_bullet_final.zip")
-print("    models/sb_drl_v4/stage3_fracdiff.png")
-print("    models/sb_drl_v4/stage4_killzones.png")
-print("    models/sb_drl_v4/stage6_fuzzy.png")
-print("    models/sb_drl_v4/stage7_mbd.png")
-print("    models/sb_drl_v4/stage9_training_curve.png")
-print("    models/sb_drl_v4/stage10_eval_dashboard.png")
-print("    models/sb_drl_v4/stage10_compliance.png")
-print("=" * 65)
