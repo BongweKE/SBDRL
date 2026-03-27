@@ -128,12 +128,12 @@ CFG = {
     "USE_GCS": False,                   # Set True if running on Colab with GCS access
     "BUCKET_NAME": "cloud-ai-platform-4e82ed2f-8614-491b-95da-56c635e65bf6",
     "SOURCE_BLOB":  "SPX/DAT_MT_SPXUSD_M1_2023.csv",
-    "USE_GITHUB": True,                 # FIX: Version 2 multi-year sourcing
+    "USE_GITHUB": False,                # V18: disabled — HF is now primary to avoid GitHub 429 rate-limits
     "USE_SINGLE_YEAR": False,           # Trial 9: Focus on full 3-year data
     
-    # --- New Version 16 Hugging Face Integration ---
+    # --- Version 16+ Hugging Face Integration (PRIMARY in V18) ---
     "USE_HF": True,
-    "HF_BASE_URL": "https://huggingface.co/datasets/h0d4r1/SPX/raw/main/",
+    "HF_BASE_URL": "https://huggingface.co/datasets/h0d4r1/SPX/resolve/main/",
     "HF_FILES": [
         "DAT_MT_SPXUSD_M1_2021.csv",
         "DAT_MT_SPXUSD_M1_2022.csv",
@@ -200,15 +200,18 @@ CFG = {
     "POTENTIAL_FVG_BONUS":  3.0,     # FIX: was 5.0 → lighter shaping
     "POTENTIAL_MSS_BONUS":  1.0,     # FIX: was 2.0
     "POTENTIAL_SB_MULT":    1.0,     # FIX: was 2.0
-    "IDLENESS_PEN":        -0.05,    # Trial 9: reduced fear penalty
+    "IDLENESS_PEN":        -0.01,    # V18: lowered base; ATR-adaptive scaling in step()
     "OUT_OF_WINDOW_PEN":   -0.1,     # FIX: Version 3 starting soft, then decaying
     "OUT_OF_WINDOW_DECAY": -0.05,    # FIX: Version 3 penalty grows by 0.05 each step out
     "DOL_REWARD_SCALE":    1.0,      # FIX: Version 4 amplified breadcrumb reward -> Trial 6 scale down
     "TERMINAL_DOL_BONUS":  2.0,      # FIX: Version 4 magnetic DoL target bonus -> Trial 6 scale down
     "HOLD_IN_WINDOW_PEN":   0.0,     # FIX: was -2.0 (REMOVED in phase 1/2)
-    "TRANSACTION_PEN":     -0.05,    # FIX: was -0.5 (tiny friction)
+    "TRANSACTION_PEN":     -0.5,     # V18: 10x increase -> forces model to treat each trade as high-cost decision
     "DSR_ETA":              0.01,
-    "DSR_CLIP":             5.0,     # FIX: was 3.0 → wider clips = richer gradients
+    "DSR_CLIP":             5.0,     # FIX: was 3.0 -> wider clips = richer gradients
+
+    # ---- V18/V19: Selective Specialist Gates ----
+    "EVENT_GATE_WINDOW":   15,        # V19: widened to 15 bars (15-min window) so slower sweeps are captured
 }
 
 os.makedirs(CFG["MODEL_DIR"], exist_ok=True)
@@ -260,8 +263,73 @@ def load_and_clean_data(cfg: dict) -> pd.DataFrame:
     """
     df = None
 
-    # --- Path 0: GitHub (Version 2 Multi-Year Sourcing) ---
-    if cfg.get("USE_GITHUB", False):
+    # --- Path 0: Hugging Face PRIMARY (V18: moved before GitHub to avoid 429 rate-limits) ---
+    if df is None and cfg.get("USE_HF", False):
+        try:
+            print(f"[DATA] Fetching data from Hugging Face (PRIMARY) ...")
+            dfs = []
+            for filename in cfg["HF_FILES"]:
+                url = cfg["HF_BASE_URL"] + filename
+                resp = requests.get(url, timeout=60)
+                resp.raise_for_status()
+
+                # Auto-detect whether the CSV has a header row.
+                # HF files may ship with headers; MT4 exports do not.
+                raw_peek = pd.read_csv(BytesIO(resp.content), header=None, nrows=1)
+                first_cell = str(raw_peek.iloc[0, 0]).strip()
+                has_header = not any(c.isdigit() for c in first_cell)  # "Date" → header; "2021.01.01" → no header
+
+                tmp = pd.read_csv(BytesIO(resp.content),
+                                  header=0 if has_header else None)
+
+                # Normalise to canonical [Date, Time, Open, High, Low, Close] names
+                if has_header:
+                    col_map = {}
+                    for col in tmp.columns:
+                        cl = str(col).strip().lower()
+                        if   cl in ("date", "<date>"):               col_map[col] = "Date"
+                        elif cl in ("time", "<time>"):               col_map[col] = "Time"
+                        elif cl in ("open", "<open>"):               col_map[col] = "Open"
+                        elif cl in ("high", "<high>"):               col_map[col] = "High"
+                        elif cl in ("low", "<low>"):                 col_map[col] = "Low"
+                        elif cl in ("close", "<close>"):             col_map[col] = "Close"
+                        elif cl in ("volume", "<volume>", "vol"):    col_map[col] = "Volume"
+                    tmp.rename(columns=col_map, inplace=True)
+                else:
+                    if tmp.shape[1] >= 6:
+                        tmp = tmp.iloc[:, :6]
+                        tmp.columns = ["Date", "Time", "Open", "High", "Low", "Close"]
+
+                # Build datetime index from Date + Time columns (or first column alone)
+                if "Date" in tmp.columns and "Time" in tmp.columns:
+                    tmp["datetime"] = pd.to_datetime(
+                        tmp["Date"].astype(str) + " " + tmp["Time"].astype(str), format="mixed"
+                    )
+                elif "Date" in tmp.columns:
+                    tmp["datetime"] = pd.to_datetime(tmp["Date"].astype(str), format="mixed")
+                else:
+                    tmp["datetime"] = pd.to_datetime(tmp.iloc[:, 0], format="mixed")
+
+                tmp.set_index("datetime", inplace=True)
+                tmp.drop(columns=["Date", "Time"], errors="ignore", inplace=True)
+                if "Volume" not in tmp.columns:
+                    tmp["Volume"] = 1000.0
+                for c in ["Open", "High", "Low", "Close", "Volume"]:
+                    if c in tmp.columns:
+                        tmp[c] = pd.to_numeric(tmp[c], errors="coerce")
+                dfs.append(tmp)
+
+            if dfs:
+                df = pd.concat(dfs)
+                df.sort_index(inplace=True)
+                df = df[~df.index.duplicated(keep="first")]
+                print(f"  [OK] Successfully merged {len(df):,} rows from HF (primary).")
+        except Exception as e:
+            print(f"  [WARN] Hugging Face primary sourcing failed: {e}")
+            df = None
+
+    # --- Path 1: GitHub Fallback (V18: secondary, USE_GITHUB=False by default) ---
+    if df is None and cfg.get("USE_GITHUB", False):
         try:
             urls = [cfg["GITHUB_URLS"][0]] if cfg.get("USE_SINGLE_YEAR", False) else cfg["GITHUB_URLS"]
             print(f"[DATA] Fetching data from GitHub ({len(urls)} files; single_year={cfg.get('USE_SINGLE_YEAR', False)}) …")
@@ -302,34 +370,7 @@ def load_and_clean_data(cfg: dict) -> pd.DataFrame:
             print(f"  [WARN] GitHub sourcing failed: {e}")
             df = None
 
-    # --- Path 0.5: Hugging Face Fallback ---
-    if df is None and cfg.get("USE_HF", False):
-        try:
-            print(f"[DATA] Fetching data from Hugging Face Mirror …")
-            dfs = []
-            for filename in cfg["HF_FILES"]:
-                url = cfg["HF_BASE_URL"] + filename
-                resp = requests.get(url)
-                resp.raise_for_status()
-                tmp = pd.read_csv(BytesIO(resp.content), header=None)
-                if tmp.shape[1] >= 6:
-                    tmp = tmp.iloc[:, :6]
-                    tmp.columns = ["Date", "Time", "Open", "High", "Low", "Close"]
-                dfs.append(tmp)
-            
-            if dfs:
-                df = pd.concat(dfs, ignore_index=True)
-                df["datetime"] = pd.to_datetime(df["Date"].astype(str) + " " + df["Time"].astype(str), format="mixed")
-                df.set_index("datetime", inplace=True)
-                df.sort_index(inplace=True)
-                df.drop(columns=["Date", "Time"], errors="ignore", inplace=True)
-                if "Volume" not in df.columns: df["Volume"] = 1000.0
-                print(f"  [OK] Successfully merged {len(df):,} rows from HF.")
-        except Exception as e:
-            print(f"  [WARN] Hugging Face sourcing failed: {e}")
-            df = None
-
-    # --- Path 1: GCS ---
+    # --- Path 2: GCS ---
     if df is None and cfg["USE_GCS"]:
         try:
             from google.cloud import storage
@@ -711,14 +752,17 @@ def engineer_ict_features(df_1m: "pd.DataFrame") -> "pd.DataFrame":
         df_htf[f"Bull_FVG_{tf_name}"] = (df_htf[f"Bull_FVG_Hi_{tf_name}"] + df_htf[f"Bull_FVG_Lo_{tf_name}"]) / 2
         df_htf[f"Bear_FVG_{tf_name}"] = (df_htf[f"Bear_FVG_Hi_{tf_name}"] + df_htf[f"Bear_FVG_Lo_{tf_name}"]) / 2
 
-        # --- Liquidity Sweep (wick beyond pool, close back inside) ---
+        # --- Liquidity Sweep (V19: rolling 10-bar window) ---
+        # A sweep often takes 5-10 minutes to resolve on 1m bars.
+        # We mark any bar where the LOWEST Low in the last 10 bars touched SSL,
+        # or the HIGHEST High touched BSL — flag stays hot for the whole window.
         prev_bsl = df_htf[f"BSL_{tf_name}"].shift(1)
         prev_ssl = df_htf[f"SSL_{tf_name}"].shift(1)
         df_htf[f"Bull_Sweep_{tf_name}"] = (
-            (df_htf["Low"] < prev_ssl) & (df_htf["Close"] > prev_ssl)
+            df_htf["Low"].rolling(10, min_periods=1).min() < prev_ssl
         ).astype(np.int8)
         df_htf[f"Bear_Sweep_{tf_name}"] = (
-            (df_htf["High"] > prev_bsl) & (df_htf["Close"] < prev_bsl)
+            df_htf["High"].rolling(10, min_periods=1).max() > prev_bsl
         ).astype(np.int8)
 
         # --- Market Structure Shift (MSS) ---
@@ -800,16 +844,26 @@ def engineer_ict_features(df_1m: "pd.DataFrame") -> "pd.DataFrame":
         df_merged[f"Dist_BullFVG_{tf_name}"]  = (df_merged[f"Bull_FVG_{tf_name}"] - df_merged["Close"]).abs() / atr
         df_merged[f"Dist_BearFVG_{tf_name}"]  = (df_merged[f"Bear_FVG_{tf_name}"] - df_merged["Close"]).abs() / atr
 
-    # --- V17: Judas Swing Precision Flags (1m resolution) ---
-    # is_sweeping_BSL: wick above rolling BSL but candle closes back below → Bear sweep / short setup
-    # is_sweeping_SSL: wick below rolling SSL but candle closes back above → Bull sweep / long setup
+    # --- V17/V18/V19: Judas Swing Flags (1m, rolling 10-bar window) ---
+    # V19: same rolling logic as HTF — a sweep that takes multiple bars to resolve
+    # is now captured as long as it occurred in the last 10 minutes.
     bsl_1m = df_merged.get("BSL_1m", df_merged["High"].rolling(20).max())
     ssl_1m = df_merged.get("SSL_1m", df_merged["Low"].rolling(20).min())
     df_merged["is_sweeping_BSL"] = (
-        (df_merged["High"] > bsl_1m) & (df_merged["Close"] < bsl_1m)
+        df_merged["High"].rolling(10, min_periods=1).max() > bsl_1m
     ).astype(np.int8)
     df_merged["is_sweeping_SSL"] = (
-        (df_merged["Low"] < ssl_1m) & (df_merged["Close"] > ssl_1m)
+        df_merged["Low"].rolling(10, min_periods=1).min() < ssl_1m
+    ).astype(np.int8)
+
+    # --- V18/V19: Institutional Displacement Flag ---
+    # V19: upgraded from candle RANGE > 1.5×ATR to candle BODY > 2.0×ATR.
+    # Body = |Close - Open| isolates sustained directional momentum (institutions moving price)
+    # vs. wicks (volatility spikes / stop hunts that don't imply follow-through).
+    candle_body  = (df_merged["Close"] - df_merged["Open"]).abs()
+    rolling_atr5 = df_merged["ATR_14"].rolling(5, min_periods=1).mean().ffill().bfill()
+    df_merged["is_displacement"] = (
+        candle_body > 2.0 * rolling_atr5
     ).astype(np.int8)
 
     # Only ffill/bfill the newly generated distance columns to avoid obscuring original flags
@@ -1069,8 +1123,8 @@ class SilverBulletEnvV4(gym.Env):
         ict_sig_cols  = [c for c in df.columns if any(s in c for s in
                          ["Optimal", "VeryClose", "Far", "MBD", "Dist_", "Daily_Bias_Flag", "is_above_ny_open", "is_discount", "is_premium"])] + ["News_Impact"]
         ict_flag_cols = [c for c in df.columns if any(s in c for s in
-                         ["Sweep", "MSS_", "News_Impact", "is_sweeping"])]
-        ict_flag_cols = ict_flag_cols[:20]  # V17: bumped cap to include 2 new Judas Swing flags
+                         ["Sweep", "MSS_", "News_Impact", "is_sweeping", "is_displacement"])]
+        ict_flag_cols = ict_flag_cols[:24]  # V18: bumped cap to include is_displacement flag
 
         self.fd_cols       = fd_cols[:5]
         self.ict_sig_cols  = ict_sig_cols[:48]
@@ -1237,6 +1291,10 @@ class SilverBulletEnvV4(gym.Env):
         self.entry_atr           = 0.0
         self.sb_window_elapsed_steps = 0
         self.mfe_trigger         = 0.0
+
+        # V18: Selective Specialist gate trackers
+        self.traded_this_window  = False   # One-Trade-Per-Window anti-revenge-trading gate
+        self.current_sb_hour     = -1      # Tracks which SB hour block we are inside
         
         return self._get_obs(), {}
 
@@ -1269,6 +1327,32 @@ class SilverBulletEnvV4(gym.Env):
                 action = 0
             else:
                 action = 0.0
+
+        # V18 Rule 1 — One-Trade-Per-Window (anti-revenge-trading)
+        # Reset gate when we enter a new SB hour; block re-entry after first trade.
+        sb_hour_id = (int(row.get("SB_AM_flag", 0)) * 10
+                      + int(row.get("SB_London_flag", 0)) * 3
+                      + int(row.get("SB_PM_flag", 0)) * 14)
+        if sb_hour_id != self.current_sb_hour:
+            self.current_sb_hour    = sb_hour_id
+            self.traded_this_window = False
+        if in_sb and self.inventory == 0 and self.traded_this_window and not is_phase1:
+            action = 0  # block re-entry: one trade per killzone window
+
+        # V18 Rule 2 — Event Gate (Phase 2+ only)
+        # Only allow new entries if an institutional event fired in the last N bars.
+        if not is_phase1 and self.inventory == 0:
+            gate_n   = cfg.get("EVENT_GATE_WINDOW", 5)
+            i_start  = max(0, i - gate_n)
+            ev_cols  = [c for c in ["is_sweeping_BSL", "is_sweeping_SSL",
+                                    "Bull_Sweep_1m", "Bear_Sweep_1m", "is_displacement"]
+                        if c in self.df.columns]
+            if ev_cols:
+                event_gate_open = bool(
+                    self.df[ev_cols].iloc[i_start: i + 1].values.any()
+                )
+                if not event_gate_open:
+                    action = 0  # no institutional event in lookback → no entry
 
         # FIX: Discrete action dispatch
         if self._discrete:
@@ -1351,13 +1435,19 @@ class SilverBulletEnvV4(gym.Env):
                 target_pos = 0.0
                 target_hit = "BSL_Session" if self.inventory > 0 else "SSL_Session"
             elif is_stop:
-                # V17: ATR-relative stop penalty — a blown 2.5-ATR stop hurts like a 2.5-R loss,
-                # not a flat -10 regardless of how tight/wide the actual stop was.
+                # V17: ATR-relative stop penalty
+                # V18 Rule 4: Non-linear catastrophic loss multiplier
                 if not is_phase4:
                     raw_stop_penalty = -10.0 * (
                         abs(current_price - self.entry_price) / (self.entry_atr + 1e-8)
                     )
-                    terminal_bonus = float(np.clip(raw_stop_penalty, -25.0, 0.0))
+                    # Non-linear scaling: big losses hurt exponentially more
+                    realized_loss_usd = abs(current_price - self.entry_price) / max(self.entry_price, 1e-8) * self.balance
+                    if realized_loss_usd > 200:
+                        raw_stop_penalty *= 5.0
+                    elif realized_loss_usd > 100:
+                        raw_stop_penalty *= 2.0
+                    terminal_bonus = float(np.clip(raw_stop_penalty, -50.0, 0.0))  # cap widened to -50
                 else:
                     terminal_bonus = 0.0
                 target_pos = 0.0
@@ -1382,6 +1472,9 @@ class SilverBulletEnvV4(gym.Env):
             self.entry_price     = current_price if abs(target_pos) > 0.001 else 0.0
             self.entry_atr       = float(row.get("ATR_14", 1.0)) if abs(target_pos) > 0.001 else 0.0
             self.unrealized_pnl  = 0.0
+            # V18: mark gate — one trade per SB window
+            if abs(target_pos) > 0.001:
+                self.traded_this_window = True
 
         current_nav = self.balance + self.unrealized_pnl
         nav_return  = (current_nav - self.prev_nav) / self.initial_balance
@@ -1409,10 +1502,15 @@ class SilverBulletEnvV4(gym.Env):
             shaping  = gamma * phi_next - phi_prev
             
             if in_sb and self.inventory == 0:
+                # V18 Rule 3: ATR-adaptive idleness — don't punish inaction during dead/low-vol markets
+                atr_now      = float(row.get("ATR_14", 1.0))
+                atr_median   = max(float(self.df["ATR_14"].median()) if "ATR_14" in self.df.columns else 1.0, 1e-8)
+                atr_ratio    = atr_now / atr_median
+                adaptive_idl = cfg["IDLENESS_PEN"] * atr_ratio
                 if self.sb_window_elapsed_steps > 20:
-                    penalty += cfg["IDLENESS_PEN"] * (self.sb_window_elapsed_steps - 19)
+                    penalty += adaptive_idl * (self.sb_window_elapsed_steps - 19)
                 else:
-                    penalty += cfg["IDLENESS_PEN"]
+                    penalty += adaptive_idl
                     
             reward  = terminal_bonus + shaping + dense_pnl_reward + penalty
         else:
@@ -1425,13 +1523,17 @@ class SilverBulletEnvV4(gym.Env):
             phi_next = self._compute_potential(nr)
             shaping  = gamma * phi_next - phi_prev
 
-            # --- Dynamic IDLENESS_PEN ("Pressure Cooker") ---
+            # --- Dynamic IDLENESS_PEN ("Pressure Cooker" + V18 ATR-Adaptive) ---
             if in_sb and self.inventory == 0:
+                # V18 Rule 3: scale penalty with current ATR vs median — no punishment in slow markets
+                atr_now      = float(row.get("ATR_14", 1.0))
+                atr_median   = max(float(self.df["ATR_14"].median()) if "ATR_14" in self.df.columns else 1.0, 1e-8)
+                atr_ratio    = atr_now / atr_median
+                adaptive_idl = cfg["IDLENESS_PEN"] * atr_ratio
                 if self.sb_window_elapsed_steps > 20:
-                    # Linearly scale penalty after 20 minutes flat
-                    penalty += cfg["IDLENESS_PEN"] * (self.sb_window_elapsed_steps - 19)
+                    penalty += adaptive_idl * (self.sb_window_elapsed_steps - 19)
                 else:
-                    penalty += cfg["IDLENESS_PEN"]
+                    penalty += adaptive_idl
 
             if position_changed:
                 penalty += cfg["TRANSACTION_PEN"]
