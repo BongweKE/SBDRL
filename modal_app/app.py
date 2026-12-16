@@ -384,6 +384,7 @@ def train(
     sha: str = "",
     timeout_s: int = TRAIN_TIMEOUT_S,
     push: bool = False,
+    labels_file: str = "labels.parquet",
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -460,7 +461,7 @@ def train(
 
     result = train_advisor(
         features_path=paths.processed / "features.parquet",
-        labels_path=paths.processed / "labels.parquet",
+        labels_path=paths.processed / labels_file,
         cfg=cfg,
         paths=paths,
         exp=exp,
@@ -630,6 +631,7 @@ def main(
     gpu: str = "L40S",
     resume: bool = False,
     push: bool = False,
+    labels: str = "labels.parquet",
     window: int = 30,
     variants: bool = False,
     years: str = "2021,2022,2023",
