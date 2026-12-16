@@ -27,8 +27,10 @@ bars strictly after the entry bar are used for the barriers.
 
 ``label_variant_sets`` emits the whole label-variant matrix in ONE features run (W9-B,
 ROUND11 diagnosis items 1-2): window / vertical / barrier (tp_r x sl_mode x tp_mode) /
-label-mode / entry / separation axes plus legacy w x v combos and per-killzone sets, each
-with a decodable file suffix (``variant_spec`` / ``suffix_for_spec``).
+label-mode / entry / separation axes plus legacy w x v combos, per-killzone sets and
+``extra_combos`` compound cells (W11: window x barrier at w45/w60 + sep5 at w45/w60 —
+the two ROUND12 winning axes combined), each with a decodable file suffix
+(``variant_spec`` / ``suffix_for_spec``).
 """
 
 from __future__ import annotations
@@ -472,13 +474,53 @@ def variant_suffix_meta(suffix: str, cfg: Config, base_window: int) -> tuple[int
     return spec.window, spec.vertical_bars, spec.killzone
 
 
+# enable flag for each variant axis family a VariantCombo can override
+_COMBO_AXIS_FLAG = {
+    "window": "enable_window_variants",
+    "vertical": "enable_vertical_variants",
+    "barrier": "enable_barrier_variants",  # tp_r / sl_mode / tp_mode / label_mode
+    "entry": "enable_entry_variants",
+    "separation": "enable_separation_variants",
+}
+
+
+def _combo_axis_families(combo, cfg: Config, base_window: int) -> set[str]:
+    """Axis families a ``VariantCombo`` actually overrides (value != config default).
+
+    ``None`` fields (or values equal to the config default, e.g. ``sl_mode="atr"`` or
+    ``tp_mode="2R"``) do NOT count — the combo then does not depend on that lever.
+    """
+    b, c = cfg.barrier, cfg.confluence
+    fams: set[str] = set()
+    if combo.window is not None and int(combo.window) != base_window:
+        fams.add("window")
+    if combo.vertical_bars is not None and int(combo.vertical_bars) != b.vertical_bars:
+        fams.add("vertical")
+    if combo.tp_r is not None and abs(float(combo.tp_r) - b.tp_r) > 1e-9:
+        fams.add("barrier")
+    if combo.sl_mode is not None and combo.sl_mode != b.sl_mode:
+        fams.add("barrier")
+    if combo.tp_mode is not None and combo.tp_mode != b.tp_mode:
+        fams.add("barrier")
+    if combo.label_mode is not None and combo.label_mode != b.label_mode:
+        fams.add("barrier")
+    if combo.entry_mode is not None and combo.entry_mode != c.entry_mode:
+        fams.add("entry")
+    if combo.min_separation is not None and int(combo.min_separation) != c.min_separation:
+        fams.add("separation")
+    return fams
+
+
 def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
     """The full variant matrix for one features run: ``{suffix: VariantSpec}``.
 
     Always contains ``""`` (the default set). Adds, per enable flag (W9-B):
     window axis, vertical axis, legacy (w, v) combos, per-killzone sets, the full
     barrier cross tp_rs x sl_modes x tp_modes, label modes, entry modes, separation
-    values and ``extra_combos``.
+    values and ``extra_combos``. A combo (W11 default: window x barrier cells at
+    w45/w60 + sep5 at w45/w60) is emitted only when EVERY axis it overrides has its
+    enable lever on — with all levers off (default run) no combo is emitted and only
+    ``""`` is returned, keeping the default ``labels_<symbol>.parquet`` contract.
     """
     v: VariantsConfig = cfg.variants
     b, c = cfg.barrier, cfg.confluence
@@ -546,7 +588,10 @@ def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
                         window=base_window, vertical_bars=b.vertical_bars, min_separation=ms
                     )
                 )
-    for combo in v.extra_combos:  # arbitrary compound cells
+    for combo in v.extra_combos:  # arbitrary compound cells (W11: window x barrier + sep5)
+        fams = _combo_axis_families(combo, cfg, base_window)
+        if any(not getattr(v, _COMBO_AXIS_FLAG[f]) for f in fams):
+            continue  # combo overrides an axis whose lever is off in this run
         add(
             VariantSpec(
                 window=int(combo.window) if combo.window else base_window,
@@ -592,7 +637,10 @@ def label_variant_sets(
       - entry sets (``entrybar`` = entry at the FVG-bar close, the "next-bar-close"
         alternative) when ``enable_entry_variants``;
       - separation sets (``sep5``) when ``enable_separation_variants``;
-      - ``extra_combos`` compound cells.
+      - ``extra_combos`` compound cells (W11 defaults: ``w45_slsweep_tpdol``,
+        ``w45_slsweep``, ``w45_tpdol``, ``w60_slsweep_tpdol``, ``w45_sep5``,
+        ``w60_sep5`` — window x barrier cross at the winning w45/w60 + sep5 there),
+        each emitted only when every axis it overrides has its enable lever on.
 
     Causality is identical for every set — ``find_confluence_events`` +
     ``triple_barrier_label`` use only bars at/before the entry bar for the event (and the

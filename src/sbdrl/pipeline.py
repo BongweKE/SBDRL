@@ -16,10 +16,17 @@ labels_SB_<killzone>.parquet (per-killzone events at the killzone window, defaul
 the barrier cross labels_tp15/tp30/slsweep/tpdol/...parquet (tp_r x sl_mode x tp_mode),
 label-mode sets labels_labret/labmfe.parquet, entry sets labels_entrybar.parquet and
 separation sets labels_sep5.parquet — files are labels_<symbol>_<suffix>.parquet with a
-decodable suffix (labels.variant_spec). Per-variant counts land in the summary under
-"window_variants" / "vertical_variants" / "combo_variants" / "killzone_variants" /
+decodable suffix (labels.variant_spec). W11 (fix/w11-combos, ROUND12): the default
+``VariantsConfig.extra_combos`` add the two winning axes combined — window x barrier
+cells at w45/w60 (labels_w45_slsweep_tpdol/w45_slsweep/w45_tpdol/w60_slsweep_tpdol.parquet)
+and sep5 at w45/w60 (labels_w45_sep5/w60_sep5.parquet); a combo is emitted only when every
+axis it overrides has its enable lever on, so the default all-flags-off run still writes
+only the byte-compatible labels_<symbol>.parquet. Per-variant counts land in the summary
+under "window_variants" / "vertical_variants" / "combo_variants" (any cell overriding >= 2
+axes, e.g. w45_v30 and the W11 w45_slsweep_tpdol / w45_sep5 cells) / "killzone_variants" /
 "barrier_variants" / "label_mode_variants" / "entry_variants" / "separation_variants"
-plus a flat "label_files" {file: n_events} map, "label_mode_counts" {mode: distribution}
+plus a flat "label_files" {file: n_events} map, "label_mode_counts" {mode: distribution},
+a "variants_config" echo (incl. extra_combos)
 and a per-killzone "cost_model" (R size, spread, cost_R — ROUND11 diagnosis item 2).
 
 All knobs (confluence window/entry mode, barrier SL/TP modes, swing_n, volume gate, fracdiff d)
@@ -30,6 +37,7 @@ gone: both default to `Config().confluence.window` (ROUND5 P0-5).
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import pandas as pd
@@ -151,6 +159,28 @@ def _label_summary(
     }
 
 
+def _spec_axis_families(spec: VariantSpec, cfg: Config, base_window: int) -> set[str]:
+    """Which variant axis families a decoded :class:`VariantSpec` overrides
+    (window / vertical / barrier / label_mode / entry / separation). Cells overriding
+    >= 2 families are compound cells and land in the summary's ``combo_variants``
+    (legacy ``w45_v30`` and the W11 ``extra_combos`` cells like ``w45_slsweep_tpdol``).
+    """
+    fams: set[str] = set()
+    if spec.window != base_window:
+        fams.add("window")
+    if spec.vertical_bars != cfg.barrier.vertical_bars:
+        fams.add("vertical")
+    if spec.tp_r is not None or spec.sl_mode is not None or spec.tp_mode is not None:
+        fams.add("barrier")
+    if spec.label_mode is not None:
+        fams.add("label_mode")
+    if spec.entry_mode is not None:
+        fams.add("entry")
+    if spec.min_separation is not None:
+        fams.add("separation")
+    return fams
+
+
 def build_labels(
     features: pd.DataFrame, cfg: Config, paths: Paths | None = None, window: int | None = None
 ) -> tuple[pd.DataFrame, dict]:
@@ -182,13 +212,18 @@ def run_features_and_labels(
     """``window=None`` -> ``cfg.confluence.window`` (single source of truth, config.py).
 
     Always writes ``labels.parquet`` (default window x default vertical barrier), plus —
-    when the variant flags are on (ROUND7 week-6 + ROUND8 week-7, ``VariantsConfig``; env
-    ``SBDRL_VARIANTS`` via ``apply_env_overrides``) — ``labels_w<w>.parquet`` per extra
-    confluence window, ``labels_v<v>.parquet`` per extra barrier horizon,
-    ``labels_w<w>_v<v>.parquet`` per window x horizon combo and ``labels_SB_<kz>.parquet``
-    per killzone, all in ONE features run. Per-variant event/label counts land in the
+    when the variant flags are on (ROUND7 week-6 + ROUND8 week-7 + W9-B + W11
+    ``extra_combos``, ``VariantsConfig``; env ``SBDRL_VARIANTS`` via
+    ``apply_env_overrides``) — ``labels_w<w>.parquet`` per extra confluence window,
+    ``labels_v<v>.parquet`` per extra barrier horizon, ``labels_w<w>_v<v>.parquet`` per
+    window x horizon combo, ``labels_SB_<kz>.parquet`` per killzone, the W9-B barrier /
+    label-mode / entry / separation cells, and the ``extra_combos`` compound cells (W11:
+    w45/w60 x barrier cross + sep5 at w45/w60, emitted when every axis a combo overrides
+    is enabled), all in ONE features run. Per-variant event/label counts land in the
     summary under ``window_variants`` / ``vertical_variants`` / ``combo_variants`` /
-    ``killzone_variants`` plus a flat ``label_files`` {file: n_events} map.
+    ``killzone_variants`` / ``barrier_variants`` / ``label_mode_variants`` /
+    ``entry_variants`` / ``separation_variants`` plus a flat ``label_files``
+    {file: n_events} map.
     """
     paths.ensure()
     cfg = apply_env_overrides(cfg)
@@ -217,6 +252,7 @@ def run_features_and_labels(
         "label_modes": list(cfg.variants.label_modes),
         "entry_modes": list(cfg.variants.entry_modes),
         "min_separations": list(cfg.variants.min_separations),
+        "extra_combos": [asdict(c) for c in cfg.variants.extra_combos],
         "enable_window_variants": cfg.variants.enable_window_variants,
         "enable_vertical_variants": cfg.variants.enable_vertical_variants,
         "enable_barrier_variants": cfg.variants.enable_barrier_variants,
@@ -244,6 +280,11 @@ def run_features_and_labels(
         entry["suffix"] = suffix
         if spec.killzone is not None:
             killzone_variants[spec.killzone] = entry
+        elif len(_spec_axis_families(spec, cfg, base_window)) >= 2:
+            # compound cell overriding >= 2 axes: legacy w45_v30 and the W11 extra_combos
+            # (w45_slsweep_tpdol, w45_slsweep, w45_tpdol, w60_slsweep_tpdol, w45_sep5,
+            # w60_sep5)
+            combo_variants[suffix] = entry
         elif spec.entry_mode is not None:
             entry_variants[suffix] = entry
         elif spec.min_separation is not None:
@@ -253,8 +294,6 @@ def run_features_and_labels(
             label_mode_counts[spec.label_mode] = entry["label_distribution"]
         elif spec.tp_r is not None or spec.sl_mode is not None or spec.tp_mode is not None:
             barrier_variants[suffix] = entry
-        elif spec.window != base_window and spec.vertical_bars != cfg.barrier.vertical_bars:
-            combo_variants[suffix] = entry
         elif spec.window != base_window:
             window_variants[str(spec.window)] = entry
         else:

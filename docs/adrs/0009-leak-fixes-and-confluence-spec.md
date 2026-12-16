@@ -327,3 +327,64 @@ round-trip, min-move filter, all three label modes, the per-killzone cost model
 **Gates** (branch `fix/w9-labels`): pytest green (incl. new `tests/test_costs.py`),
 ruff check + format clean, mypy clean, `scripts/check_gates.sh` ALL GATES PASSED.
 No Modal runs on this branch (coordinator runs the features/train jobs after merge).
+
+---
+
+## Note 2026-12-16 — W11 combo cells: the two winning axes combined (ROUND12_ES, branch `fix/w11-combos`)
+
+ROUND12 (ES futures, `syncster-data/historical-market-data@eff0dac5`): **w45 won**
+(es-v1-w45: PBO 0.003, all killzone CIs clear, exp@0.1R +0.455 with CI-lo +0.149) and
+**slsweep_tpdol won** (SL=sweep-extreme, TP=DoL: PR-AUC 0.595, London/AM CI-lo 0.582/0.558)
+— but the barrier cross had only been emitted at the default w30. This note extends
+`VariantsConfig.extra_combos` so one features run also emits the **cross at w45 (and
+w60)** plus sep5 there — the two winning axes combined.
+
+**Decision** (implemented in `config.py` `VariantCombo`/`VariantsConfig`,
+`labels.py::_variant_specs`, `pipeline.py`, tests in `tests/test_labels.py`):
+
+1. **Default `extra_combos` (W11 cells)** — six compound cells, each decodable through
+   the existing suffix grammar (`w<w> slsweep tpdol sep<n>` tokens; no grammar change):
+   - `VariantCombo(window=45, sl_mode="sweep_extreme", tp_mode="dol")` → `w45_slsweep_tpdol`
+   - `VariantCombo(window=45, sl_mode="sweep_extreme", tp_mode="R")` → `w45_slsweep`
+     (`tp_mode="R"` is normalized to the default fixed-R `"2R"` in
+     `VariantCombo.__post_init__`, so the combo encodes without a token and the suffix
+     round-trips — a literal `"R"` would emit a dangling non-round-tripping `tpr` token)
+   - `VariantCombo(window=45, sl_mode="atr", tp_mode="dol")` → `w45_tpdol`
+   - `VariantCombo(window=60, sl_mode="sweep_extreme", tp_mode="dol")` → `w60_slsweep_tpdol`
+   - `VariantCombo(window=45, min_separation=5)` → `w45_sep5`
+   - `VariantCombo(window=60, min_separation=5)` → `w60_sep5`
+2. **Gating**: a combo is emitted only when **every axis it overrides** (value ≠ config
+   default) has its `enable_*_variants` lever on (`labels._combo_axis_families` +
+   `_variant_specs`). Hence `sbdrl features --variants` / `SBDRL_VARIANTS=all` (all axes)
+   emits all six; `SBDRL_VARIANTS=windows,barrier` emits the four barrier combos but not
+   the sep5 cells; the default all-flags-off run emits **none** — `labels_<symbol>.parquet`
+   stays the only file and is **byte-compatible** (pinned by
+   `test_default_labels_parquet_byte_compatible_with_variants_on`, which compares the
+   parquet bytes of the default set with variants off vs on), so existing evals stay
+   comparable. The Modal `--variants` flag alone still sets only window+vertical — use
+   `SBDRL_VARIANTS=all` in the features container for the full W11 matrix.
+3. **Summary**: compound cells (≥ 2 axes overridden — legacy `w45_v30` plus the six W11
+   cells) land in `combo_variants` (keyed by suffix, with the full spec echo); pure
+   window/vertical/barrier/label-mode/entry/separation cells keep their existing buckets.
+   `variants_config` now echoes `extra_combos` too. Full-matrix run = 31 label files.
+4. **Causality unchanged and extended to the new cells**: combos reuse
+   `find_confluence_events` at their window/separation and `triple_barrier_label` with
+   their barrier overrides (event uses only bars ≤ entry; barriers only post-entry
+   bars). The future-mutation leak tests now cover **ALL 31 suffixes at the label level**
+   (synthetic event entry at bar 18, mutation cut T=80 on 120 bars, so even the v60
+   horizon 18+60=78 is pre-cut): `test_variant_label_sets_future_mutation_no_lookahead`
+   and the end-to-end `test_run_features_and_labels_variant_files_leak_free` both assert
+   every W11 combo suffix is compared bit-identical. Suffix round-trip tests extended to
+   all six new suffixes (`test_variant_suffix_meta_parsing`,
+   `test_variant_suffix_roundtrip_all_matrix_cells`,
+   `test_variant_combo_tp_mode_R_alias_roundtrips`).
+
+**Consequences**: the coordinator's features run (ES, full matrix) now also writes
+`labels_ES_w45_slsweep_tpdol/w45_slsweep/w45_tpdol/w60_slsweep_tpdol/w45_sep5/w60_sep5.parquet`
+for the w45 × barrier-cross trains of ROUND12's W11 plan; more w45×barrier cells (e.g.
+tp15/tp30 at w45) can be added by extending `extra_combos` — no code change needed.
+`train.py`/`models`/`eval` untouched (other workstreams).
+
+**Gates** (branch `fix/w11-combos`): pytest green, ruff check + format clean, mypy
+clean, `scripts/check_gates.sh` ALL GATES PASSED. No Modal runs on this branch
+(coordinator runs the features/train jobs).

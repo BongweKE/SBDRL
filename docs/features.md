@@ -78,16 +78,20 @@ opposing DoL, `2R_fallback` when no DoL on that side). Labels record `ret_R` (tr
   with `|entry − sweep extreme| < min_move_atr · ATR(entry)` are dropped in
   `find_confluence_events` (needs the `ATR` column when > 0). ICT's own minimum is
   10 pts ES ≈ 4×R at the AM ATR — off by default so the current event set is unchanged.
-- **Event/label variant matrix** (ROUND7 week-6, ROUND8 week-7, extended W9-B):
-  `labels.label_variant_sets` emits the whole matrix in ONE features run — the default
-  `labels.parquet` (w30 × v60, retrace entry, hit label — **unchanged contract**) plus, when
-  the `VariantsConfig.enable_*_variants` flags are on: window axis `labels_w{45,60,90}.parquet`,
-  vertical axis `labels_v{30,20}.parquet`, legacy `labels_w45_v30.parquet` combo,
-  per-killzone `labels_SB_{London,AM,PM}.parquet` (window 45), the **barrier cross**
+- **Event/label variant matrix** (ROUND7 week-6, ROUND8 week-7, extended W9-B; **W11
+  `fix/w11-combos` adds the default `extra_combos`**): `labels.label_variant_sets` emits
+  the whole matrix in ONE features run — the default `labels.parquet` (w30 × v60, retrace
+  entry, hit label — **unchanged contract**) plus, when the `VariantsConfig.enable_*_variants`
+  flags are on: window axis `labels_w{45,60,90}.parquet`, vertical axis
+  `labels_v{30,20}.parquet`, legacy `labels_w45_v30.parquet` combo, per-killzone
+  `labels_SB_{London,AM,PM}.parquet` (window 45), the **barrier cross**
   `tp_r {1.5,3.0} × sl_mode {sweep_extreme} × tp_mode {dol}` (11 cells:
   `labels_tp15/tp30/slsweep/tpdol/tp15_slsweep/…/slsweep_tpdol.parquet`), label modes
   `labels_labret/labmfe.parquet`, entry `labels_entrybar.parquet` (FVG-bar close = next-bar
-  entry) and separation `labels_sep5.parquet`. Files are `labels_<symbol>_<suffix>.parquet`
+  entry), separation `labels_sep5.parquet`, and the W11 compound cells
+  `labels_w45_slsweep_tpdol/w45_slsweep/w45_tpdol/w60_slsweep_tpdol/w45_sep5/w60_sep5.parquet`
+  (window × barrier cross at w45/w60 + sep5 at w45/w60 — the two ROUND12 winning axes
+  combined; see §7). Files are `labels_<symbol>_<suffix>.parquet`
   with a decodable suffix (`labels.variant_spec` / `suffix_for_spec`; legacy
   `variant_suffix_meta` still returns the 3-tuple) — see §7 below.
 
@@ -175,30 +179,50 @@ standalone `SB_<killzone>`; legacy `labels.variant_suffix_meta` still returns th
   to the retrace fill);
 - **W9-B separation axis**: per non-default `min_separations = (10, 5)` →
   `labels_sep5.parquet`;
-- `extra_combos` (`VariantCombo`) — arbitrary compound cells.
+- **`extra_combos` (`VariantCombo`)** — arbitrary compound cells. **W11 defaults
+  (`fix/w11-combos`, ROUND12_ES)**: the two winning axes combined —
+  `VariantCombo(window=45, sl_mode="sweep_extreme", tp_mode="dol")` →
+  `labels_w45_slsweep_tpdol.parquet`, `(window=45, sl_mode="sweep_extreme",
+  tp_mode="R")` ("R" = the default fixed-R TP "2R", normalized by
+  `VariantCombo.__post_init__`) → `labels_w45_slsweep.parquet`,
+  `(window=45, sl_mode="atr", tp_mode="dol")` → `labels_w45_tpdol.parquet`,
+  `(window=60, sl_mode="sweep_extreme", tp_mode="dol")` →
+  `labels_w60_slsweep_tpdol.parquet`, plus `(window=45, min_separation=5)` →
+  `labels_w45_sep5.parquet` and `(window=60, min_separation=5)` →
+  `labels_w60_sep5.parquet`. A combo is emitted only when **every axis it overrides**
+  (value ≠ config default) has its `enable_*_variants` lever on
+  (`labels._combo_axis_families` / `_variant_specs`), so `sbdrl features --variants`
+  or `SBDRL_VARIANTS=all` emits all of them, while the default all-flags-off run emits
+  none (the `labels_<symbol>.parquet` contract stays byte-compatible).
 
 Defaults keep current behaviour: all `enable_*` flags False, so only window 30 + vertical 60
-are written. Flip per run via `sbdrl features --variants` (ALL axes), Modal
-`modal run modal_app/app.py --job features --variants`, or env `SBDRL_VARIANTS`
+are written (the W11 default combos included in `extra_combos` are NOT emitted then). Flip
+per run via `sbdrl features --variants` (ALL axes), Modal
+`modal run modal_app/app.py --job features --variants` (+ `SBDRL_VARIANTS=all` for the W9-B/W11
+axes beyond window/vertical), or env `SBDRL_VARIANTS`
 (`1|all` = all axes; `windows|verticals|barrier|entry|separation`, comma-separated combos —
 `config.apply_env_overrides`, applied inside `pipeline.run_features_and_labels`). The
-summary gains `window_variants` / `vertical_variants` / `combo_variants` /
+summary gains `window_variants` / `vertical_variants` / `combo_variants` (any cell overriding
+≥ 2 axes — legacy `w45_v30` and the W11 `w45_slsweep_tpdol` / `w45_sep5` cells) /
 `killzone_variants` / `barrier_variants` / `label_mode_variants` / `entry_variants` /
 `separation_variants` (per-variant `n_events`, `direction_counts`, `label_distribution`,
 `events_per_killzone`, full spec echo `confluence_window`/`vertical_bars`/`entry_mode`/
 `min_separation`/`tp_r`/`sl_mode`/`tp_mode`/`label_mode`/`killzone`, and the output `file`),
 plus a flat `label_files` {file: n_events} map, `label_mode_counts` {mode: distribution},
-a `variants_config` echo and a per-killzone **`cost_model`** (W9-B: R size = median ATR at
-event time, `spread_pts` from `CostConfig` — 0.3 pt RTH / 1.5 pt at 03:00 SB_London — and
-`cost_R = spread_pts / r_size_pt`, computed by `eval.costs.cost_model_per_killzone`).
+a `variants_config` echo (now incl. `extra_combos`) and a per-killzone **`cost_model`**
+(W9-B: R size = median ATR at event time, `spread_pts` from `CostConfig` — 0.3 pt RTH /
+1.5 pt at 03:00 SB_London — and `cost_R = spread_pts / r_size_pt`, computed by
+`eval.costs.cost_model_per_killzone`).
 (`ConfluenceConfig.window_variants` / `enable_window_variants` remain as a legacy alias for
 the window lever.) Causality is unchanged — every variant set uses the same
 `find_confluence_events` + `triple_barrier_label` (event uses only bars ≤ entry, incl. the
 min-move filter's ATR/sweep extreme; barriers only post-entry bars; per-killzone sets
-only filter event rows) and is covered by the future-mutation leak test over ALL emitted
-suffixes plus a synthetic end-to-end leak test over `run_features_and_labels`
-(25 files, base vs post-T-mutated). The train-window lever (365→180d etc.) belongs to
-`train.py` (other workstream).
+only filter event rows; combo sets only re-run detection/labeling at their overridden
+window/separation and barriers at their overridden tp/sl) and is covered by the
+future-mutation leak test over ALL emitted suffixes (31 with the W11 combos) plus a
+synthetic end-to-end leak test over `run_features_and_labels` (31 files, base vs
+post-T-mutated, T chosen so even the v60 horizon is pre-cut). The train-window lever
+(365→180d etc.) belongs to `train.py` (other workstream).
 
 **Volume block stays gated OFF** (`FeatureConfig.enable_volume_features=False`, SPX CFD
 `Volume=0`); `dol_buy/dol_sell/swing_high/swing_low` keep their exact names so

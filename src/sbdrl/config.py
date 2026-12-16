@@ -193,18 +193,31 @@ class ConfluenceConfig:
 
 @dataclass(frozen=True)
 class VariantCombo:
-    """One compound label variant (W9-B): any subset of the axes overridden; ``None``
-    means "keep the default". Used in ``VariantsConfig.extra_combos`` for cells that are
-    not covered by the automatic per-axis / barrier-cross emission."""
+    """One compound label variant (W9-B; W11 defaults below): any subset of the axes
+    overridden; ``None`` means "keep the default". Used in ``VariantsConfig.extra_combos``
+    for cells that are not covered by the automatic per-axis / barrier-cross emission
+    (e.g. window x barrier cells such as w45_slsweep_tpdol). A combo is emitted by a
+    features run only when EVERY axis it overrides (value != config default) has its
+    ``enable_*_variants`` lever on — see ``labels._variant_specs``; with all levers off
+    (default run) no combo is emitted and ``labels_<symbol>.parquet`` stays the only file.
+
+    ``tp_mode="R"`` is accepted as an alias of the default fixed-R mode ``"2R"`` (normalized
+    in ``__post_init__``) so a combo written with the short form still encodes without a
+    suffix token and round-trips through ``labels.suffix_for_spec`` / ``variant_spec``.
+    """
 
     window: int | None = None  # confluence window (None = ConfluenceConfig.window)
     vertical_bars: int | None = None  # barrier horizon (None = BarrierConfig.vertical_bars)
     tp_r: float | None = None  # None = BarrierConfig.tp_r
     sl_mode: str | None = None  # None = BarrierConfig.sl_mode
-    tp_mode: str | None = None  # None = BarrierConfig.tp_mode
+    tp_mode: str | None = None  # None = BarrierConfig.tp_mode; "R" -> "2R" (default fixed-R TP)
     label_mode: str | None = None  # None = BarrierConfig.label_mode
     entry_mode: str | None = None  # None = ConfluenceConfig.entry_mode
     min_separation: int | None = None  # None = ConfluenceConfig.min_separation
+
+    def __post_init__(self) -> None:
+        if self.tp_mode == "R":  # alias for the default fixed-R TP mode "2R"
+            object.__setattr__(self, "tp_mode", "2R")
 
 
 @dataclass(frozen=True)
@@ -238,15 +251,24 @@ class VariantsConfig:
         i.e. the "next bar close" alternative to the retrace fill);
       - separation axis (``enable_separation_variants``): ``labels_sep<n>.parquet`` per
         non-default ``min_separations`` value (5 vs default 10);
-      - ``extra_combos``: arbitrary compound cells (``VariantCombo``).
+      - ``extra_combos``: arbitrary compound cells (``VariantCombo``) — the W11 default
+        cells combine the two winning axes (ROUND12 ES: w45 won, slsweep_tpdol won):
+        window x barrier cells at w45/w60 plus sep5 at w45/w60 (suffixes
+        ``w45_slsweep_tpdol``, ``w45_slsweep``, ``w45_tpdol``, ``w60_slsweep_tpdol``,
+        ``w45_sep5``, ``w60_sep5``). A combo is emitted only when every axis it overrides
+        has its enable lever on (``labels._variant_specs``); with ALL flags off (default
+        run) no combo is emitted.
     Per-variant event/label counts land in the summary under ``window_variants`` /
-    ``vertical_variants`` / ``combo_variants`` / ``killzone_variants`` /
-    ``barrier_variants`` / ``label_mode_variants`` / ``entry_variants`` /
-    ``separation_variants`` plus a flat ``label_files`` {file: n_events} map and a
-    top-level ``label_mode_counts`` {mode: label_distribution}. Defaults keep current
-    behaviour: all enable flags False -> only window 30 + vertical 60 are written.
-    Flip per run via ``sbdrl features --variants`` (ALL axes), Modal
-    ``--job features --variants``, or env ``SBDRL_VARIANTS`` (see apply_env_overrides).
+    ``vertical_variants`` / ``combo_variants`` (any cell overriding >= 2 axes, e.g.
+    ``w45_v30`` and the W11 ``w45_slsweep_tpdol`` / ``w45_sep5`` cells) /
+    ``killzone_variants`` / ``barrier_variants`` / ``label_mode_variants`` /
+    ``entry_variants`` / ``separation_variants`` plus a flat ``label_files``
+    {file: n_events} map and a top-level ``label_mode_counts`` {mode: label_distribution}.
+    Defaults keep current behaviour: all enable flags False -> only window 30 + vertical
+    60 are written (``labels.parquet`` stays byte-compatible; the W11 default combos are
+    not emitted). Flip per run via ``sbdrl features --variants`` (ALL axes), Modal
+    ``--job features --variants`` + ``SBDRL_VARIANTS=all``, or env ``SBDRL_VARIANTS``
+    (see apply_env_overrides).
     """
 
     windows: tuple[int, ...] = (30, 45, 60, 90)  # confluence windows to label (30 = default)
@@ -261,7 +283,23 @@ class VariantsConfig:
     # W9-B entry / separation axes:
     entry_modes: tuple[str, ...] = ("fvg_retrace", "fvg_bar")  # "fvg_retrace" = default
     min_separations: tuple[int, ...] = (10, 5)  # 10 = default
-    extra_combos: tuple[VariantCombo, ...] = ()  # arbitrary compound cells
+    # W11 combo cells (ROUND12_ES, branch fix/w11-combos): the two winning axes
+    # combined — confluence window 45/60 (on ES w45 won: PBO 0.003, all killzone CIs
+    # clear, exp@0.1R +0.455 CI>0) x the barrier cross (slsweep_tpdol won on ES:
+    # PR-AUC 0.595, London/AM CI-lo 0.58/0.56; the cross was previously only emitted
+    # at the default w30) — plus min_separation 5 at w45/w60 for denser event sets.
+    # Resulting suffixes: w45_slsweep_tpdol, w45_slsweep, w45_tpdol, w60_slsweep_tpdol,
+    # w45_sep5, w60_sep5 (all decodable via labels.variant_spec / suffix_for_spec).
+    # Emitted only when every axis a combo overrides is enabled (labels._variant_specs),
+    # so the default all-flags-off run is unchanged: only labels_<symbol>.parquet.
+    extra_combos: tuple[VariantCombo, ...] = (
+        VariantCombo(window=45, sl_mode="sweep_extreme", tp_mode="dol"),  # w45_slsweep_tpdol
+        VariantCombo(window=45, sl_mode="sweep_extreme", tp_mode="R"),  # w45_slsweep ("R" = 2R)
+        VariantCombo(window=45, sl_mode="atr", tp_mode="dol"),  # w45_tpdol (SL at 1xATR)
+        VariantCombo(window=60, sl_mode="sweep_extreme", tp_mode="dol"),  # w60_slsweep_tpdol
+        VariantCombo(window=45, min_separation=5),  # w45_sep5
+        VariantCombo(window=60, min_separation=5),  # w60_sep5
+    )
     enable_window_variants: bool = False  # write labels_w<w>.parquet for w != default window
     enable_vertical_variants: bool = False  # write labels_v<v>.parquet for v != default vertical
     enable_barrier_variants: bool = False  # write the tp_r x sl_mode x tp_mode cross + label modes
