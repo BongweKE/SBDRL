@@ -1,10 +1,12 @@
-"""sbdrl CLI: ingest, eda, features, label, train, eval.
+"""sbdrl CLI: ingest, eda, features, label, train, eval, advise, model-card.
 
 Run locally for dev (CPU) and on Modal for heavy runs — see docs/sops.md and
 modal_app/app.py. Examples:
   sbdrl ingest --years 2021 2022 2023
   sbdrl eda --symbol SPXUSD
   sbdrl features --symbol SPXUSD --out data/processed/features.parquet
+  sbdrl advise --run-dir runs/<run_id> --out advice.parquet --killzone SB_AM
+  sbdrl model-card --run-dir runs/<run_id>
 """
 
 from __future__ import annotations
@@ -163,6 +165,93 @@ def train(exp: str = typer.Option("gbm-baseline")):
 def eval(exp: str = typer.Option("gbm-baseline")):
     """Evaluate a run: classification + trading metrics + PBO/DSR (run on Modal)."""
     rprint("[yellow]eval: see sbdrl.eval; run via modal_app[/yellow]")
+
+
+@app.command("advise")
+def advise(
+    run_dir: str | None = typer.Option(
+        None, "--run-dir", help="Finished run dir runs/<run_id> (run mode: per-event advice)"
+    ),
+    out: str = typer.Option("advice.parquet", help="Output advice parquet (+ .provenance.json)"),
+    killzone: str | None = typer.Option(
+        None, "--killzone", help="Filter to one killzone, e.g. SB_AM"
+    ),
+    features: str | None = typer.Option(
+        None, "--features", help="Bar-level historic mode: features parquet to score"
+    ),
+    model: str | None = typer.Option(
+        None, "--model", help="Bar mode: joblib model bundle in the models dir"
+    ),
+    labels: str | None = typer.Option(
+        None, "--labels", help="Bar mode: labels parquet (event direction per bar)"
+    ),
+    include_outside: bool = typer.Option(
+        False,
+        "--include-outside",
+        help="Bar mode: also emit outside-killzone bars as tier-C abstains",
+    ),
+):
+    """Emit the packaged historic advisor's per-bar advice for a finished run.
+
+    Run mode (--run-dir): re-emits the run's OOS per-event advice
+    {timestamp, killzone, direction, p_raw, p_cal, conformal_set, acted, tier} with tiers
+    A (acted: conformal singleton {win} AND p_cal >= p_thresh) / B (watch) / C (abstain),
+    plus a provenance sidecar (PR-AUC, coverage, ECE, PBO, DSR, edge-gate verdict).
+    Bar mode (--features + --model): score killzone bars of a features parquet with a saved
+    model bundle under the SAME act rule; outside killzones -> abstain. See docs/advisor.md.
+    """
+    from pathlib import Path
+
+    from sbdrl.advisor import advise_bars, load_run_advice
+
+    if run_dir:
+        sheet = load_run_advice(Path(run_dir), killzone=killzone)
+    elif features:
+        if not model:
+            raise typer.BadParameter("--model is required together with --features (bar mode)")
+        sheet = advise_bars(
+            features, model, labels_path=labels, killzone=killzone, include_outside=include_outside
+        )
+    else:
+        raise typer.BadParameter("give --run-dir (run mode) or --features + --model (bar mode)")
+    advice_path, prov_path = sheet.to_parquet(out)
+    rprint(f"[green]advice written[/green] {advice_path} (+ {prov_path.name})")
+    rprint(f"  mode={sheet.mode} rows={len(sheet.advice):,} tiers={sheet.tier_counts()}")
+    prov = sheet.provenance
+    gate = prov.get("gate")
+    if gate:
+        tag = "PASS" if gate["passed"] else "FAIL"
+        color = "green" if gate["passed"] else "red"
+        rprint(
+            f"  gate=[{color}]{tag}[/] "
+            f"({gate['n_pass']}/{gate['n_total']} checks) "
+            f"pr_auc={prov.get('pr_auc')} ece={prov.get('ece')} cov={prov.get('conformal_coverage_oos')} "
+            f"pbo={prov.get('pbo')} dsr={prov.get('dsr_corrected')}"
+        )
+    rprint(f"  [dim]{prov.get('honest_finding')}[/dim]")
+
+
+@app.command("model-card")
+def model_card(
+    run_dir: str = typer.Option(..., "--run-dir", help="Finished run dir runs/<run_id>"),
+    out: str | None = typer.Option(
+        None, "--out", help="Write the rendered card here (default: <run_dir>/model_card.md)"
+    ),
+    template: str = typer.Option(
+        "docs/model-card-template.md", help="Model card template with {{placeholders}}"
+    ),
+):
+    """Render docs/model-card-template.md with a run's metrics + edge-gate verdict."""
+    from pathlib import Path
+
+    from sbdrl.advisor import render_run_model_card
+
+    text = render_run_model_card(Path(run_dir), Path(template))
+    dest = Path(out) if out else Path(run_dir) / "model_card.md"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(text)
+    rprint(f"[green]model card written[/green] {dest}")
+    rprint(text)
 
 
 if __name__ == "__main__":
