@@ -52,3 +52,35 @@ computed (`pbo_from_returns` was a half-split stub) and DSR≈1.0 was a √n dou
   300; positive in ≥ 70% of years; ECE ≤ 0.05; Brier ≤ 0.2195; OOS conformal coverage ∈
   [0.85, 0.95]. `evals/baseline.json` holds the PRE-FIX week-3 baseline and fails the gate by
   design until a corrected run passes it.
+
+## Amendment 2026-12-16 (ROUND6 week-5, branch `fix/w5-actrule`) — pooled act-rule tuning, honest coverage, explicit flat-mass knob
+
+Week-4 gbm-v3 (`evals/gbm-v3-leakfree.json`, 858 events / 33 folds) showed the act rule firing
+**0/858 events** (PBO/DSR/cost-sweep undefined → gate FAIL) and overconfident calibration
+(ECE 0.142, Brier 0.264 > base-rate 0.240). Diagnosis in `docs/council/ROUND6_WEEK4.md` items 1+2.
+Decisions (implemented in `src/sbdrl/train.py`, `src/sbdrl/models/calibration.py`,
+`src/sbdrl/eval/metrics.py`; tests in `tests/test_train.py`):
+
+- **(α, p_thresh) tuned once on the POOLED purged/embargoed val tails of all WFO folds**
+  (`tune_mode="pooled"`, default; per-fold tuning kept behind `tune_mode="per_fold"`). Rationale:
+  a ~20–40-event per-fold val tail makes the (1−α) conformal quantile an extreme, so sets are never
+  singletons and the rule never fires. Feasibility on the pooled val: `act_rate ≥ min_act_rate`
+  (default 0.10) **and** coverage within `coverage_band` (default [0.85, 0.95]); objective =
+  cost-aware net R; fallback = max net R with `constraints_met=false` recorded (the coverage band is
+  never silently relaxed). The chosen pair and the full grid are recorded in `config.json`
+  (`tuned_alpha`/`tuned_p_thresh`/`tuning`) and `metrics.json["tuning"]`. Known caveat, accepted for
+  threshold stability: pooled val tails of overlapping windows share events across folds, so the
+  chosen (α, p_thresh) is selected on data that is OOS for some folds — per-fold OOS coverage is
+  still reported honestly and gates the run.
+- **One act rule, identical per fold and in the aggregate**: `act = conformal set == {win} ∧
+  p̂_cal ≥ p_thresh` (`train.py::act_rule`); the aggregate reuses per-event act flags, so with disjoint
+  test windows `n_trades == Σ fold n_act` (tested).
+- **Calibration honesty**: calibrator fit on each block's held-out val tail only; `cal_brier`
+  reported on that tail (`cal_brier_scope="val_heldout"`, never the in-sample 0.0); OOS
+  reliability curve (`oos_reliability`) + ECE on the pooled OOS calibrated proba. GBM defaults
+  regularized for small n (`num_leaves=15`, `min_data_in_leaf=50`, `feature_fraction=0.8`,
+  `bagging_fraction=0.8`, `bagging_freq=1`; ablatable via `lgbm_params`, recorded in `config.json`).
+- **Flat-class mass is an explicit knob** `flat_mass` (default 0.0, in `config.json` and
+  `train_advisor` kwargs) instead of the silent `1e-6` in the old `_proba3`
+  (`models/calibration.py::proba3`); OOS conformal coverage reported per fold and pooled
+  (`conformal_coverage_oos`, gate check #11, band [0.85, 0.95]).

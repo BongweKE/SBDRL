@@ -17,8 +17,17 @@ Per killzone bar the advisor emits:
 - `conformal_set ⊆ {-1,0,+1}` — APS/RAPS set at 90–95% coverage (MAPIE or `models/calibration.py`)
 - `tier` — confidence bucket from ensemble std + Brier/ECE
 
-**Act rule:** trade only when `p̂ ≥ threshold` **and** conformal set is a singleton **and** ensemble
-std is low; otherwise abstain (flat). This is how we "outline metrics that show confidence in the decision".
+**Act rule (one rule, identical per fold and in the aggregate):** trade only when the conformal set is
+the singleton `{win}` **and** `p̂_cal ≥ p_thresh`; otherwise abstain. The aggregate reuses the
+per-event act flags, so with non-overlapping test windows `aggregate n_trades == Σ fold n_act`
+exactly (asserted by a test; with overlapping windows the aggregate counts each event once).
+`(alpha, p_thresh)` are tuned **once on the POOLED purged/embargoed val tails of all WFO folds**
+(`train_advisor(tune_mode="pooled")`, the default — ROUND6: per-fold tails of ~20–40 events pick
+extremes and the rule never fires, gbm-v3 acted on 0/858), with a feasibility filter: val act_rate
+≥ `min_act_rate` (default 0.10) **and** val coverage within `coverage_band` (default [0.85, 0.95]);
+objective = cost-aware net R on the pooled val tail. Per-fold tuning stays behind
+`tune_mode="per_fold"`. The chosen pair is recorded in `runs/<run_id>/config.json`
+(`tuned_alpha`, `tuned_p_thresh`, full `tuning.grid`) and in `metrics.json["tuning"]`.
 
 ## Training protocol
 - Features: `data/processed/features.parquet`; labels: triple-barrier at confluence events
@@ -28,10 +37,27 @@ std is low; otherwise abstain (flat). This is how we "outline metrics that show 
 - Class imbalance: `class_weight='balanced'`, SMOTE on train folds only if needed; optimise **PR-AUC**
   + Brier (not ROC-AUC).
 - Hyperparams: Optuna (train folds only), early stopping on the purged validation slice.
+- **GBM defaults are regularized for small n** (ROUND6: at n=858 week-4 was overconfident —
+  Brier 0.264 > base-rate 0.240, ECE 0.142): `num_leaves=15` (was 31), `min_data_in_leaf=50`,
+  `feature_fraction=0.8`, `bagging_fraction=0.8`, `bagging_freq=1`, `n_estimators=400`,
+  `learning_rate=0.05` (`DEFAULT_LGBM_PARAMS` in `train.py`). Ablate per run via
+  `train_advisor(lgbm_params={...})`; the effective params land in `config.json["lgbm_params"]`.
 
-## Confidence layer (ADR-0005)
-- Per-fold isotonic calibration on a purged calibration slice; report reliability diagram + ECE + Brier.
-- Conformal prediction (`models/calibration.py` or MAPIE) → prediction sets; singleton = act.
+## Confidence layer (ADR-0005, week-5 honest version)
+- Per-fold **isotonic** (or Platt, `cal_method`) calibration fit on the **held-out purged val tail
+  of each train block only** (never on the model's fit data); `cal_brier` is reported on that
+  same held-out tail (`cal_brier_scope: "val_heldout"`) — it is *not* the in-sample 0.0
+  fingerprint (ROUND5 F3). OOS reliability curve + ECE on the calibrated proba are reported
+  (`oos_reliability`, `oos_classification.ece`).
+- Conformal prediction (`models/calibration.py::ConformalAdvisor`) → sets over `{loss, flat, win}`;
+  singleton `{win}` = act. The quantile is fit on the **pooled val tails** by default
+  (see act rule above); OOS coverage is reported **per fold and pooled**
+  (`folds[].coverage`, `oos_conformal_coverage` / gate key `conformal_coverage_oos`) and must
+  stay in [0.85, 0.95].
+- **Flat-class mass is an explicit knob** (`flat_mass`, default 0.0; recorded in `config.json`):
+  the old silent `1e-6` hardcode that made the 3-class set effectively binary is gone
+  (`models/calibration.py::proba3`). `flat_mass > 0` lets the flat class enter sets
+  (more abstention) — use it to trade act_rate vs coverage.
 - Second uncertainty channel: ensemble std across seeds.
 
 ## Registry & versioning (ADR-0006)

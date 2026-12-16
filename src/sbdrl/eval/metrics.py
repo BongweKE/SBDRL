@@ -39,6 +39,7 @@ __all__ = [
     "classification_metrics",
     "classification_metrics_with_ci",
     "expected_calibration_error",
+    "reliability_curve",
     "brier_vs_base_rate",
     "conformal_coverage",
     "mean_fold_coverage",
@@ -109,6 +110,35 @@ def expected_calibration_error(y_true: np.ndarray, p: np.ndarray, n_bins: int = 
             continue
         ece += m.mean() * abs(y[m].mean() - p[m].mean())
     return float(ece)
+
+
+def reliability_curve(y_true: np.ndarray, p: np.ndarray, n_bins: int = 10) -> list[dict]:
+    """Per-bin reliability data for the OOS reliability diagram (week-5: reported next to ECE).
+
+    Returns one dict per non-empty bin: ``{bin, lo, hi, n, mean_p, frac_pos}`` with
+    equal-width bins on [0, 1]; the last bin is closed (includes p = 1.0).
+    ECE = sum over bins of n/N * |frac_pos - mean_p| (see expected_calibration_error).
+    """
+    y = np.asarray(y_true).astype(float)
+    p = np.asarray(p, dtype=float)
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    out: list[dict] = []
+    for i in range(n_bins):
+        lo, hi = edges[i], edges[i + 1]
+        m = (p >= lo) & (p <= hi) if i == n_bins - 1 else (p >= lo) & (p < hi)
+        if not m.any():
+            continue
+        out.append(
+            {
+                "bin": i,
+                "lo": float(lo),
+                "hi": float(hi),
+                "n": int(m.sum()),
+                "mean_p": float(p[m].mean()),
+                "frac_pos": float(y[m].mean()),
+            }
+        )
+    return out
 
 
 # backward-compatible alias (old private name)
