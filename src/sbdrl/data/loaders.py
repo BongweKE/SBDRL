@@ -85,6 +85,8 @@ def load_mt4_csv(path: Path, source_tz: str = "America/New_York") -> pd.DataFram
     df = df.dropna(subset=["dt"]).set_index("dt").sort_index()
     df.index = df.index.tz_convert("UTC")
     df.index.name = "utc"
+    # DST fall-back can duplicate wall-clock instants after tz conversion — keep the first
+    df = df[~df.index.duplicated(keep="first")]
     return df[OHLCV_COLUMNS].astype(float)
 
 
