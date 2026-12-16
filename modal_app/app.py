@@ -385,6 +385,8 @@ def train(
     timeout_s: int = TRAIN_TIMEOUT_S,
     push: bool = False,
     labels_file: str = "labels.parquet",
+    train_days: int = 365,
+    min_train_events: int = 30,
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -467,6 +469,8 @@ def train(
         exp=exp,
         resume=resume,
         run_id=run_id,
+        train_size_days=train_days,
+        min_train_events=min_train_events,
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -632,6 +636,8 @@ def main(
     resume: bool = False,
     push: bool = False,
     labels: str = "labels.parquet",
+    train_days: int = 365,
+    min_train_events: int = 30,
     window: int = 30,
     variants: bool = False,
     years: str = "2021,2022,2023",
@@ -668,6 +674,8 @@ def main(
                 timeout_s=timeout_s,
                 push=push,
                 labels_file=labels,
+                train_days=train_days,
+                min_train_events=min_train_events,
             )
         )
     elif job == "eval":
