@@ -16,10 +16,13 @@ import pytest
 from sbdrl.config import CostConfig
 from sbdrl.eval.costs import (
     DEFAULT_COST_GRID_R,
+    ES_COST_MODEL_R,
     GATE_COST_R,
     apply_cost_R,
+    blended_cost_R,
     breakeven_cost_R,
     cost_model_per_killzone,
+    cost_R_map,
     cost_sweep,
     cost_sweep_with_ci,
     killzone_cost_series,
@@ -253,3 +256,74 @@ def test_cost_sweep_cost_per_event_base():
     assert rows[0]["breakeven_cost_R"] == pytest.approx(
         1.0 / 0.5
     )  # gross 1 / Σ(0.25*1 *2)... = 2.0
+
+
+# ---- ES futures realistic per-killzone cost model (ROUND12 / W11 gate v2) ------
+
+
+def test_es_cost_model_R_round12_values():
+    # ROUND12: measured by the W9 features run on ES 1-min (syncster @ eff0dac5) with the
+    # default CostConfig spreads (0.3 pt RTH, 1.5 pt at 03:00 SB_London) against the ES
+    # median ATR at event time (R size ~ 2.68 pt AM, 2.40 pt PM, 1.25 pt London)
+    assert ES_COST_MODEL_R == {"SB_AM": 0.112, "SB_PM": 0.125, "SB_London": 1.2}
+    assert all(v > 0 for v in ES_COST_MODEL_R.values())
+    # provenance: spread_pts / cost_R == R size in points
+    assert 0.3 / ES_COST_MODEL_R["SB_AM"] == pytest.approx(2.68, abs=0.01)
+    assert 0.3 / ES_COST_MODEL_R["SB_PM"] == pytest.approx(2.40, abs=0.01)
+    assert 1.5 / ES_COST_MODEL_R["SB_London"] == pytest.approx(1.25)
+
+
+def test_cost_R_map_normalizes_both_forms():
+    # features-run summary form: {kz: {"r_size_pt":…, "spread_pts":…, "cost_R": c}}
+    summary_form = {
+        kz: {"r_size_pt": 2.0, "spread_pts": c, "cost_R": c} for kz, c in ES_COST_MODEL_R.items()
+    }
+    assert cost_R_map(summary_form) == pytest.approx(ES_COST_MODEL_R)
+    # plain map (e.g. a --costs JSON passed to scripts/eval_gate.py)
+    assert cost_R_map(ES_COST_MODEL_R) == pytest.approx(ES_COST_MODEL_R)
+    assert cost_R_map(None) == {}
+    assert cost_R_map({"SB_X": {"cost_R": float("nan")}, "SB_AM": 0.112}) == {"SB_AM": 0.112}
+    assert cost_R_map({"SB_AM": "nope"}) == {}
+
+
+def test_blended_cost_R_known_values():
+    # es-v1-w45 acted trades per killzone: AM 38, PM 23, London 24 (n=85)
+    n = {"SB_AM": 38, "SB_PM": 23, "SB_London": 24}
+    expect = (0.112 * 38 + 0.125 * 23 + 1.2 * 24) / 85
+    got = blended_cost_R(ES_COST_MODEL_R, n)
+    assert got == pytest.approx(expect)
+    assert got == pytest.approx(0.4227, abs=1e-3)  # London's 1.2R dominates the blend
+    # a partial cost model must not silently understate the pooled cost
+    assert np.isnan(blended_cost_R({"SB_AM": 0.112}, n))
+    assert np.isnan(blended_cost_R(ES_COST_MODEL_R, {}))
+    # summary form works too
+    summary_form = {kz: {"cost_R": c} for kz, c in ES_COST_MODEL_R.items()}
+    assert blended_cost_R(summary_form, n) == pytest.approx(expect)
+
+
+def test_cost_sweep_with_es_cost_model_per_kz_row():
+    """cost_R=1.0 in the sweep = multiplier 1.0 on ES_COST_MODEL_R = the realistic
+    per-killzone cost — the row gate v2 gates on (scripts/eval_gate.py --profile v2)."""
+    idx = pd.date_range("2024-01-02", periods=3, freq="h", tz="UTC")
+    ret_R = pd.Series([2.0, -1.0, 2.0], index=idx)
+    pos = pd.Series([1, 1, 1], index=idx)
+    kz = pd.Series(["SB_AM", "SB_PM", "SB_London"], index=idx)
+    rows = cost_sweep(
+        ret_R, pos, grid=(1.0,), dpos=pos.abs(), killzone=kz, cost_R_by_killzone=ES_COST_MODEL_R
+    )
+    (row,) = rows
+    assert row["cost_R"] == 1.0
+    # per-event costs [0.112, 0.125, 1.2] -> strat [1.888, -1.125, 0.8] -> cum 1.563
+    assert row["cum_R"] == pytest.approx(2.0 - 0.112 - 1.0 - 0.125 + 2.0 - 1.2)
+    assert row["expectancy_R"] == pytest.approx((1.888 - 1.125 + 0.8) / 3)
+    pk = row["per_killzone"]
+    assert pk["SB_AM"]["expectancy_R"] == pytest.approx(1.888)
+    assert pk["SB_PM"]["expectancy_R"] == pytest.approx(-1.125)
+    assert pk["SB_London"]["expectancy_R"] == pytest.approx(0.8)
+    # breakeven multiplier λ* = gross 3.0 / Σ base·|Δpos| = 3.0 / 1.437
+    assert row["breakeven_cost_R"] == pytest.approx(3.0 / (0.112 + 0.125 + 1.2))
+    # c=0 stays free (gross)
+    rows0 = cost_sweep(
+        ret_R, pos, grid=(0.0,), dpos=pos.abs(), killzone=kz, cost_R_by_killzone=ES_COST_MODEL_R
+    )
+    assert rows0[0]["cum_R"] == pytest.approx(3.0)

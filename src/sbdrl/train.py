@@ -79,6 +79,38 @@ ROUND8 week-7 fixes (w7-confidence; ROUND8 gate FAIL items: OOS conformal covera
   the expanding tail and pick per fold by VAL BRIER ONLY (never OOS), recorded as
   ``folds[].cal_method``. OOS reliability curve + ECE still reported
   (``oos_reliability``, ``oos_classification.ece``).
+
+W11 (ROUND12 follow-up, task w11-coverage — OOS coverage 0.72-0.77 vs the
+[0.85, 0.95] band even with Mondrian per-killzone quantiles: exchangeability is
+still violated OOS by regime shifts between the pooled val tails and the test
+windows):
+- **Per-killzone effective alpha with a safety margin** (``alpha_margin`` kwarg,
+  default 0.05): each killzone's Mondrian quantile is fit at
+  ``alpha_eff = max(alpha - alpha_margin, ALPHA_EFF_MIN=0.02)`` on the pooled
+  purged val tails (target per-group val coverage ``1 - alpha + margin``), so the
+  sets carry a buffer against val->OOS drift. ``alpha_margin`` may also be a
+  ``{killzone: margin}`` dict for a genuinely per-killzone selection. The
+  per-killzone ``alpha_eff`` actually used is recorded in
+  ``metrics.json["tuning"]["alpha_eff_per_killzone"]``, in ``folds[].alpha_eff_per_killzone``
+  and in config.json; the tuner's feasibility band is shifted by the margin
+  (``tuning.coverage_band_effective``) because the margined quantile is SUPPOSED to
+  cover more on val.
+- **Optional adaptive conformal (ACI, Gibbs & Candès 2021)** behind
+  ``adaptive_conformal=True`` (default OFF), step ``aci_gamma`` (default 0.02):
+  after (alpha, p_thresh) selection, each group's quantile is refined online over
+  the pooled val tail IN TIME ORDER (``MondrianConformalAdvisor.adapt_aci``,
+  ``q <- clip(q + gamma*(err - alpha_eff), 0, 1)`` — a miss widens the set) —
+  held-out val events only, never OOS labels. The record lands in ``tuning.aci``.
+- **Coverage-by-year regime-drift diagnostics**: pooled OOS conformal coverage per
+  calendar year (``conformal_coverage_oos_by_year``) and per killzone per year
+  (``conformal_coverage_oos_per_killzone_by_year``) via
+  ``eval/metrics.py::coverage_by_year`` / ``coverage_by_group_year`` — a drift
+  across years is the visible signature of the exchangeability violation.
+- **ECE / cal_method="auto" audit**: ``metrics.json["calibration"]["selected_counts"]``
+  reports how many folds picked isotonic vs platt at the expanding-tail size
+  (synthetic n~600 run: see tests + docs/evaluation.md); selection stays on val
+  Brier only. At small per-fold tails isotonic overfits (step-like map, ECE up),
+  Platt-on-logit is the simpler calibrator and auto picks it there.
 """
 
 from __future__ import annotations
@@ -97,12 +129,15 @@ from sbdrl.config import Config, Paths
 from sbdrl.eval.metrics import (
     classification_metrics,
     coverage_by_group,
+    coverage_by_group_year,
+    coverage_by_year,
     deflated_sharpe,
     reliability_curve,
     trading_metrics_R,
 )
 from sbdrl.eval.walkforward import anchored_walk_forward, purged_embargoed_folds
 from sbdrl.models.calibration import (
+    ALPHA_EFF_MIN,
     CAL_METHODS,
     ConformalAdvisor,
     MondrianConformalAdvisor,
@@ -297,6 +332,20 @@ def _fit_lgbm(
 # extension is recorded (never silently).
 ALPHA_GRID_EXTEND_MAX = 0.35
 
+# W11 (w11-coverage): default safety margin for the per-killzone effective
+# alpha (alpha_eff = max(alpha - margin, ALPHA_EFF_MIN)). 0.05 at the default
+# alpha=0.10 targets per-group val coverage ~0.95 (top of the [0.85, 0.95] band),
+# buying buffer against the val->OOS regime drift that made plain Mondrian
+# under-cover OOS at 0.72-0.77.
+DEFAULT_ALPHA_MARGIN = 0.05
+
+
+def _margin_scalar(alpha_margin: float | dict) -> float:
+    """W11: scalar margin value used to shift the feasibility band (dict -> max)."""
+    if isinstance(alpha_margin, dict):
+        return float(max(alpha_margin.values(), default=0.0))
+    return float(alpha_margin)
+
 
 def tune_act_rule(
     p_cal: np.ndarray,
@@ -311,6 +360,9 @@ def tune_act_rule(
     coverage_band: tuple[float, float],
     groups: np.ndarray | None = None,
     min_group_cal: int = 10,
+    alpha_margin: float | dict = 0.0,  # W11: per-killzone alpha_eff = max(alpha - margin, 0.02)
+    adaptive_conformal: bool = False,  # W11: ACI refinement over the pooled val tail (off by default)
+    aci_gamma: float = 0.02,  # W11: ACI step size
 ) -> dict:
     """Grid-search (alpha, p_thresh) for the ONE act rule on a purged/embargoed val tail.
 
@@ -334,6 +386,16 @@ def tune_act_rule(
     coverage at the smallest alpha in the grid is still below ``coverage_band[0]``,
     the alpha grid is extended up to :data:`ALPHA_GRID_EXTEND_MAX` (0.35) and the
     extension is recorded (``alpha_grid_extended`` / ``alpha_grid_max``).
+
+    W11 (w11-coverage): ``alpha_margin`` (scalar or ``{group: margin}`` dict) is passed to the
+    Mondrian fit so each group's quantile is computed at
+    ``alpha_eff_g = max(alpha - margin_g, ALPHA_EFF_MIN=0.02)`` on the pooled val tails (target
+    per-group val coverage ``1 - alpha + margin``); the per-group ``alpha_eff`` is recorded in
+    ``alpha_eff_per_killzone`` and the feasibility band is shifted by the margin
+    (``coverage_band_effective``) because the margined quantile is SUPPOSED to cover more on val.
+    ``adaptive_conformal=True`` additionally refines each group's quantile with ACI over the pooled
+    val tail in the given (time) order — held-out val events only, never OOS labels — recorded in
+    ``aci``.
     """
     p_cal = np.asarray(p_cal, dtype=float)
     y = np.asarray(y)
@@ -346,11 +408,22 @@ def tune_act_rule(
         groups = np.asarray(groups)
         if len(groups) != n:
             raise ValueError("groups must align with the val tail")
+    m_shift = _margin_scalar(alpha_margin)
+    if m_shift < 0:
+        raise ValueError(f"alpha_margin must be >= 0, got {alpha_margin!r}")
+    # W11: the margined quantile targets coverage 1 - alpha + margin on val, so the
+    # feasibility band shifts up by the same margin (capped at 1.0)
+    band_eff = (
+        min(coverage_band[0] + m_shift, 1.0),
+        min(coverage_band[1] + m_shift, 1.0),
+    )
 
     def _fit_conf(alpha: float, p3: np.ndarray):
         if groups is None:
             return ConformalAdvisor(alpha=alpha, flat_mass=float(flat_mass)).fit(p3, y3)
-        return MondrianConformalAdvisor(alpha=alpha, flat_mass=float(flat_mass)).fit(p3, y3, groups)
+        return MondrianConformalAdvisor(
+            alpha=alpha, flat_mass=float(flat_mass), alpha_margin=alpha_margin
+        ).fit(p3, y3, groups)
 
     def _scan(alphas: list[float], candidates: list[dict]) -> None:
         for alpha in alphas:
@@ -365,15 +438,13 @@ def tune_act_rule(
                 n_act = int(act.sum())
                 act_rate = n_act / n if n else 0.0
                 net = float(np.sum(strategy_pnl_R(np.where(act, 1.0, 0.0), ret_R, cost)))
-                feasible = (act_rate >= min_act_rate) and (
-                    coverage_band[0] <= cov <= coverage_band[1]
-                )
+                feasible = (act_rate >= min_act_rate) and (band_eff[0] <= cov <= band_eff[1])
                 if groups is not None:
                     # Mondrian feasibility: pooled AND per-group (groups with enough
-                    # calibration points) coverage inside the band
+                    # calibration points) coverage inside the (margin-shifted) band
                     for g, c in cov_g.items():
                         if n_cal_g.get(g, 0) >= min_group_cal and not (
-                            coverage_band[0] <= c <= coverage_band[1]
+                            band_eff[0] <= c <= band_eff[1]
                         ):
                             feasible = False
                 candidates.append(
@@ -395,10 +466,12 @@ def tune_act_rule(
     _scan(alphas, candidates)
     # week-7: if coverage at the smallest alpha is still below the band, extend the
     # alpha grid up to ALPHA_GRID_EXTEND_MAX and record the extension
+    # (W11: compare against the margin-shifted band_eff — the margined quantile is
+    # supposed to cover more on val)
     alpha_grid_extended: list[float] = []
     a0 = min(alphas)
     cov_a0 = next(c["coverage"] for c in candidates if c["alpha"] == a0)
-    if cov_a0 < coverage_band[0]:
+    if cov_a0 < band_eff[0]:
         extra = [
             round(a, 4)
             for a in np.arange(max(alphas) + 0.05, ALPHA_GRID_EXTEND_MAX + 1e-9, 0.05)
@@ -408,18 +481,37 @@ def tune_act_rule(
         _scan(extra, candidates)
     pool = [c for c in candidates if c["feasible"]] or candidates
     best = max(pool, key=lambda c: (c["net_R"], -c["n_act"]))
+    # W11: per-killzone effective alpha actually used by the selected advisor
+    conformal_best = best["conformal"]
+    if isinstance(conformal_best, MondrianConformalAdvisor):
+        alpha_eff_per_killzone = {k: float(v) for k, v in conformal_best.alpha_eff.items()}
+    else:
+        alpha_eff_per_killzone = {"default": float(conformal_best.alpha)}
+    # W11: optional ACI refinement over the pooled val tail IN THE GIVEN ORDER
+    # (fold_cache is built in window order, so the pooled arrays are time-ordered);
+    # held-out val events only — never OOS labels
+    aci_record: dict | None = None
+    if adaptive_conformal:
+        p3_best = proba3(p_cal, flat_mass)
+        if isinstance(conformal_best, MondrianConformalAdvisor):
+            assert groups is not None
+            aci_record = conformal_best.adapt_aci(p3_best, y3, groups, gamma=aci_gamma)
+        else:
+            aci_record = conformal_best.adapt_aci(
+                p3_best, y3, gamma=aci_gamma, alpha_eff=conformal_best.alpha
+            )
     return {
         "alpha": best["alpha"],
         "p_thresh": best["p_thresh"],
-        "conformal": best["conformal"],
+        "conformal": conformal_best,
         "n_val": int(n),
         "act_rate": best["act_rate"],
         "n_act": best["n_act"],
         "coverage": best["coverage"],
         "coverage_per_group": best["coverage_per_group"],
         "groups_n_cal": (
-            dict(best["conformal"].n_cal)
-            if isinstance(best["conformal"], MondrianConformalAdvisor)
+            dict(conformal_best.n_cal)
+            if isinstance(conformal_best, MondrianConformalAdvisor)
             else {}
         ),
         "net_R": best["net_R"],
@@ -428,6 +520,13 @@ def tune_act_rule(
         "min_group_cal": int(min_group_cal),
         "alpha_grid_extended": alpha_grid_extended,
         "alpha_grid_max": float(max([c["alpha"] for c in candidates])),
+        # W11 (w11-coverage): margin + per-killzone alpha_eff + ACI record
+        "alpha_margin": alpha_margin if isinstance(alpha_margin, dict) else float(alpha_margin),
+        "alpha_eff_per_killzone": alpha_eff_per_killzone,
+        "coverage_band_effective": [float(band_eff[0]), float(band_eff[1])],
+        "alpha_eff_min": float(ALPHA_EFF_MIN),
+        "adaptive_conformal": bool(adaptive_conformal),
+        "aci": aci_record,
         "grid": [{k: v for k, v in c.items() if k != "conformal"} for c in candidates],
     }
 
@@ -455,6 +554,10 @@ def train_advisor(
     cal_method: str = "isotonic",  # "isotonic" (default) | "platt" | "auto" (val Brier only)
     mondrian: bool = True,  # ROUND8 week-7: per-killzone conformal quantiles (pooled val)
     min_group_cal: int = 10,  # groups with >= this many pooled val events gate feasibility
+    alpha_margin: float
+    | dict = DEFAULT_ALPHA_MARGIN,  # W11: per-killzone alpha_eff = max(alpha-margin, 0.02)
+    adaptive_conformal: bool = False,  # W11: ACI refinement over the pooled val tail (default OFF)
+    aci_gamma: float = 0.02,  # W11: ACI step size when adaptive_conformal=True
     lgbm_params: dict[str, Any] | None = None,  # ablation PIN overrides for DEFAULT_LGBM_PARAMS
     lgbm_param_grid: dict[str, Any]
     | None = None,  # None -> LGBM_PARAM_GRID (16 combos); {} disables tuning
@@ -522,6 +625,11 @@ def train_advisor(
             # week-7 (ROUND8): Mondrian per-killzone quantiles + expanding-tail calibration
             "mondrian": mondrian,
             "min_group_cal": min_group_cal,
+            # W11 (w11-coverage): per-killzone alpha margin + optional ACI
+            "alpha_margin": alpha_margin if isinstance(alpha_margin, dict) else float(alpha_margin),
+            "adaptive_conformal": adaptive_conformal,
+            "aci_gamma": aci_gamma,
+            "alpha_eff_min": ALPHA_EFF_MIN,
             "cal_tail": "val_expanding",  # calibrator fit on all purged val events up to the fold
             "alpha_grid_extend_max": ALPHA_GRID_EXTEND_MAX,
             "lgbm_params": {k: v for k, v in lgbm_effective.items()},
@@ -767,6 +875,9 @@ def train_advisor(
             coverage_band=coverage_band,
             groups=groups_pool,
             min_group_cal=min_group_cal,
+            alpha_margin=alpha_margin,  # W11
+            adaptive_conformal=adaptive_conformal,  # W11
+            aci_gamma=aci_gamma,  # W11
         )
         # record the chosen (alpha, p_thresh) in config.json (ROUND6: one pair, recorded)
         _update_config_json(
@@ -814,6 +925,9 @@ def train_advisor(
                 coverage_band=coverage_band,
                 groups=np.asarray(fc["kz_val"]) if mondrian else None,
                 min_group_cal=min_group_cal,
+                alpha_margin=alpha_margin,  # W11
+                adaptive_conformal=adaptive_conformal,  # W11
+                aci_gamma=aci_gamma,  # W11
             )
             conformal = t["conformal"]
             alpha_c = t["alpha"]
@@ -873,6 +987,12 @@ def train_advisor(
             "n_test": int(len(yte_arr)),
             "alpha": alpha_c,
             "p_thresh": p_th_c,
+            # W11: per-killzone effective alpha used by this fold's sets (None if pooled advisor)
+            "alpha_eff_per_killzone": (
+                {k: float(v) for k, v in conformal.alpha_eff.items()}
+                if isinstance(conformal, MondrianConformalAdvisor)
+                else None
+            ),
             "act_rate": float(act.mean()),
             "n_act": int(act.sum()),
             "coverage": coverage,
@@ -927,6 +1047,12 @@ def train_advisor(
         for kz in np.unique(kz_all[mask]):
             mm = mask & (kz_all == kz)
             cover_per_kz[str(kz)] = float(np.nanmean(oos_cover[mm])) if mm.any() else float("nan")
+    # W11 (w11-coverage): coverage-BY-YEAR regime-drift diagnostics (pooled + per killzone)
+    cover_by_year: dict[str, float] = {}
+    cover_kz_year: dict[str, dict] = {}
+    if mask.any():
+        cover_by_year = coverage_by_year(X.index[mask], oos_cover[mask])
+        cover_kz_year = coverage_by_group_year(X.index[mask], oos_cover[mask], kz_all[mask])
     sum_fold_n_act = int(sum(r["n_act"] for r in fold_rows))
     # per-killzone PR-AUC
     per_kz = {}
@@ -956,6 +1082,12 @@ def train_advisor(
         "identical per fold and in the aggregate"
         + (
             "; week-7 Mondrian: conformal quantiles are PER KILLZONE on the pooled val tails"
+            + (
+                f"; W11: per-killzone alpha_eff = max(alpha - margin, {ALPHA_EFF_MIN}) "
+                + ("+ ACI over the pooled val tail" if adaptive_conformal else "")
+                if mondrian
+                else ""
+            )
             if mondrian
             else "; pooled (non-Mondrian) conformal quantile"
         ),
@@ -981,6 +1113,13 @@ def train_advisor(
                 "groups_n_cal": pooled_tuning["groups_n_cal"],
                 "alpha_grid_extended": pooled_tuning["alpha_grid_extended"],
                 "alpha_grid_max": pooled_tuning["alpha_grid_max"],
+                # W11 (w11-coverage): per-killzone alpha margin + ACI record
+                "alpha_margin": pooled_tuning["alpha_margin"],
+                "alpha_eff_per_killzone": pooled_tuning["alpha_eff_per_killzone"],
+                "coverage_band_effective": pooled_tuning["coverage_band_effective"],
+                "alpha_eff_min": pooled_tuning["alpha_eff_min"],
+                "adaptive_conformal": pooled_tuning["adaptive_conformal"],
+                "aci": pooled_tuning["aci"],
                 "grid": pooled_tuning["grid"],
             }
             if pooled_tuning is not None
@@ -995,6 +1134,12 @@ def train_advisor(
         "oos_conformal_coverage": cover_agg,
         "conformal_coverage_oos": cover_agg,  # gate key (scripts/eval_gate.py #11)
         "conformal_coverage_oos_per_killzone": cover_per_kz,  # week-7 Mondrian audit
+        # W11 (w11-coverage): regime-drift diagnostics — coverage by calendar year
+        "conformal_coverage_oos_by_year": cover_by_year,
+        "conformal_coverage_oos_per_killzone_by_year": cover_kz_year,
+        "conformal_alpha_eff_per_killzone": (
+            pooled_tuning["alpha_eff_per_killzone"] if pooled_tuning is not None else {}
+        ),
         # week-6 (ROUND7): GBM mini-grid record + constant-model detector summary
         "lgbm_tuning": lgbm_tuning_record,
         "oos_proba_nunique": int(np.unique(oos_proba_raw[mask]).size) if mask.any() else 0,

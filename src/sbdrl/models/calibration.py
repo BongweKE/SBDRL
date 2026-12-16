@@ -32,6 +32,28 @@ band, because ONE pooled quantile cannot cover heterogeneous killzones):
   method="platt")`` / ``train_advisor(cal_method="platt")``; ``cal_method="auto"``
   fits both isotonic and Platt on the expanding val tail and picks the one with
   the lower val-tail Brier (selection on val Brier ONLY, never OOS).
+
+W11 (ROUND12 follow-up, task w11-coverage — OOS coverage was 0.72-0.77 vs the
+[0.85, 0.95] band even with Mondrian: exchangeability is still violated OOS by
+regime shifts between the pooled val tails and the test windows):
+- **Per-killzone effective alpha with a safety margin** —
+  ``MondrianConformalAdvisor(alpha=..., alpha_margin=m)`` fits each group's
+  quantile at ``alpha_eff_g = max(alpha - m, ALPHA_EFF_MIN=0.02)`` (the pooled
+  fallback uses the same margined alpha), i.e. we target per-group val coverage
+  ``1 - alpha + m`` instead of ``1 - alpha``. The margin buys buffer against the
+  val->OOS regime drift that made the plain Mondrian quantiles under-cover OOS.
+  The per-group ``alpha_eff`` is stored on the advisor (``advisor.alpha_eff``)
+  and recorded in metrics (``tuning.alpha_eff_per_killzone``) so every set can be
+  audited against the alpha actually used for its group.
+- **Optional adaptive conformal (ACI, Gibbs & Candès 2021)** behind
+  ``train_advisor(adaptive_conformal=True)`` (default OFF):
+  ``adapt_aci(proba_cal, y_true, groups, gamma)`` walks the POOLED val tail in
+  time order and updates each group's quantile online,
+  ``q <- clip(q + gamma * (err - alpha_eff_g), 0, 1)`` with ``err_t`` the
+  miss indicator (a miss widens the set) — no OOS label is ever touched (adapting
+  on test labels would leak), the walk is over held-out val events only, which is
+  the honest online-protocol analogue. The adaptation record (gamma, n_steps,
+  per-group q0/q_final/n_err) is returned and stored in ``tuning.aci``.
 """
 
 from __future__ import annotations
@@ -49,6 +71,12 @@ CAL_METHODS: tuple = ("isotonic", "platt")
 # (short/loss, flat, long/win). In train.py the binary model predicts P(win),
 # so the matrix columns are [p_loss, p_flat, p_win] = [1-p, flat_mass, p].
 CONFORMAL_CLASSES: tuple = (-1, 0, 1)
+
+# W11 (w11-coverage): floor for the per-group effective miscoverage alpha
+# ``alpha_eff = max(alpha - alpha_margin, ALPHA_EFF_MIN)`` — the margin buys
+# coverage buffer against val->OOS regime drift, but the quantile must never
+# degenerate to alpha=0 (q_hat=1 covers everything and nothing ever acts).
+ALPHA_EFF_MIN: float = 0.02
 
 
 def proba3(p_long: np.ndarray, flat_mass: float = 0.0) -> np.ndarray:
@@ -207,6 +235,51 @@ class ConformalAdvisor:
                 out[i] = list(self.classes)[int(np.argmax(s))]
         return out
 
+    def adapt_aci(
+        self,
+        proba_cal: np.ndarray,
+        y_true: np.ndarray,
+        gamma: float = 0.02,
+        alpha_eff: float | None = None,
+    ) -> dict:
+        """W11: adaptive conformal inference (Gibbs & Candès 2021) update of ``q_hat``.
+
+        Walks the calibration sequence IN ORDER and applies the ACI recursion in
+        score space, ``q <- clip(q + gamma * (err_t - alpha_eff), 0, 1)`` with
+        ``err_t = 1`` iff the true class fell outside the set ``{scores <= q}`` built
+        from the previous ``q`` — a miss widens the set, a hit narrows it, so the
+        long-run miss rate tracks ``alpha_eff``. Use ONLY on held-out data (the
+        pooled purged val tails in time order) — adapting on OOS/test labels would
+        leak. ``alpha_eff`` defaults to ``self.alpha``. Returns the adaptation
+        record ``{gamma, n_steps, q0, q_final, n_err}``.
+        """
+        assert self.q_hat is not None, "fit() first"
+        if not 0.0 < gamma <= 1.0:
+            raise ValueError(f"gamma must be in (0, 1], got {gamma}")
+        a_eff = float(self.alpha if alpha_eff is None else alpha_eff)
+        class_index = {c: i for i, c in enumerate(self.classes)}
+        proba_cal = np.asarray(proba_cal, dtype=float)
+        y_true = np.asarray(y_true)
+        if len(y_true) != proba_cal.shape[0]:
+            raise ValueError("y_true must align with proba_cal rows")
+        q0 = float(self.q_hat)
+        q = q0
+        n_err = 0
+        for i in range(len(y_true)):
+            hit = proba_cal[i, class_index[int(y_true[i])]] >= 1.0 - q
+            err = 0.0 if hit else 1.0
+            n_err += int(err)
+            q = min(1.0, max(0.0, q + gamma * (err - a_eff)))
+        self.q_hat = float(q)
+        return {
+            "gamma": float(gamma),
+            "alpha_eff": a_eff,
+            "n_steps": int(len(y_true)),
+            "q0": q0,
+            "q_final": float(q),
+            "n_err": int(n_err),
+        }
+
 
 @dataclass
 class MondrianConformalAdvisor:
@@ -225,14 +298,39 @@ class MondrianConformalAdvisor:
     the group of each row selects the quantile used for that row. The act rule
     itself is UNCHANGED (singleton {win} AND p_cal >= p_thresh — the sets just
     come from the per-group quantiles now).
+
+    W11 (w11-coverage): ``alpha_margin`` (default 0.0) gives each group its own
+    EFFECTIVE miscoverage ``alpha_eff_g = max(alpha - alpha_margin, ALPHA_EFF_MIN)``
+    — a documented safety margin targeting per-group val coverage
+    ``1 - alpha + margin`` to absorb val->OOS regime drift (OOS coverage was
+    0.72-0.77 with plain per-group alpha). ``alpha_eff`` records the per-group
+    value actually used (including the pooled fallback under ``"default"``).
+    ``adapt_aci`` then optionally refines each group's quantile online (ACI)
+    over the pooled val tail in time order.
     """
 
     alpha: float = 0.10
     flat_mass: float = 0.0
     classes: tuple = CONFORMAL_CLASSES
+    alpha_margin: float | dict = (
+        0.0  # W11: scalar or {group: margin}; alpha_eff = max(alpha - margin, ALPHA_EFF_MIN)
+    )
     advisors: dict = field(default_factory=dict)  # group str -> ConformalAdvisor
     default: ConformalAdvisor | None = None  # pooled fallback for unseen groups
     n_cal: dict = field(default_factory=dict)  # group str -> n calibration points
+    alpha_eff: dict = field(default_factory=dict)  # group str -> effective alpha used
+
+    def _alpha_eff(self, alpha: float, group: str | None = None) -> float:
+        """W11: effective miscoverage with the safety margin, floored at ALPHA_EFF_MIN.
+
+        ``alpha_margin`` is a scalar (same margin every group) or a
+        ``{group: margin}`` dict for a genuinely per-killzone selection; the
+        pooled fallback group key is ``"default"``.
+        """
+        m = self.alpha_margin
+        if isinstance(m, dict):
+            m = float(m.get(group, m.get("default", 0.0)))
+        return float(max(alpha - float(m), ALPHA_EFF_MIN))
 
     def fit(
         self, proba_cal: np.ndarray, y_true: np.ndarray, groups: np.ndarray
@@ -243,19 +341,72 @@ class MondrianConformalAdvisor:
         if len(groups) != len(y_true):
             raise ValueError("groups must align with y_true")
         # pooled default — also the fallback for groups unseen at predict time
-        self.default = ConformalAdvisor(alpha=self.alpha, flat_mass=self.flat_mass).fit(
+        # (W11: also margined, so unseen OOS groups get the conservative quantile)
+        a_def = self._alpha_eff(self.alpha, "default")
+        self.default = ConformalAdvisor(alpha=a_def, flat_mass=self.flat_mass).fit(
             proba_cal, y_true
         )
+        self.alpha_eff = {"default": a_def}
         self.advisors = {}
         self.n_cal = {}
         for g in np.unique(groups):
             m = groups == g
-            adv = ConformalAdvisor(alpha=self.alpha, flat_mass=self.flat_mass).fit(
-                proba_cal[m], y_true[m]
-            )
+            a_g = self._alpha_eff(self.alpha, str(g))
+            adv = ConformalAdvisor(alpha=a_g, flat_mass=self.flat_mass).fit(proba_cal[m], y_true[m])
             self.advisors[str(g)] = adv
             self.n_cal[str(g)] = int(m.sum())
+            self.alpha_eff[str(g)] = a_g
         return self
+
+    def adapt_aci(
+        self,
+        proba_cal: np.ndarray,
+        y_true: np.ndarray,
+        groups: np.ndarray,
+        gamma: float = 0.02,
+    ) -> dict:
+        """W11: per-group ACI (Gibbs & Candès 2021) refinement of the quantiles.
+
+        Walks the sequence IN ORDER; for each row the group's current quantile
+        builds the set, the miss indicator drives the ACI recursion in score space
+        ``q_g <- clip(q_g + gamma * (err_t - alpha_eff_g), 0, 1)`` (a miss widens
+        the set ``{scores <= q_g}``), and the group advisor's ``q_hat`` is updated
+        in place. Held-out (pooled val) data ONLY — never call this on OOS/test
+        labels. Returns
+        ``{gamma, n_steps, groups: {g: {alpha_eff, q0, q_final, n_err}}}``.
+        """
+        assert self.default is not None, "fit() first"
+        if not 0.0 < gamma <= 1.0:
+            raise ValueError(f"gamma must be in (0, 1], got {gamma}")
+        class_index = {c: i for i, c in enumerate(self.classes)}
+        proba_cal = np.asarray(proba_cal, dtype=float)
+        y_true = np.asarray(y_true)
+        groups = np.asarray(groups)
+        if len(groups) != len(y_true) or len(groups) != proba_cal.shape[0]:
+            raise ValueError("groups must align with proba_cal rows and y_true")
+        q_state: dict[str, float] = {}
+        rec: dict = {"gamma": float(gamma), "n_steps": int(len(y_true)), "groups": {}}
+        for i in range(len(y_true)):
+            g = str(groups[i])
+            if g not in q_state:
+                q_state[g] = self._q_hat(g)
+                rec["groups"][g] = {
+                    "alpha_eff": float(self.alpha_eff.get(g, self.alpha_eff["default"])),
+                    "q0": float(q_state[g]),
+                    "n_err": 0,
+                }
+            adv = self.advisors.get(g, self.default)
+            assert adv is not None and adv.q_hat is not None
+            hit = proba_cal[i, class_index[int(y_true[i])]] >= 1.0 - q_state[g]
+            err = 0.0 if hit else 1.0
+            if err:
+                rec["groups"][g]["n_err"] += 1
+            a_eff = float(self.alpha_eff.get(g, self.alpha_eff["default"]))
+            q_state[g] = min(1.0, max(0.0, q_state[g] + gamma * (err - a_eff)))
+            adv.q_hat = float(q_state[g])
+        for g, r in rec["groups"].items():
+            r["q_final"] = float(q_state[g])
+        return rec
 
     def _q_hat(self, group) -> float:
         adv = self.advisors.get(str(group), self.default)

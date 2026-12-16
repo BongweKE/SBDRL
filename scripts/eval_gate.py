@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""ROUND5 edge gate (docs/council/ROUND5_COUNCIL.md P1; ADR-0007 amendment 2026-03-30).
+"""Edge gate — profile v1 (ROUND5) and profile v2 (ROUND11_next-phase §5, W11-gate).
 
 Reads a run's ``metrics.json`` (path as CLI arg; default ``evals/baseline.json``)
 and enforces the agreed edge gate on the pooled OOS set. Pure stdlib so CI can run
 it without the ML stack.
 
-Checks (missing key = explicit FAIL, never a pass):
+``--profile v1`` (DEFAULT, unchanged ROUND5 gate, kept for comparability;
+docs/council/ROUND5_COUNCIL.md P1; ADR-0007 amendment 2026-03-30). Checks
+(missing key = explicit FAIL, never a pass):
   1.  overfit.pbo <= 0.10                       (CPCV -> PBO, eval/overfit.py)
   2.  overfit.dsr_corrected >= 0.95             (corrected DSR on pooled OOS, N = logged trials)
   3.  oos_classification.pr_auc >= 0.36         (pooled OOS PR-AUC)
@@ -18,10 +20,30 @@ Checks (missing key = explicit FAIL, never a pass):
   10. oos_classification.brier <= 0.2195        (beat the base-rate constant predictor)
   11. conformal_coverage_oos in [0.85, 0.95]    (OOS conformal coverage at alpha=0.10)
 
+``--profile v2`` (ROUND11_next-phase §5 Tier-1 "edge found", pre-registered) differs:
+  - pooled PR-AUC **CI lower > pooled base rate** (not the fixed 0.36 / 0.325);
+  - per-killzone CI lower > max(0.325, kz base) in **>= 2 of 3** killzones (not every kz);
+  - expectancy gated at the **per-killzone realistic cost**: the cost_sweep row with
+    cost_R == 1.0 (multiplier 1.0 on ``cost_model`` — from metrics.json["cost_model"],
+    written by the features run and merged by the eval job, or a --costs file; ES:
+    AM 0.112R / PM 0.125R / London 1.2R, see sbdrl.eval.costs.ES_COST_MODEL_R);
+  - DSR >= 0.90 (was 0.95) **with n_trials (N=M) logged** (``n_configs_effective`` /
+    ``overfit.n_trials``); missing N = FAIL;
+  - Brier < brier_base_rate (dynamic, not the fixed 0.2195);
+  - coverage pooled AND per-killzone in [0.85, 0.95];
+  - positive_year_fraction >= 0.60 (was 0.70); breakeven_cost_R >= 0.20R;
+  - constant_model_folds < 50% of folds; PBO <= 0.10 primary (matrix bar 0.35 in matrix mode).
+
+``--matrix FILE`` (several metrics.json paths — a JSON list, or ``{"runs": [...],
+"alpha": 0.05, "n_trials": M}``) prints per-run verdicts, a Holm step-down
+(:func:`holm_adjust`) family-wise verdict across the matrix, a matrix PBO note
+(per-run PBO vs the 0.35 matrix bar) and the DSR N=M check (v2).
+
 Exit codes: 0 = all checks PASS, 1 = at least one FAIL (incl. missing keys), 2 = input unreadable.
 
 Usage:
-    python scripts/eval_gate.py [runs/<run_id>/metrics.json]     # default: evals/baseline.json
+    python scripts/eval_gate.py [runs/<run_id>/metrics.json] [--profile v1|v2] [--costs costs.json]
+    python scripts/eval_gate.py --matrix matrix.json --profile v2   # per-run + Holm family-wise
 
 The metrics.json key contract is documented in docs/evaluation.md.
 """
@@ -49,6 +71,21 @@ POSITIVE_YEARS_MIN = 0.70
 ECE_MAX = 0.05
 BRIER_MAX = 0.2195  # = base_rate*(1-base_rate) at base 0.3254
 COVERAGE_RANGE = (0.85, 0.95)
+
+# ---- gate v2 thresholds (ROUND11_next-phase §5 Tier-1, pre-registered; W11-gate) ----
+# v1 (ROUND5) thresholds above stay the DEFAULT (--profile v1) for comparability.
+V2_DSR_MIN = 0.90  # was 0.95 in v1; attainable only with N=M logged (see _logged_n_trials)
+V2_KZ_CLEAR_MIN = 2  # >= 2 of 3 killzones ...
+V2_KZ_CLEAR_FRACTION = 2.0 / 3.0  # ... and >= 2/3 of the killzones present
+V2_GATE_COST_MULT = (
+    1.0  # cost_sweep row cost_R == 1.0 == realistic per-kz cost (multiplier on cost_model)
+)
+V2_BREAKEVEN_MIN_R = 0.20
+V2_POSITIVE_YEARS_MIN = 0.60  # was 0.70 in v1
+V2_CONSTANT_FOLD_MAX = 0.50  # constant_model_folds < 50% of folds
+PBO_MAX_MATRIX = 0.35  # matrix bar (primary stays PBO_MAX = 0.10)
+HOLM_ALPHA_DEFAULT = 0.05
+_Z975 = 1.959963984540054  # two-sided 95% normal quantile (CI -> p derivation in run_p_value)
 
 
 @dataclass
@@ -88,8 +125,8 @@ def _unavailable_reason(metrics: dict, path: str) -> str | None:
     return None
 
 
-def evaluate(metrics: dict) -> list[Check]:
-    """Run all edge-gate checks against a parsed metrics.json dict."""
+def _evaluate_v1(metrics: dict) -> list[Check]:
+    """Run all ROUND5 edge-gate (profile v1) checks against a parsed metrics.json dict."""
     checks: list[Check] = []
 
     def need(path: str):
@@ -338,8 +375,745 @@ def evaluate(metrics: dict) -> list[Check]:
     return checks
 
 
-def render(checks: list[Check], source: str) -> str:
-    lines = [f"EVAL GATE (ROUND5 edge gate) — {source}"]
+# ---- gate v2 helpers (ROUND11_next-phase §5; W11-gate) --------------------------
+
+
+def evaluate(metrics: dict, profile: str = "v1", cost_model: dict | None = None) -> list[Check]:
+    """Run the edge-gate checks against a parsed metrics.json dict.
+
+    ``profile="v1"`` (default) = ROUND5 gate, unchanged. ``profile="v2"`` =
+    ROUND11_next-phase §5 Tier-1 (per-killzone realistic costs, >=2/3 killzones,
+    DSR >= 0.90 with N=M logged); ``cost_model`` is the per-killzone ``{kz: cost_R}``
+    map (see :func:`cost_model_from_metrics`) used to interpret the cost_sweep
+    multiplier row cost_R == 1.0 as the realistic per-killzone cost.
+    """
+    if profile == "v2":
+        return _evaluate_v2(metrics, cost_model)
+    if profile != "v1":
+        raise ValueError(f"unknown profile {profile!r} (expected 'v1' or 'v2')")
+    return _evaluate_v1(metrics)
+
+
+def _cost_R_map(cost_model: object) -> dict[str, float]:
+    """Normalize a per-killzone cost model to ``{killzone: cost_R}`` (stdlib mirror of
+    ``sbdrl.eval.costs.cost_R_map`` — the gate stays pure stdlib for CI).
+
+    Accepts the features-run summary form ``{kz: {"r_size_pt":…, "spread_pts":…,
+    "cost_R": c}}`` (``metrics.json["cost_model"]``, written by the features run via
+    ``pipeline.py`` and merged into metrics by the eval job) and plain ``{kz: c}``
+    maps (e.g. ``{"SB_AM": 0.112, …}`` or a --costs JSON file).
+    """
+    out: dict[str, float] = {}
+    if not isinstance(cost_model, dict):
+        return out
+    for kz, v in cost_model.items():
+        c = v.get("cost_R") if isinstance(v, dict) else v
+        if _is_num(c):
+            out[str(kz)] = float(c)
+    return out
+
+
+def cost_model_from_metrics(metrics: dict, costs_path: str | None = None) -> dict[str, float]:
+    """Per-killzone cost model: ``metrics["cost_model"]`` (preferred) else a --costs file.
+
+    The costs file may be a plain ``{kz: cost_R}`` map, a features-run label summary with a
+    ``"cost_model"`` key, or ``{"cost_R_by_killzone": {…}}``. Returns {} when absent —
+    the v2 gate treats that as an explicit FAIL (never a pass).
+    """
+    for key in ("cost_model", "cost_R_by_killzone", "costs"):
+        v, found = _get(metrics, key)
+        if found:
+            m = _cost_R_map(v)
+            if m:
+                return m
+    if costs_path:
+        raw = json.loads(pathlib.Path(costs_path).read_text())
+        if isinstance(raw, dict):
+            for key in ("cost_model", "cost_R_by_killzone", "costs"):
+                if isinstance(raw.get(key), dict):
+                    m = _cost_R_map(raw[key])
+                    if m:
+                        return m
+            m = _cost_R_map(raw)
+            if m:
+                return m
+    return {}
+
+
+def _logged_n_trials(metrics: dict) -> int | None:
+    """N = number of searched configs logged in metrics (DSR's ``n_trials``; N=M in matrix mode).
+
+    Priority: ``n_configs_effective`` (new key the eval job writes = matrix size M),
+    ``overfit.n_trials`` (documented contract), top-level ``n_trials``, else
+    ``dsr_corrected_detail.pooled.n_trials`` (where the eval job logs it today).
+    """
+    for path in (
+        "n_configs_effective",
+        "overfit.n_trials",
+        "n_trials",
+        "dsr_corrected_detail.pooled.n_trials",
+    ):
+        v, found = _get(metrics, path)
+        if found and _is_num(v) and int(v) >= 1:
+            return int(v)
+    return None
+
+
+def holm_adjust(results: list, alpha: float = HOLM_ALPHA_DEFAULT) -> list[dict]:
+    """Holm step-down adjustment across the experiment matrix (ROUND11_next-phase §4.2).
+
+    ``results``: list of dicts with ``name`` + ``p_value`` (bare floats accepted, named
+    ``h0, h1, …``). Returns a NEW list in the ORIGINAL order; each entry gains ``rank``
+    (1 = smallest p), ``p_adj`` (Holm-adjusted p, enforced monotone non-decreasing) and
+    ``reject`` (``p_adj <= alpha``). Controls the family-wise error rate at ``alpha``
+    across the m hypotheses — with M=24 configs and no control, P(>=1 spurious 95%
+    pass) = 1 - 0.95^24 ~= 71%.
+    """
+    entries: list[dict] = []
+    for i, r in enumerate(results):
+        if isinstance(r, dict):
+            name = str(r.get("name", f"h{i}"))
+            p = r.get("p_value", 1.0)
+        else:
+            name, p = f"h{i}", r
+        p = float(p) if _is_num(p) else 1.0
+        entries.append({"name": name, "p_value": min(max(p, 0.0), 1.0)})
+    m = len(entries)
+    order = sorted(range(m), key=lambda i: (entries[i]["p_value"], i))
+    adj = [1.0] * m
+    running = 0.0
+    for rank, i in enumerate(order, start=1):
+        running = max(running, (m - rank + 1) * entries[i]["p_value"])
+        adj[i] = min(1.0, running)
+    rank_of = [0] * m
+    for rank, i in enumerate(order, start=1):
+        rank_of[i] = rank
+    return [
+        {**e, "rank": rank_of[i], "p_adj": adj[i], "reject": bool(adj[i] <= alpha)}
+        for i, e in enumerate(entries)
+    ]
+
+
+def run_p_value(metrics: dict, profile: str = "v2") -> tuple[float, str]:
+    """One-sided p-value for "acted expectancy > 0 at the gated cost" (matrix Holm input).
+
+    Priority: explicit ``holm_p_value`` / ``overfit.holm_p_value`` / ``p_value`` in
+    metrics.json; else derived from the gated cost_sweep row's bootstrap CI
+    (normal approx: SE = (hi-lo)/(2*z_0.975), p = 1 - Phi(exp/SE)). v2 gates at the
+    per-killzone realistic-cost row (cost_R == 1.0 multiplier), v1 at the 0.1R row.
+    No CI -> p = 1.0 (never a pass).
+    """
+    for path in ("holm_p_value", "overfit.holm_p_value", "p_value"):
+        v, found = _get(metrics, path)
+        if found and _is_num(v):
+            return float(v), path
+    want = V2_GATE_COST_MULT if profile == "v2" else GATE_COST_R
+    sweep, found = _get(metrics, "cost_sweep")
+    if found and isinstance(sweep, list):
+        for e in sweep:
+            if (
+                isinstance(e, dict)
+                and _is_num(e.get("cost_R"))
+                and abs(float(e["cost_R"]) - want) < 1e-9
+            ):
+                exp = e.get("expectancy_R")
+                ci = e.get("expectancy_ci")
+                if (
+                    _is_num(exp)
+                    and isinstance(ci, list)
+                    and len(ci) == 2
+                    and _is_num(ci[0])
+                    and _is_num(ci[1])
+                ):
+                    se = (float(ci[1]) - float(ci[0])) / (2.0 * _Z975)
+                    if se > 0:
+                        z = float(exp) / se
+                        p = 0.5 * math.erfc(z / math.sqrt(2.0))  # 1 - Phi(z), one-sided
+                        return min(max(p, 0.0), 1.0), f"cost_sweep[{want}R].expectancy_ci"
+                return 1.0, f"cost_sweep[{want}R] (no expectancy_ci)"
+    return 1.0, "no gated cost_sweep row"
+
+
+def _evaluate_v2(metrics: dict, cost_model: dict | None = None) -> list[Check]:
+    """Gate v2 — ROUND11_next-phase §5 Tier-1 ("edge found"), pre-registered thresholds.
+
+    See the module docstring for the differences vs v1. Missing key = explicit FAIL.
+    """
+    checks: list[Check] = []
+
+    def need(path: str):
+        v, found = _get(metrics, path)
+        if not found or v is None:
+            reason = _unavailable_reason(metrics, path)
+            detail = f"missing key '{path}'"
+            if reason:
+                detail += f" — {reason}"
+            checks.append(Check(path, False, v if found else None, detail))
+            return None
+        return v
+
+    def need_any(paths: list[str]):
+        for p in paths:
+            v, found = _get(metrics, p)
+            if found and v is not None:
+                return v
+        reason = next(
+            (_unavailable_reason(metrics, p) for p in paths if _unavailable_reason(metrics, p)),
+            None,
+        )
+        detail = "missing key '" + "' / '".join(paths) + "'"
+        if reason:
+            detail += f" — {reason}"
+        checks.append(Check(paths[0], False, None, detail))
+        return None
+
+    def add(name: str, ok: bool, value: object, detail: str) -> None:
+        checks.append(Check(name, bool(ok), value, detail))
+
+    # 0. per-killzone cost model (input for the realistic-cost gate row)
+    cmap = _cost_R_map(cost_model) if cost_model else cost_model_from_metrics(metrics)
+    if not cmap:
+        checks.append(
+            Check(
+                "cost_model",
+                False,
+                None,
+                "missing per-killzone cost model: expected metrics['cost_model'] (features-run "
+                "cost_model merged by the eval job) or a --costs JSON file — v2 gates expectancy "
+                "at the per-killzone realistic cost (ES: AM 0.112R / PM 0.125R / London 1.2R)",
+            )
+        )
+    else:
+        kz_all, kz_found = _get(metrics, "per_killzone")
+        missing = sorted(k for k in kz_all if k not in cmap) if isinstance(kz_all, dict) else []
+        add(
+            "cost_model_covers_killzones",
+            not missing,
+            cmap,
+            f"per-killzone realistic cost_R: {cmap}"
+            + (f"; MISSING killzones {missing}" if missing else ""),
+        )
+
+    # 1. pooled PR-AUC CI lower > pooled base rate (v2 replaces the fixed 0.36 / 0.325)
+    base = need("oos_classification.base_rate")
+    ci = None
+    for p in ("pooled_oos_pr_auc_ci", "oos_classification.pr_auc_ci"):
+        v, f = _get(metrics, p)
+        if f and isinstance(v, list) and v and _is_num(v[0]):
+            ci = v
+            break
+    if ci is None:
+        checks.append(
+            Check(
+                "pooled_pr_auc_ci",
+                False,
+                None,
+                "missing key 'pooled_oos_pr_auc_ci' / 'oos_classification.pr_auc_ci'",
+            )
+        )
+    elif base is not None and _is_num(base):
+        lo = float(ci[0])
+        add(
+            f"pooled_pr_auc_ci_lower>base({float(base):.4f})",
+            lo > float(base),
+            lo,
+            f"pooled OOS PR-AUC CI lower {lo:.4f} must be > pooled base rate {float(base):.4f} (v2 #1)",
+        )
+
+    # 2. per-killzone CI lower > max(0.325, kz base) in >= max(2, 2/3 of kz) killzones
+    kz, kz_found = _get(metrics, "per_killzone")
+    if not kz_found or not isinstance(kz, dict) or not kz:
+        checks.append(
+            Check("per_killzone", False, kz, "missing key 'per_killzone' — no per-killzone metrics")
+        )
+    else:
+        n_clear = 0
+        parts = []
+        for name in sorted(kz):
+            lo = need(f"per_killzone.{name}.pr_auc_ci_lower")
+            kb, kf = _get(metrics, f"per_killzone.{name}.base_rate")
+            thr = max(PR_AUC_CI_LOWER_MIN, float(kb)) if kf and _is_num(kb) else PR_AUC_CI_LOWER_MIN
+            clear = bool(_is_num(lo) and float(lo) > thr)
+            n_clear += int(clear)
+            parts.append(f"{name}: lo={lo} vs >{thr:.3f} {'CLEAR' if clear else 'miss'}")
+        need_k = max(V2_KZ_CLEAR_MIN, math.ceil(V2_KZ_CLEAR_FRACTION * len(kz)))
+        add(
+            f"per_kz_ci_lower>max(0.325,base) in >={need_k}/{len(kz)} kz",
+            n_clear >= need_k,
+            n_clear,
+            "; ".join(parts),
+        )
+
+    # 3+4. expectancy at the per-killzone realistic cost (cost_sweep multiplier row 1.0) + n_trades
+    sweep, sweep_found = _get(metrics, "cost_sweep")
+    row = None
+    if sweep_found and isinstance(sweep, list):
+        for e in sweep:
+            if (
+                isinstance(e, dict)
+                and _is_num(e.get("cost_R"))
+                and abs(float(e["cost_R"]) - V2_GATE_COST_MULT) < 1e-9
+            ):
+                row = e
+                break
+    if row is None:
+        checks.append(
+            Check(
+                f"cost_sweep[{V2_GATE_COST_MULT}R per-kz]",
+                False,
+                None,
+                f"missing cost_sweep entry with cost_R={V2_GATE_COST_MULT} — v2 gates at the "
+                "per-killzone realistic cost (multiplier 1.0 on cost_model); rerun the eval with "
+                "cost_R_by_killzone=cost_model over a grid containing 1.0 (DEFAULT_COST_GRID_R does)",
+            )
+        )
+    else:
+        per_kz_note = ""
+        if isinstance(row.get("per_killzone"), dict):
+            per_kz_note = "; per-kz expectancy at realistic cost: " + ", ".join(
+                f"{k}={v.get('expectancy_R')}" for k, v in sorted(row["per_killzone"].items())
+            )
+        exp = row.get("expectancy_R")
+        if not _is_num(exp):
+            reason = _unavailable_reason(metrics, "cost_sweep.*.expectancy_R")
+            checks.append(
+                Check(
+                    "cost_sweep@1.0R.expectancy_R",
+                    False,
+                    exp,
+                    "missing key 'cost_sweep[1.0].expectancy_R'"
+                    + (f" — {reason}" if reason else ""),
+                )
+            )
+        else:
+            add(
+                f"expectancy_R@{V2_GATE_COST_MULT}R(per-kz)>={EXPECTANCY_MIN_R}R",
+                float(exp) >= EXPECTANCY_MIN_R,
+                exp,
+                f"acted expectancy at per-kz realistic cost {exp} must be >= {EXPECTANCY_MIN_R}R"
+                + per_kz_note,
+            )
+        lo = row.get("expectancy_ci_lower")
+        if lo is None and isinstance(row.get("expectancy_ci"), list) and row["expectancy_ci"]:
+            lo = row["expectancy_ci"][0]
+        if lo is None:
+            reason = _unavailable_reason(metrics, "cost_sweep.*.expectancy_ci_lower")
+            checks.append(
+                Check(
+                    "cost_sweep@1.0R.expectancy_ci_lower>0",
+                    False,
+                    None,
+                    "missing key 'cost_sweep[1.0].expectancy_ci_lower'"
+                    + (f" — {reason}" if reason else ""),
+                )
+            )
+        else:
+            add(
+                "expectancy_ci_lower>0 @per-kz cost",
+                _is_num(lo) and float(lo) > 0,
+                lo,
+                f"expectancy CI lower {lo} at per-kz realistic cost must be > 0",
+            )
+        nt = row.get("n_trades")
+        if nt is None:
+            nt = need("oos_trading.n_trades")
+        if nt is not None:
+            add(
+                f"n_trades>={N_TRADES_MIN}",
+                _is_num(nt) and int(nt) >= N_TRADES_MIN,
+                nt,
+                f"n_trades {nt} at realistic cost must be >= {N_TRADES_MIN}",
+            )
+
+    # 5. PBO (primary bar; the matrix bar PBO_MAX_MATRIX applies in --matrix mode)
+    pbo = need_any(["overfit.pbo", "pbo"])
+    if pbo is not None:
+        add(
+            f"pbo<={PBO_MAX:.2f}",
+            _is_num(pbo) and float(pbo) <= PBO_MAX,
+            pbo,
+            f"PBO {pbo} must be <= {PBO_MAX} (primary; matrix bar {PBO_MAX_MATRIX} in --matrix mode)",
+        )
+
+    # 6. corrected DSR >= 0.90 with n_trials (N=M) logged
+    dsr = need_any(["overfit.dsr_corrected", "dsr_corrected"])
+    n_trials = _logged_n_trials(metrics)
+    if dsr is not None:
+        add(
+            f"dsr_corrected>={V2_DSR_MIN:.2f} & N logged",
+            _is_num(dsr) and float(dsr) >= V2_DSR_MIN and n_trials is not None,
+            dsr,
+            f"corrected DSR {dsr} must be >= {V2_DSR_MIN} with n_trials (N=M) logged; logged N={n_trials}",
+        )
+    if n_trials is None:
+        checks.append(
+            Check(
+                "dsr_n_trials_logged",
+                False,
+                None,
+                "missing n_trials: expected 'n_configs_effective' (eval job writes the matrix "
+                "size M) / 'overfit.n_trials' — v2 requires DSR computed with N=M and logged",
+            )
+        )
+
+    # 7. MCC (fixed label, F4)
+    mcc = need("oos_classification.mcc")
+    if mcc is not None:
+        add(
+            f"mcc>={MCC_MIN:.2f}",
+            _is_num(mcc) and float(mcc) >= MCC_MIN,
+            mcc,
+            f"MCC {mcc} must be >= {MCC_MIN}",
+        )
+
+    # 8. ECE
+    ece = need("oos_classification.ece")
+    if ece is not None:
+        add(
+            f"ece<={ECE_MAX}",
+            _is_num(ece) and float(ece) <= ECE_MAX,
+            ece,
+            f"ECE {ece} must be <= {ECE_MAX}",
+        )
+
+    # 9. Brier < brier_base_rate (dynamic base-rate constant, not the fixed 0.2195)
+    brier = need("oos_classification.brier")
+    bref, bf = _get(metrics, "oos_classification.brier_base_rate")
+    if not (bf and _is_num(bref)):
+        b, bfound = _get(metrics, "oos_classification.base_rate")
+        bref = float(b) * (1.0 - float(b)) if bfound and _is_num(b) else BRIER_MAX
+    if brier is not None:
+        add(
+            "brier<brier_base_rate",
+            _is_num(brier) and float(brier) < float(bref),
+            brier,
+            f"Brier {brier} must be < base-rate constant {float(bref):.4f}",
+        )
+
+    # 10. OOS conformal coverage pooled AND per-killzone in [0.85, 0.95]
+    cov = need("conformal_coverage_oos")
+    if cov is None:
+        folds, folds_found = _get(metrics, "folds")
+        if folds_found and isinstance(folds, list):
+            vals = [
+                f.get("coverage")
+                for f in folds
+                if isinstance(f, dict) and _is_num(f.get("coverage"))
+            ]
+            if vals:
+                cov = sum(vals) / len(vals)
+                checks.append(
+                    Check(
+                        "conformal_coverage_oos (mean of folds)",
+                        True,
+                        cov,
+                        "computed from folds[].coverage",
+                    )
+                )
+    if cov is not None:
+        lo_c, hi_c = COVERAGE_RANGE
+        add(
+            f"conformal_coverage_oos in [{lo_c},{hi_c}]",
+            _is_num(cov) and lo_c <= float(cov) <= hi_c,
+            cov,
+            f"OOS conformal coverage {cov} must be in [{lo_c}, {hi_c}]",
+        )
+    pcov, pf = _get(metrics, "conformal_coverage_oos_per_killzone")
+    if not pf or not isinstance(pcov, dict) or not pcov:
+        checks.append(
+            Check(
+                "conformal_coverage_oos_per_killzone",
+                False,
+                pcov,
+                "missing key 'conformal_coverage_oos_per_killzone' — v2 #9 requires per-killzone "
+                "coverage in the band too",
+            )
+        )
+    else:
+        lo_c, hi_c = COVERAGE_RANGE
+        for name, v in sorted(pcov.items()):
+            add(
+                f"coverage_per_kz.{name} in [{lo_c},{hi_c}]",
+                _is_num(v) and lo_c <= float(v) <= hi_c,
+                v,
+                f"per-killzone OOS coverage {name} {v} must be in [{lo_c}, {hi_c}]",
+            )
+
+    # 11. positive in >= 60% of years (v2; v1 used 0.70)
+    pyf, pyf_found = _get(metrics, "positive_year_fraction")
+    if not pyf_found or not _is_num(pyf):
+        per_year, py_found = _get(metrics, "per_year")
+        if py_found and isinstance(per_year, dict) and per_year:
+            vals = []
+            for _year, rw in per_year.items():
+                if isinstance(rw, dict):
+                    v = rw.get("expectancy_R", rw.get("cum_R"))
+                    if _is_num(v):
+                        vals.append(float(v) > 0)
+            if vals:
+                pyf = sum(vals) / len(vals)
+        if pyf is None or not _is_num(pyf):
+            reason = _unavailable_reason(metrics, "per_year") or _unavailable_reason(
+                metrics, "positive_year_fraction"
+            )
+            checks.append(
+                Check(
+                    "positive_year_fraction",
+                    False,
+                    None,
+                    "missing key 'per_year'/'positive_year_fraction'"
+                    + (f" — {reason}" if reason else ""),
+                )
+            )
+    if pyf is not None and _is_num(pyf):
+        add(
+            f"positive_year_fraction>={V2_POSITIVE_YEARS_MIN}",
+            float(pyf) >= V2_POSITIVE_YEARS_MIN,
+            pyf,
+            f"positive-year fraction {pyf} must be >= {V2_POSITIVE_YEARS_MIN}",
+        )
+
+    # 12. breakeven_cost_R >= 0.20R (top-level, else the cost_sweep[0] row)
+    be, bef = _get(metrics, "breakeven_cost_R")
+    if not (bef and _is_num(be)):
+        be = None
+        sweep2, sf = _get(metrics, "cost_sweep")
+        if sf and isinstance(sweep2, list):
+            for e in sweep2:
+                if (
+                    isinstance(e, dict)
+                    and _is_num(e.get("cost_R"))
+                    and abs(float(e["cost_R"])) < 1e-9
+                    and _is_num(e.get("breakeven_cost_R"))
+                ):
+                    be = e["breakeven_cost_R"]
+                    break
+            if be is None:
+                for e in sweep2:
+                    if isinstance(e, dict) and _is_num(e.get("breakeven_cost_R")):
+                        be = e["breakeven_cost_R"]
+                        break
+    if be is None:
+        checks.append(
+            Check(
+                "breakeven_cost_R",
+                False,
+                None,
+                "missing key 'breakeven_cost_R' / 'cost_sweep[0].breakeven_cost_R'",
+            )
+        )
+    else:
+        add(
+            f"breakeven_cost_R>={V2_BREAKEVEN_MIN_R}R",
+            float(be) >= V2_BREAKEVEN_MIN_R,
+            be,
+            f"breakeven cost {be}R must be >= {V2_BREAKEVEN_MIN_R}R (realistic cost ~0.11-0.13R RTH, "
+            "~1.2R at 03:00 on ES)",
+        )
+
+    # 13. constant_model_folds < 50% of folds (anti-starvation, ROUND11 §5 #12)
+    ncf, f1 = _get(metrics, "n_constant_folds")
+    nf, f2 = _get(metrics, "n_folds")
+    if not (f2 and _is_num(nf)):
+        folds, ff = _get(metrics, "folds")
+        nf = len(folds) if ff and isinstance(folds, list) else None
+    if not (f1 and _is_num(ncf)) or nf is None or float(nf) <= 0:
+        checks.append(
+            Check(
+                "constant_model_folds",
+                False,
+                None,
+                "missing key 'n_constant_folds' / 'n_folds' (or 'folds')",
+            )
+        )
+    else:
+        frac = float(ncf) / float(nf)
+        add(
+            f"constant_model_folds<{V2_CONSTANT_FOLD_MAX:.0%}",
+            frac < V2_CONSTANT_FOLD_MAX,
+            frac,
+            f"constant-model folds {int(ncf)}/{int(nf)} = {frac:.2f} must be < {V2_CONSTANT_FOLD_MAX:.0%}",
+        )
+
+    return checks
+
+
+def _load_metrics_file(path: pathlib.Path) -> dict:
+    """Load a metrics JSON file, unwrapping the evals/baseline.json form
+    (metrics under "metrics" + "unavailable" reasons)."""
+    metrics = json.loads(path.read_text())
+    if not isinstance(metrics, dict):
+        raise ValueError(f"{path} is not a JSON object")
+    if (
+        "metrics" in metrics
+        and isinstance(metrics["metrics"], dict)
+        and "oos_classification" not in metrics
+    ):
+        wrapped = dict(metrics["metrics"])
+        wrapped.setdefault("unavailable", metrics.get("unavailable", {}))
+        metrics = wrapped
+    return metrics
+
+
+def load_matrix(matrix_path: str) -> tuple[list[tuple[str, str]], float, int | None]:
+    """Parse a --matrix file: a JSON list of metrics.json paths (or ``{"path","name"}``
+    objects), or an object ``{"runs": [...], "alpha": 0.05, "n_trials": M}``.
+
+    Returns ``(runs, alpha, n_trials)`` where runs = [(path, name), ...]; ``n_trials``
+    overrides M = len(runs) when given (M is the matrix size used for the N=M DSR check).
+    """
+    raw = json.loads(pathlib.Path(matrix_path).read_text())
+    alpha = HOLM_ALPHA_DEFAULT
+    n_trials = None
+    items: list = []
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict):
+        items = raw.get("runs") or raw.get("metrics_paths") or []
+        if raw.get("alpha") is not None:
+            alpha = float(raw["alpha"])
+        if raw.get("n_trials") is not None:
+            n_trials = int(raw["n_trials"])
+    else:
+        raise ValueError("matrix file must be a JSON list or an object with a 'runs' list")
+    runs: list[tuple[str, str]] = []
+    for it in items:
+        if isinstance(it, str):
+            runs.append((it, pathlib.Path(it).stem))
+        elif isinstance(it, dict) and it.get("path"):
+            p = str(it["path"])
+            runs.append((p, str(it.get("name") or pathlib.Path(p).stem)))
+    return runs, alpha, n_trials
+
+
+def evaluate_matrix(
+    matrix_path: str,
+    profile: str = "v2",
+    alpha: float | None = None,
+    costs_path: str | None = None,
+) -> tuple[str, int]:
+    """Matrix mode: per-run verdicts + Holm-adjusted family-wise verdict + matrix PBO note.
+
+    For each run in the matrix file the profile gate is evaluated; each run also gets a
+    one-sided p-value (:func:`run_p_value`) which :func:`holm_adjust` corrects across
+    the whole matrix (family alpha, default 0.05). The family-wise verdict is PASS iff
+    at least one run that passes its own gate is Holm-rejected (an edge claim with
+    family-wise error control), the matrix PBO note is within its bar, and (v2) every
+    run logged n_trials == M.
+
+    Returns ``(report_text, exit_code)``: 0 = family-wise PASS, 1 = FAIL, 2 = unreadable matrix.
+    """
+    try:
+        runs, alpha_f, n_trials_override = load_matrix(matrix_path)
+    except (json.JSONDecodeError, OSError, ValueError) as e:
+        return f"EVAL GATE MATRIX: cannot parse {matrix_path}: {e}", 2
+    if alpha is not None:
+        alpha_f = alpha
+    if not runs:
+        return "EVAL GATE MATRIX: no runs listed in the matrix file", 2
+    m_matrix = n_trials_override if n_trials_override is not None else len(runs)
+    lines = [
+        f"EVAL GATE MATRIX (profile {profile}) — {len(runs)} runs, "
+        f"family alpha={alpha_f:.3f}, M={m_matrix}"
+    ]
+    results: list[dict] = []
+    run_rows: list[tuple[str, bool, list[Check], float, str, int | None, float | None]] = []
+    for path, name in runs:
+        p = pathlib.Path(path)
+        if not p.exists():
+            lines.append(f"[FAIL] {name}: input not found: {path}")
+            results.append({"name": name, "p_value": 1.0})
+            run_rows.append((name, False, [], 1.0, "missing input", None, None))
+            continue
+        try:
+            metrics = _load_metrics_file(p)
+        except (json.JSONDecodeError, OSError, ValueError) as e:
+            lines.append(f"[FAIL] {name}: cannot parse {path}: {e}")
+            results.append({"name": name, "p_value": 1.0})
+            run_rows.append((name, False, [], 1.0, f"unreadable: {e}", None, None))
+            continue
+        cmap = cost_model_from_metrics(metrics, costs_path)
+        checks = evaluate(metrics, profile=profile, cost_model=cmap)
+        passed = all(c.ok for c in checks)
+        p_val, p_src = run_p_value(metrics, profile)
+        n_tr = _logged_n_trials(metrics)
+        pbo_v, pbo_f = _get(metrics, "overfit.pbo")
+        if not pbo_f:
+            pbo_v, pbo_f = _get(metrics, "pbo")
+        pbo_val = float(pbo_v) if pbo_f and _is_num(pbo_v) else None
+        results.append({"name": name, "p_value": p_val})
+        run_rows.append((name, passed, checks, p_val, p_src, n_tr, pbo_val))
+        fails = [c.name for c in checks if not c.ok]
+        lines.append(
+            f"[{'PASS' if passed else 'FAIL'}] {name}: {len(checks) - len(fails)}/{len(checks)} checks"
+            + (f"; failing: {', '.join(fails)}" if fails else "")
+            + f"; p={p_val:.4g} (from {p_src}); logged N={n_tr}; pbo={pbo_val}"
+        )
+    holm = holm_adjust(results, alpha=alpha_f)
+    lines.append("")
+    lines.append(f"Holm step-down across the matrix (alpha={alpha_f:.3f}, m={len(holm)}):")
+    for h in sorted(holm, key=lambda h: h["rank"]):
+        lines.append(
+            f"  rank {h['rank']}: {h['name']} p={h['p_value']:.4g} -> p_adj={h['p_adj']:.4g} "
+            f"{'REJECT' if h['reject'] else 'accept'}"
+        )
+    n_reject = sum(1 for h in holm if h["reject"])
+    passing_names = {name for name, passed, *_ in run_rows if passed}
+    fw_pass = any(h["reject"] and h["name"] in passing_names for h in holm)
+    lines.append(
+        f"FAMILY-WISE (Holm): {n_reject}/{len(holm)} hypotheses rejected at alpha={alpha_f:.3f}; "
+        f"runs passing their own {profile} gate: {sorted(passing_names) or 'none'} -> "
+        f"{'PASS' if fw_pass else 'FAIL'} (edge claimed only if a gate-passing run is Holm-rejected)"
+    )
+    # matrix PBO note (per-run PBO vs the matrix bar; definitive matrix PBO = one
+    # pbo_from_returns call over all M configs' block series)
+    pbos = [(name, pb) for name, _, _, _, _, _, pb in run_rows if pb is not None]
+    if pbos:
+        pbo_max = max(pb for _, pb in pbos)
+        bar = PBO_MAX if profile == "v1" else PBO_MAX_MATRIX
+        pbo_note_ok = pbo_max <= bar
+        lines.append(
+            f"MATRIX PBO NOTE: per-run PBO {', '.join(f'{n}={pb:.3f}' for n, pb in pbos)}; "
+            f"max={pbo_max:.3f} vs matrix bar {bar:.2f} -> {'OK' if pbo_note_ok else 'FAIL'} "
+            f"(definitive matrix PBO = one pbo_from_returns call over all M={m_matrix} configs' "
+            "block series, with n_trials=M logged)"
+        )
+    else:
+        pbo_note_ok = False
+        lines.append("MATRIX PBO NOTE: no run logged overfit.pbo — cannot assess; FAIL")
+    # DSR N=M check (v2 only)
+    n_ok = True
+    if profile == "v2":
+        bad = [(name, n) for name, _, _, _, _, n, _ in run_rows if n != m_matrix]
+        n_ok = not bad
+        lines.append(
+            f"DSR N=M CHECK: M={m_matrix}; logged n_trials: "
+            + ", ".join(f"{name}={n}" for name, _, _, _, _, n, _ in run_rows)
+            + f" -> {'OK' if n_ok else 'FAIL ' + str(bad)}"
+        )
+    else:
+        lines.append(
+            "DSR N note (v1): logged n_trials per run "
+            + str([(name, n) for name, _, _, _, _, n, _ in run_rows])
+            + "; N=M enforced only in profile v2"
+        )
+    verdict = fw_pass and pbo_note_ok and (n_ok if profile == "v2" else True)
+    lines.append(
+        f"RESULT: {'PASS' if verdict else 'FAIL'} (family-wise Holm {'PASS' if fw_pass else 'FAIL'}, "
+        f"matrix PBO note {'OK' if pbo_note_ok else 'FAIL'}"
+        + (f", N=M {'OK' if n_ok else 'FAIL'}" if profile == "v2" else "")
+        + ")"
+    )
+    return "\n".join(lines), (0 if verdict else 1)
+
+
+def render(checks: list[Check], source: str, profile: str = "v1") -> str:
+    title = (
+        "EVAL GATE (ROUND5 edge gate)"
+        if profile == "v1"
+        else "EVAL GATE v2 (ROUND11_next-phase §5 Tier-1)"
+    )
+    lines = [f"{title}, profile {profile} — {source}"]
     n_fail = 0
     for c in checks:
         tag = "PASS" if c.ok else "FAIL"
@@ -359,32 +1133,54 @@ def main(argv: list[str] | None = None) -> int:
         "metrics_json",
         nargs="?",
         default="evals/baseline.json",
-        help="path to a run's metrics.json (default: evals/baseline.json)",
+        help="path to a run's metrics.json (default: evals/baseline.json; unused with --matrix)",
+    )
+    ap.add_argument(
+        "--profile",
+        choices=["v1", "v2"],
+        default="v1",
+        help="v1 = ROUND5 gate (default, unchanged, for comparability); v2 = ROUND11_next-phase §5 "
+        "(per-killzone realistic costs, >=2/3 killzones, DSR>=0.90 with N=M logged)",
+    )
+    ap.add_argument(
+        "--costs",
+        default=None,
+        help="per-killzone cost model JSON for v2: plain {kz: cost_R}, a features-run summary "
+        "with a 'cost_model' key, or {'cost_R_by_killzone': {...}}; supplements "
+        "metrics['cost_model']",
+    )
+    ap.add_argument(
+        "--matrix",
+        default=None,
+        help="matrix JSON: a list of metrics.json paths (or {'path','name'} objects) or "
+        "{'runs': [...], 'alpha': 0.05, 'n_trials': M} — per-run verdicts + Holm family-wise "
+        "verdict + matrix PBO note",
+    )
+    ap.add_argument(
+        "--alpha",
+        type=float,
+        default=None,
+        help="family-wise alpha for Holm in --matrix mode (default 0.05)",
     )
     args = ap.parse_args(argv)
+    if args.matrix:
+        text, rc = evaluate_matrix(
+            args.matrix, profile=args.profile, alpha=args.alpha, costs_path=args.costs
+        )
+        print(text)
+        return rc
     path = pathlib.Path(args.metrics_json)
     if not path.exists():
         print(f"EVAL GATE: input not found: {path}", file=sys.stderr)
         return 2
     try:
-        metrics = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError) as e:
+        metrics = _load_metrics_file(path)
+    except (json.JSONDecodeError, OSError, ValueError) as e:
         print(f"EVAL GATE: cannot parse {path}: {e}", file=sys.stderr)
         return 2
-    if not isinstance(metrics, dict):
-        print(f"EVAL GATE: {path} is not a JSON object", file=sys.stderr)
-        return 2
-    # accept either a bare metrics.json or evals/baseline.json wrapping it under "metrics"
-    if (
-        "metrics" in metrics
-        and isinstance(metrics["metrics"], dict)
-        and "oos_classification" not in metrics
-    ):
-        wrapped = dict(metrics["metrics"])
-        wrapped.setdefault("unavailable", metrics.get("unavailable", {}))
-        metrics = wrapped
-    checks = evaluate(metrics)
-    print(render(checks, str(path)))
+    cmap = cost_model_from_metrics(metrics, args.costs)
+    checks = evaluate(metrics, profile=args.profile, cost_model=cmap)
+    print(render(checks, str(path), profile=args.profile))
     return 0 if all(c.ok for c in checks) else 1
 
 
