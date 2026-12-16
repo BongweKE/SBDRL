@@ -42,3 +42,19 @@ Evidence base: `docs/research/inbox/ml-research.md` (19 searches + URLs), `prior
 
 ## SOPs
 See `docs/sops.md` (dev-vs-cloud, Modal, secrets, run storage, EDA/train/eval commands, CI).
+
+## Phase 2 (weeks 9-14, decided 2026-12-16 ROUND11) — ES futures data + label/target matrix
+
+Evidence: `docs/council/ROUND11_SYNTHESIS.md` + the four ROUND11 expert reports. Headline: on
+SPX CFD 1-min (Volume=0, no overnight) we measure exactly "no edge" (PR-AUC = base, PBO 0.28-0.5,
+DSR 0.04-0.24, best expectancy +0.113R@0.1R n=100 CI incl. 0). Next phase:
+1. W9: ingest FREE ES/NQ futures 1-min from HF `syncster-data/historical-market-data` (config
+   `futures`, 2016-2026, real volume) via the `HF_DATASETS` registry; run features+variants on ES;
+   label-variant dump (TP/SL 1.5-3R, SL=sweep-extreme, TP=DoL, horizon 20/30/60, retrace vs
+   next-bar, window 45/60/90, min_sep 5); per-killzone cost model.
+2. W10-W13: grid trains (L40S, <=$11.94/run hard cap) on densest variants; per-killzone models;
+   ablations; act-rule frontier; cost-realistic gate v2 (pooled PR-AUC CI > base, >=2/3
+   killzones, n>=300 @0.15R, PBO<=0.10 primary, DSR>=0.90 with N=M logged, Holm over the matrix).
+3. W14: pre-registered primary + matrix CPCV-PBO; decision point (edge -> promote to
+   evals/baseline.json + ship advisor; no edge -> keep ROUND10 honest advisor).
+Budget: <= ~$145 total. Kill-criteria in `docs/council/ROUND11_next-phase.md`.
