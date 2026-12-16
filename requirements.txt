@@ -11,6 +11,6 @@ typer>=0.12
 rich>=13
 scikit-learn>=1.4
 lightgbm>=4.3
-xgboost>=2.0
+# xgboost intentionally omitted (its wheel pulls nvidia-nccl-cu13, 206 MB); LightGBM is primary
 statsmodels>=0.14
 matplotlib>=3.8

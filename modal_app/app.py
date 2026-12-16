@@ -34,6 +34,8 @@ GPU_CHOICES = {
 }
 
 # Base image with the core deps; heavy ML deps added per-job.
+# Light deps for ingest/eda/eval (fast image build). NOTE: no xgboost here — its wheel pulls
+# nvidia-nccl-cu13 (206 MB) and kills the Modal build; LightGBM is the primary model anyway.
 CORE_PIPS = [
     "pandas>=2.2",
     "numpy>=1.26",
@@ -43,17 +45,15 @@ CORE_PIPS = [
     "pyyaml>=6.0",
     "typer>=0.12",
     "rich>=13",
-    "scikit-learn>=1.4",
-    "lightgbm>=4.3",
-    "xgboost>=2.0",
-    "statsmodels>=0.14",
-    "matplotlib>=3.8",
     "scipy>=1.12",
 ]
-ML_PIPS = [
-    # Training essentials only. mlflow/vectorbt/mlfinpy/mapie are optional — we have own
-    # walkforward (eval/walkforward.py) and conformal (models/calibration.py); add later if needed.
+# Heavy training deps — only in the TRAIN image (built on demand for `train`).
+TRAIN_PIPS = [
+    "scikit-learn>=1.4",
+    "lightgbm>=4.3",
     "catboost>=1.2",
+    "statsmodels>=0.14",
+    "matplotlib>=3.8",
     "shap>=0.45",
     "optuna>=3.6",
     "joblib>=1.4",
@@ -72,8 +72,8 @@ def _image(extra_pips: list[str]) -> modal.Image:
     )
 
 
-BASE_IMAGE = _image([])
-ML_IMAGE = _image(ML_PIPS)
+BASE_IMAGE = _image([])  # ingest / eda / eval (light, CPU)
+TRAIN_IMAGE = _image(TRAIN_PIPS)  # train (GPU) — heavy, built on demand
 
 VOLUMES = {
     "/data": modal.Volume.from_name("sbdrl-data", create_if_missing=True),
@@ -147,7 +147,7 @@ def eda() -> dict:
     return summary
 
 
-@app.function(**_common(GPU_CHOICES["L40S"], ML_IMAGE, timeout=6 * 3600))
+@app.function(**_common(GPU_CHOICES["L40S"], TRAIN_IMAGE, timeout=6 * 3600))
 def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -> dict:
     """Train the GBM advisor under anchored walk-forward; artifacts to /runs/<run_id>.
 
