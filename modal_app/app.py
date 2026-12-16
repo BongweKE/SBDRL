@@ -544,7 +544,7 @@ def evaluate(run_id: str) -> dict:
     # PBO from the per-fold OOS trade-return series (one block per fold)
     acted = oos[oos["act"]]
     fold_blocks = [grp["ret_R"].tolist() for _, grp in acted.groupby("fold")]
-    pbo = pbo_from_returns(fold_blocks) if fold_blocks else None
+    pbo = pbo_from_returns(fold_blocks) if len(fold_blocks) >= 2 else None
     metrics["overfit"] = {
         "pbo": float(pbo.pbo) if pbo else None,
         "pbo_n_configs": pbo.n_configs if pbo else None,
