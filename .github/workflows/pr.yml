@@ -6,6 +6,10 @@ name: CI — PR gates
   pull_request:
     branches: [main]
 
+# Least privilege for the default GITHUB_TOKEN (ROUND5 infra-ci LOW-12).
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -20,7 +24,7 @@ jobs:
       - name: Conventional PR title / branch
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "$PR_TITLE" | grep -Eq '^(feat|fix|docs|chore|ci|ml|data|refactor|test|style)(\(.+\))?: .+' \
+            echo "$PR_TITLE" | grep -Eq '^(feat|fix|docs|chore|ci|ml|data|refactor|test|style)(\\(.+\\))?: .+' \
               || { echo "PR title must be a conventional commit"; exit 1; }
           fi
 
@@ -28,12 +32,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: gitleaks (pinned binary)
+      - name: gitleaks (pinned binary, sha256-verified)
+        # ROUND5 infra-ci MEDIUM-8: v8.30.1 (was stale v8.18.4) + sha256 check before
+        # extracting — a compromised CDN answer must not execute in CI.
         run: |
-          curl -sL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar xz -C /tmp gitleaks
+          url="https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          curl -sL "$url" -o /tmp/gitleaks.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar xz -C /tmp -f /tmp/gitleaks.tar.gz gitleaks
           /tmp/gitleaks detect --source . --config .gitleaks.toml --redact --no-banner
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
+        with: { python-version: "3.12" }   # matches .python-version and the Modal image
       - run: pip install ruff
       - run: ruff check src tests modal_app
       - run: ruff format --check src tests modal_app
@@ -64,11 +73,18 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      # Validate schema of the HF dataset pinned by revision (no training data drift slips in)
+      # Validate schema of the HF dataset at the PINNED revision (full sha from
+      # evals/baseline.json) — no training-data drift slips in (ROUND5 HIGH-4).
       - run: PYTHONPATH=src python scripts/validate_data.py
 
   model-eval-gate:
     runs-on: ubuntu-latest
+    # TODO(ROUND5 P1, model-eval workstream): scripts/eval_gate.py is still a stub that
+    # always returns 0; the real edge gate (CPCV->PBO, corrected DSR, PR-AUC CI, ECE,
+    # Brier, coverage, MCC per ROUND5_COUNCIL.md P1) is not merged yet. Until then this job
+    # is allow-failure so it can never silently pass as a green "gate" — watch for the
+    # "allow-failure" annotation and remove it when the real gate lands.
+    allow-failure: true
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
@@ -77,9 +93,9 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
       # Compare current eval metrics to committed baseline (evals/baseline.json).
-      # Skips when HF_TOKEN is unset (e.g. fork PRs).
+      # Skips loudly when HF_TOKEN is unset (e.g. fork PRs).
       - run: |
-          if [ -z "$HF_TOKEN" ]; then echo "HF_TOKEN unset — skipping eval gate"; exit 0; fi
+          if [ -z "$HF_TOKEN" ]; then echo "::warning::HF_TOKEN unset — skipping eval gate (fork PR?)"; exit 0; fi
           PYTHONPATH=src python scripts/eval_gate.py
 
   adr-check:

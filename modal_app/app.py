@@ -5,25 +5,47 @@ Pattern (from trees-significance / ModalDocs, see docs/research/inbox/modal-play
   they do work, write artifacts to Volumes, and exit (you pay only while running).
 - Volumes: /data (cached HF datasets), /runs (run artifacts), /models (weights).
   HF cache at /root/.cache/huggingface so datasets download once per volume lifetime.
-- Secrets: HF_TOKEN (dataset/model push), MODAL_TOKEN handled by CLI auth.
-- GPU: L40S by default (best $/hr); A100/H100 for big training. CPU for EDA/ingest.
-- Cost guardrails: timeout on every function, checkpoint early, single-use containers.
+- Secrets: ``sbdrl-secrets`` (read: HF_TOKEN) + ``sbdrl-hf-write`` (push to h0d4r1/sbdrl-models).
+  MODAL_TOKEN_* is CLI auth only, never mounted. See docs/sops.md §5.
+- GPU: ``--gpu`` is applied via ``Function.with_options(gpu=...)`` and the container FAILS
+  loudly if a GPU was requested but is not visible (ROUND5 infra-ci CRITICAL-1).
+- Cost guardrails: timeout on every function (the hard budget cap), max-cost printed at run
+  start, checkpoints committed to the Volume every N folds inside the fold loop.
 
-Run:  source .venv-modal/bin/activate
+Run (workspace ciforicraf-ai, secret names per docs/sops.md):
       modal run modal_app/app.py --job ingest --years 2021 2022 2023
       modal run modal_app/app.py --job eda
       modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S
+      modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S --resume --run-id <run_id>
+      modal run modal_app/app.py --job gpu-check --gpu T4     # tiny: assert GPU wiring
       modal run modal_app/app.py --job eval --run-id <id>
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+
 import modal
 
 APP_NAME = "sbdrl"
+REPO_ROOT = Path(__file__).resolve().parents[1]  # .../SBDRL — anchor, never CWD (ROUND5 MEDIUM-10)
 
-# GPU price reference (ModalDocs/2-GPUs.md): T4 $0.60, A10G $1.20, L40S $1.50,
-# A100-40GB $2.40, H100 $3.60 per hour. L40S = best value for training.
+# ---- HF dataset pin (ROUND5 infra-ci HIGH-4) ---------------------------------
+# All Modal data pulls go through this exact revision — the full sha recorded in
+# evals/baseline.json `dataset_revision`. src/sbdrl/config.py keeps `main` for local dev;
+# the pin contract for cloud runs is documented in docs/sops.md §2. Bump deliberately via PR
+# together with evals/baseline.json.
+HF_DATASET_REPO = "h0d4r1/SPX"
+HF_DATASET_REVISION = "283f84cfd31abd344a9899ec5efdba2f3660f902"  # evals/baseline.json
+HF_BASE_URL = f"https://huggingface.co/datasets/{HF_DATASET_REPO}/resolve/{HF_DATASET_REVISION}/"
+
+# ---- GPU + cost (ROUND5 CRITICAL-1 / LOW-11) ---------------------------------
+# Modal per-second rates (modal.com/pricing, checked 2026-03) work out to roughly these
+# hourly figures. timeout_seconds is the only hard budget cap — Modal has no per-function
+# spend limit — so we print max cost = timeout x hourly rate at every run start.
 GPU_CHOICES = {
     "cpu": None,
     "T4": "T4",
@@ -32,48 +54,53 @@ GPU_CHOICES = {
     "A100": "A100-40GB",
     "H100": "H100",
 }
+GPU_PRICE_USD_HR = {"T4": 0.54, "A10G": 1.00, "L40S": 1.99, "A100": 2.19, "H100": 4.29}
+CPU_PRICE_USD_HR = 0.13  # approx blended CPU-only container rate, for the cost print only
 
-# Base image with the core deps; heavy ML deps added per-job.
-# Light deps for ingest/eda/eval (fast image build). NOTE: no xgboost here — its wheel pulls
-# nvidia-nccl-cu13 (206 MB) and kills the Modal build; LightGBM is the primary model anyway.
-CORE_PIPS = [
-    "pandas>=2.2",
-    "numpy>=1.26",
-    "pyarrow>=15",
-    "requests>=2.31",
-    "huggingface_hub>=0.24",
-    "pyyaml>=6.0",
-    "typer>=0.12",
-    "rich>=13",
-    "scipy>=1.12",
-]
-# Heavy training deps — only in the TRAIN image (built on demand for `train`).
-TRAIN_PIPS = [
-    "scikit-learn>=1.4",
-    "lightgbm>=4.3",
-    "catboost>=1.2",
-    "statsmodels>=0.14",
-    "matplotlib>=3.8",
-    "shap>=0.45",
-    "optuna>=3.6",
-    "joblib>=1.4",
-    "duckdb>=1.0",
-    # fracdiff not on PyPI for py3.12 -> numpy FFD fallback in features/temporal.py
-]
+TRAIN_TIMEOUT_S = 6 * 3600
+# Commit the checkpoint (models Volume) every N folds inside the fold loop — NOT only at
+# function exit, otherwise a timeout kill loses everything since the last commit
+# (ROUND5 CRITICAL-2). N is configurable via env; default 10.
+CHECKPOINT_EVERY_FOLDS = int(os.environ.get("SBDRL_CHECKPOINT_EVERY", "10"))
+
+
+def _pinned_requirements() -> dict[str, list[str]]:
+    """Parse requirements-modal.txt sections (locked image deps; ROUND5 MEDIUM-10)."""
+    import re
+
+    sections: dict[str, list[str]] = {}
+    current = "misc"
+    for raw in (REPO_ROOT / "requirements-modal.txt").read_text().splitlines():
+        m = re.match(r"#\s*---\s*([\w-]+)\s*---", raw)
+        if m:
+            current = m.group(1)
+            continue
+        line = raw.split("#", 1)[0].strip()
+        if line and not line.startswith("-r"):
+            sections.setdefault(current, []).append(line)
+    return sections
+
+
+_REQS = _pinned_requirements()
+CORE_PIPS = _REQS["image-base"]  # ingest / eda / eval / gpu-check image
+TRAIN_PIPS = _REQS["image-train"]  # added on top for the train image
 
 
 def _image(extra_pips: list[str]) -> modal.Image:
     # add_local_dir must be the LAST build step (Modal mounts local files at startup).
+    # Anchored to this file's location, not the CWD, so `modal run` works from any dir.
+    # NOTE: no HF_HUB_ENABLE_HF_TRANSFER here — hf_transfer is not installed and downloads
+    # go through `requests` in sbdrl.data.loaders (ROUND5 MEDIUM-10).
     return (
         modal.Image.debian_slim(python_version="3.12")
         .pip_install(*CORE_PIPS, *extra_pips)
-        .env({"HF_HUB_ENABLE_HF_TRANSFER": "1", "PYTHONPATH": "/root/src"})
-        .add_local_dir("./src", "/root/src")  # ship the sbdrl package into the image
+        .env({"PYTHONPATH": "/root/src"})
+        .add_local_dir(str(REPO_ROOT / "src"), "/root/src")  # ship the sbdrl package
     )
 
 
-BASE_IMAGE = _image([])  # ingest / eda / eval (light, CPU)
-TRAIN_IMAGE = _image(TRAIN_PIPS)  # train (GPU) — heavy, built on demand
+BASE_IMAGE = _image([])  # ingest / eda / eval / gpu-check (light, CPU)
+TRAIN_IMAGE = _image(TRAIN_PIPS)  # train — heavy, built on demand
 
 VOLUMES = {
     "/data": modal.Volume.from_name("sbdrl-data", create_if_missing=True),
@@ -82,23 +109,151 @@ VOLUMES = {
     "/root/.cache/huggingface": modal.Volume.from_name("sbdrl-hf-cache", create_if_missing=True),
 }
 
-# Secrets: acaicia-llm-secrets carries HF_TOKEN (used for HF dataset reads and later model pushes).
-# For a dedicated write token, create one: modal secret create hf-token HF_TOKEN=... --force
-SECRETS = [modal.Secret.from_name("acaicia-llm-secrets")]
+# Two project-owned Modal secrets (ROUND5 HIGH-5; docs/sops.md §5, docs/ci-cd.md):
+#   sbdrl-secrets   — read access: HF_TOKEN for dataset pulls (h0d4r1/SPX)
+#   sbdrl-hf-write  — write-scoped HF token for pushes to h0d4r1/sbdrl-models
+# required_keys makes a missing key fail loudly at container start instead of an obscure error.
+# Create with:
+#   modal secret create sbdrl-secrets  HF_TOKEN=hf_... --force
+#   modal secret create sbdrl-hf-write HF_TOKEN=<write-scoped token> --force
+SECRETS = [modal.Secret.from_name("sbdrl-secrets", required_keys=["HF_TOKEN"])]
+TRAIN_SECRETS = SECRETS + [modal.Secret.from_name("sbdrl-hf-write", required_keys=["HF_TOKEN"])]
 
 app = modal.App(APP_NAME)
 
 
-def _common(gpu: str | None, image: modal.Image, timeout: int):
-    kwargs = dict(image=image, volumes=VOLUMES, secrets=SECRETS, timeout=timeout)
+def _common(
+    gpu: str | None,
+    image: modal.Image,
+    timeout: int,
+    secrets: list | None = None,
+):
+    kwargs = dict(
+        image=image,
+        volumes=VOLUMES,
+        secrets=secrets if secrets is not None else SECRETS,
+        timeout=timeout,
+    )
     if gpu:
         kwargs["gpu"] = gpu
     return kwargs
 
 
+def _assert_gpu_visible(requested: str) -> dict:
+    """Log GPU visibility and FAIL loudly if --gpu was given but no GPU is present.
+
+    ROUND5 infra-ci CRITICAL-1: previously --gpu was silently ignored and runs executed on
+    CPU while appearing green. The line ``GPU OK: ...`` is what CI gpu-smoke greps for.
+    """
+    import importlib.util
+
+    modal_gpu = GPU_CHOICES.get(requested)
+    if modal_gpu is None:
+        print(f"[gpu] CPU run requested ({requested!r}); no GPU expected.")
+        return {"gpu_requested": requested, "gpu_visible": False, "mode": "cpu"}
+    try:
+        out = (
+            subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                timeout=60,
+            )
+            .decode()
+            .strip()
+        )
+    except Exception as exc:  # noqa: BLE001 — any failure means "no GPU visible"
+        raise RuntimeError(
+            f"--gpu {requested} was requested but nvidia-smi failed ({exc!r}); "
+            "refusing to continue silently on CPU"
+        ) from exc
+    if not out:
+        raise RuntimeError(f"--gpu {requested} requested but nvidia-smi returned no GPUs")
+    info = {"gpu_requested": requested, "gpu_visible": True, "nvidia_smi": out}
+    if importlib.util.find_spec("torch") is not None:
+        import torch
+
+        info["torch_cuda_available"] = bool(torch.cuda.is_available())
+        info["torch_device_count"] = int(torch.cuda.device_count())
+        if not torch.cuda.is_available():
+            raise RuntimeError(f"--gpu {requested} requested but torch.cuda is unavailable")
+    print(f"GPU OK: {out}")  # asserted in CI logs (gpu-smoke.yml)
+    return info
+
+
+def _print_cost(timeout_s: int, gpu_label: str) -> None:
+    """Print max possible cost = timeout_seconds x hourly rate (ROUND5 LOW-11)."""
+    price = GPU_PRICE_USD_HR.get(gpu_label, CPU_PRICE_USD_HR)
+    max_cost = timeout_s / 3600.0 * price
+    print(
+        f"[cost] gpu={gpu_label} timeout={timeout_s}s rate=${price}/h "
+        f"-> max possible cost ${max_cost:.2f} (timeout is the hard budget cap)"
+    )
+
+
+def _install_checkpoint_hooks(checkpoint_every: int) -> None:
+    """Make checkpoint/resume real from the Modal side (ROUND5 CRITICAL-2).
+
+    Wraps ``sbdrl.train``'s per-fold ``append_metrics`` / ``save_checkpoint`` (the fold loop
+    itself lives in src, owned by the training workstream) so that:
+    - every appended ``metrics.jsonl`` row is deduped by fold id → ``--resume`` is idempotent
+      and never duplicates rows;
+    - the runs Volume is committed after every append, so a timeout kill keeps all
+      completed folds;
+    - the models Volume is committed every ``checkpoint_every`` folds INSIDE the fold loop,
+      not only at function exit.
+    """
+    import json
+
+    import sbdrl.train as train_mod
+    from sbdrl.models import checkpoint as ckpt
+
+    runs_vol = modal.Volume.from_name("sbdrl-runs")
+    models_vol = modal.Volume.from_name("sbdrl-models")
+
+    def _dedupe_key(row: dict):
+        return row.get("fold", row.get("event"))
+
+    def append_metrics_idempotent(run_dir, row: dict):
+        p = run_dir / "metrics.jsonl"
+        seen = set()
+        if p.exists():
+            for line in p.read_text().splitlines():
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                seen.add(_dedupe_key(rec))
+        if _dedupe_key(row) in seen:
+            print(f"[metrics] fold {row.get('fold')} already recorded — skipping (resume dedupe)")
+            return p
+        ckpt.append_metrics(run_dir, row)
+        runs_vol.commit()  # commit per fold: survives a timeout kill
+        return p
+
+    state = {"n_checkpoints": 0}
+
+    def save_checkpoint_committed(models_dir, exp, state_dict: dict):
+        ckpt.save_checkpoint(models_dir, exp, state_dict)
+        state["n_checkpoints"] += 1
+        if state["n_checkpoints"] % checkpoint_every == 0:
+            models_vol.commit()
+            print(
+                f"[checkpoint] models Volume committed at fold {state_dict.get('fold')} "
+                f"(every {checkpoint_every} folds)"
+            )
+
+    train_mod.append_metrics = append_metrics_idempotent
+    train_mod.save_checkpoint = save_checkpoint_committed
+
+
+def _make_run_id(exp: str, sha: str) -> str:
+    """run_id = <exp>-<git_sha_short>-<yyyymmdd-hhmmss> (UTC); sha passed from the entrypoint."""
+    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    return f"{exp}-{sha}-{ts}"
+
+
 @app.function(**_common(None, BASE_IMAGE, timeout=3600))  # CPU, IO-bound
 def ingest(years: list[int]) -> dict:
-    """Ingest HF 1-min data into the /data volume cache (CPU, IO-bound)."""
+    """Ingest HF 1-min data into the /data volume cache (CPU, IO-bound, pinned revision)."""
     import sys
     from dataclasses import replace
     from pathlib import Path
@@ -114,13 +269,19 @@ def ingest(years: list[int]) -> dict:
         runs=Path("/runs"),
         models=Path("/models"),
     )
-    df = ingest_symbol(DataConfig(years=tuple(years)), paths, years=tuple(years))
+    # Pin the dataset revision for all cloud pulls (ROUND5 HIGH-4; contract in docs/sops.md).
+    data_cfg = replace(DataConfig(), hf_base_url=HF_BASE_URL, years=tuple(years))
+    df = ingest_symbol(data_cfg, paths, years=tuple(years))
     modal.Volume.from_name("sbdrl-data").commit()
-    return {"rows": int(len(df))}
+    return {
+        "rows": int(len(df)),
+        "dataset_revision": f"{HF_DATASET_REPO}@{HF_DATASET_REVISION}",
+    }
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
 def eda() -> dict:
+    import json
     import sys
     from dataclasses import replace
     from pathlib import Path
@@ -143,7 +304,9 @@ def eda() -> dict:
         runs=Path("/runs"),
         models=Path("/models"),
     )
-    df = load_cached(paths=paths) or ingest_symbol(cfg.data, paths)
+    df = load_cached(paths=paths) or ingest_symbol(
+        replace(cfg.data, hf_base_url=HF_BASE_URL), paths
+    )
     df = add_time_features(add_session_flags(add_killzone_flags(df)))
     if "ret_1" not in df:
         df["ret_1"] = df["Close"].pct_change()
@@ -152,10 +315,11 @@ def eda() -> dict:
         "rows": int(len(df)),
         "killzone_counts": df[["SB_London", "SB_AM", "SB_PM"]].sum().to_dict(),
         "vol_by_ny_hour": df["ret_1"].groupby(ny_hour).std().round(8).to_dict(),
+        "dataset_revision": f"{HF_DATASET_REPO}@{HF_DATASET_REVISION}",
     }
     out = Path("/runs/eda")
     out.mkdir(parents=True, exist_ok=True)
-    (out / "eda_summary.json").write_text(__import__("json").dumps(summary, indent=2, default=str))
+    (out / "eda_summary.json").write_text(json.dumps(summary, indent=2, default=str))
     modal.Volume.from_name("sbdrl-runs").commit()
     return summary
 
@@ -195,15 +359,23 @@ def features(window: int = 60) -> dict:
     return summary
 
 
-@app.function(
-    **_common(None, TRAIN_IMAGE, timeout=6 * 3600)
-)  # CPU; heavy image has sklearn+lightgbm
-def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -> dict:
+@app.function(**_common(None, TRAIN_IMAGE, timeout=TRAIN_TIMEOUT_S, secrets=TRAIN_SECRETS))
+def train(
+    exp: str,
+    gpu: str = "L40S",
+    resume: bool = False,
+    run_id: str = "",
+    sha: str = "",
+    timeout_s: int = TRAIN_TIMEOUT_S,
+) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
-    Checkpoint/resume: metrics appended to /runs/<run_id>/metrics.jsonl and a checkpoint to
-    /models/<exp>/ per fold, so an overrunning run can be stopped and resumed with --resume (same exp).
-    GBM baseline runs on CPU; gpu arg reserved for heavy TRAIN_IMAGE models.
+    GPU: the entrypoint applies ``with_options(gpu=...)``; here we assert the GPU is actually
+    visible and fail loudly otherwise, and log the startup record into metrics.jsonl.
+    Checkpoint/resume (ROUND5 CRITICAL-2): metrics.jsonl is appended per fold (deduped by
+    fold id) with the runs Volume committed per fold; the checkpoint is committed to the
+    models Volume every CHECKPOINT_EVERY_FOLDS folds inside the fold loop. ``--resume``
+    reloads the latest checkpoint via ``load_checkpoint`` and reuses the same run_id.
     """
     import sys
     from dataclasses import replace
@@ -211,7 +383,13 @@ def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -
 
     sys.path.insert(0, "/root")
     from sbdrl.config import Config, Paths
+    from sbdrl.models import checkpoint as ckpt
     from sbdrl.train import train_advisor
+
+    if gpu not in GPU_CHOICES:
+        raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
+    gpu_info = _assert_gpu_visible(gpu)
+    _print_cost(timeout_s, gpu)
 
     cfg = Config()
     paths = replace(
@@ -221,6 +399,48 @@ def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -
         raw=Path("/data/raw"),
         processed=Path("/data/processed"),
     )
+    if not sha:
+        # never a silent 'nogit' — loud timestamp+random fallback (ROUND5 HIGH-3)
+        import random
+        import time
+
+        sha = f"ts{int(time.time())}r{random.randint(0, 9999):04d}"
+        print(f"[run_id] WARNING: no sha passed from entrypoint; using fallback {sha!r}")
+    if not run_id:
+        run_id = _make_run_id(exp, sha)
+    run_dir = paths.runs / run_id
+    print(f"[run] run_id={run_id} exp={exp} resume={resume} gpu={gpu}")
+
+    if resume:
+        # Actually load the checkpoint (ROUND5 CRITICAL-2: load_checkpoint had zero callers).
+        state = ckpt.load_checkpoint(paths.models, exp)
+        if state is None:
+            print(
+                f"[resume] no checkpoint found for exp={exp!r} under {paths.models} — starting fresh"
+            )
+        else:
+            print(f"[resume] loaded checkpoint: fold={state.get('fold')} state={state}")
+            run_dir.mkdir(parents=True, exist_ok=True)
+            import json
+
+            (run_dir / "resume_from.json").write_text(json.dumps(state, indent=2, default=str))
+
+    _install_checkpoint_hooks(CHECKPOINT_EVERY_FOLDS)
+    # startup record (dedupe key = event) so GPU/cost facts land in metrics.jsonl
+    ckpt.append_metrics(
+        run_dir,
+        {
+            "event": "startup",
+            "exp": exp,
+            "run_id": run_id,
+            "git_sha": sha,
+            "gpu": gpu_info,
+            "timeout_s": timeout_s,
+            "dataset_revision": f"{HF_DATASET_REPO}@{HF_DATASET_REVISION}",
+        },
+    )
+    modal.Volume.from_name("sbdrl-runs").commit()
+
     result = train_advisor(
         features_path=paths.processed / "features.parquet",
         labels_path=paths.processed / "labels.parquet",
@@ -235,6 +455,14 @@ def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -
     return result
 
 
+@app.function(**_common(None, BASE_IMAGE, timeout=300))  # tiny: proves GPU wiring only
+def gpu_check(gpu: str = "T4") -> dict:
+    """Tiny GPU smoke: assert the requested GPU is visible inside the container and exit."""
+    if gpu not in GPU_CHOICES:
+        raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
+    return _assert_gpu_visible(gpu)
+
+
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
 def evaluate(run_id: str) -> dict:
     import sys
@@ -243,8 +471,32 @@ def evaluate(run_id: str) -> dict:
     from pathlib import Path
 
     run_dir = Path("/runs") / run_id
-    # TODO: load run artifacts from run_dir, recompute metrics, write metrics.json
+    # TODO (ROUND5 MEDIUM-7): load run artifacts from run_dir, recompute metrics, write metrics.json
     return {"run_id": run_id, "status": "scaffold", "run_dir": str(run_dir)}
+
+
+def _git_sha_short() -> str:
+    """Entrypoint-side git sha so cloud run_ids carry the code version (ROUND5 HIGH-3).
+
+    Fallback is timestamp+random with a loud warning — never a silent 'nogit'.
+    """
+    try:
+        return (
+            subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=REPO_ROOT,
+                stderr=subprocess.DEVNULL,
+            )
+            .decode()
+            .strip()
+        )
+    except Exception as exc:
+        import random
+        import time
+
+        fallback = f"ts{int(time.time())}r{random.randint(0, 9999):04d}"
+        print(f"[run_id] WARNING: git sha unavailable ({exc!r}); using fallback {fallback!r}")
+        return fallback
 
 
 @app.local_entrypoint()
@@ -256,17 +508,31 @@ def main(
     resume: bool = False,
     window: int = 30,
     years: str = "2021,2022,2023",
+    timeout_s: int = TRAIN_TIMEOUT_S,
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
+    if gpu not in GPU_CHOICES:
+        raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
+    modal_gpu = GPU_CHOICES[gpu]
+    sha = _git_sha_short()
     if job == "ingest":
         print(ingest.remote(yrs))
     elif job == "eda":
         print(eda.remote())
     elif job == "features":
         print(features.remote(window))
+    elif job == "gpu-check":
+        print(gpu_check.with_options(gpu=modal_gpu).remote(gpu))
     elif job == "train":
-        print(train.remote(exp, gpu, resume, run_id))
+        # --gpu is really applied here (ROUND5 CRITICAL-1): with_options(gpu=...) on the
+        # decorated function; the container asserts visibility and fails loudly otherwise.
+        _print_cost(timeout_s, gpu)
+        print(
+            train.with_options(gpu=modal_gpu, timeout=timeout_s).remote(
+                exp=exp, gpu=gpu, resume=resume, run_id=run_id, sha=sha, timeout_s=timeout_s
+            )
+        )
     elif job == "eval":
         print(evaluate.remote(run_id))
     else:
-        raise SystemExit(f"unknown job {job!r} (ingest|eda|features|train|eval)")
+        raise SystemExit(f"unknown job {job!r} (ingest|eda|features|gpu-check|train|eval)")

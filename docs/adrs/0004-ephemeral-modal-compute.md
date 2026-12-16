@@ -18,3 +18,32 @@ Modal (workspace `ciforicraf-ai`) and want to pay only while computing.
 
 ## Consequences
 - No idle GPU cost; reproducible remote runs; artifacts persist on Volumes and are mirrored to HF Hub.
+
+## Amendment 2026-03-30 (ROUND5 infra-ci review) — GPU flag, secrets, cost print, locked image, checkpoint cadence
+- **GPU is real now**: `--gpu cpu|T4|A10G|L40S|A100|H100` is applied via
+  `Function.with_options(gpu=...)` in the `local_entrypoint` (the decorated function stays
+  GPU-less and unknown values are a hard error). Inside the container the app runs `nvidia-smi`
+  (+ `torch.cuda` if present) and **fails loudly** if a GPU was requested but not visible; it
+  prints `GPU OK: <name>` on success (CI gpu-smoke greps for it). The old silent-CPU behavior
+  (`--gpu` accepted but ignored) is gone.
+- **Secrets**: exactly two project-owned Modal secrets — `sbdrl-secrets` (read: `HF_TOKEN`,
+  dataset pulls) and `sbdrl-hf-write` (write-scoped token for `h0d4r1/sbdrl-models` pushes),
+  both mounted with `required_keys=["HF_TOKEN"]` so a missing key fails loudly. The shared
+  `acaicia-llm-secrets` name and the stray `hf-token` name are retired (docs/sops.md §5,
+  docs/ci-cd.md).
+- **Cost guardrail**: every run start prints `max possible cost = timeout_seconds × GPU $/h`
+  (timeout is the only hard budget cap). Price table refreshed to 2026-03 per-second rates:
+  T4 $0.54, A10G $1.00, L40S $1.99, A100-40GB $2.19, H100 $4.29 /h (L40S still best value).
+- **Locked image deps**: the image pip-installs the pinned sections of `requirements-modal.txt`
+  (modal==1.7.0 for the CLI); `add_local_dir` is anchored to the app file's repo root, not the
+  CWD; `HF_HUB_ENABLE_HF_TRANSFER` removed (hf_transfer not installed).
+- **HF dataset pin**: all Modal data pulls use `HF_DATASET_REVISION` =
+  `283f84cfd31abd344a9899ec5efdba2f3660f902` (full sha from `evals/baseline.json`); CI
+  data-validation asserts the same pin. Contract in docs/sops.md §2.
+- **Checkpoint cadence**: the runs Volume is committed after every fold's metrics append
+  (deduped by fold id → idempotent `--resume`), and the models Volume every
+  `SBDRL_CHECKPOINT_EVERY` folds (default 10) **inside** the fold loop — not only at function
+  exit, so a timeout kill keeps progress. `--resume` actually calls `load_checkpoint`.
+- **run_id**: `<exp>-<git_sha_short>-<yyyymmdd-hhmmss>` with the sha computed in the local
+  entrypoint (`git rev-parse --short HEAD`) and passed as an arg; fallback is a loud
+  timestamp+random suffix, never a silent `nogit`.

@@ -19,3 +19,15 @@ Legacy runs left models in ephemeral Colab dirs; nothing was versioned or reprod
 ## Consequences
 - Every result is reproducible and comparable; models are versioned and documented; rollback =
   repoint to previous model version.
+
+## Amendment 2026-03-30 (ROUND5 infra-ci review) — NO self-hosted MLflow in v1
+- **Decision: do not adopt self-hosted MLflow in v1.** Experiment tracking = run dirs on the
+  `sbdrl-runs` Volume (`/runs/<run_id>/{config.json, metrics.jsonl, metrics.json}`) + the HF
+  Hub model registry (`h0d4r1/sbdrl-models`) with model cards; CI gates compare against
+  `evals/baseline.json`. A self-hosted MLflow server adds an ops surface for no v1 benefit.
+- `mlflow` stays in `requirements-ml.txt` as a **sandbox-only** dependency (not installed in
+  Modal images, not used by the pipeline); `.gitignore`'s `mlruns/` stays unambiguous.
+- Revisit only if the team grows beyond ~2 people (mirroring the W&B clause).
+- Also amended: `run_id` carries a real git sha on Modal (computed in the entrypoint, passed as
+  an arg — no more `nogit`), and the dataset revision is pinned in run artifacts
+  (`modal_app` startup record writes `dataset_revision` into `metrics.jsonl`).
