@@ -146,6 +146,12 @@ class BarrierConfig:
     # Label variants (ROUND5 P0-5; keep triple-barrier as default):
     sl_mode: str = "atr"  # "atr" (default) | "sweep_extreme" (SL beyond the swept extreme)
     tp_mode: str = "2R"  # "2R" (default) | "dol" (TP at the opposing draw-on-liquidity)
+    # Label TARGET mode (ROUND11 diagnosis item 1, W9-B): how the barrier outcome becomes
+    # the supervised label. "hit" (default) = current triple-barrier outcome
+    # (1 TP / -1 SL / 0 vertical). "sign_ret_R" = sign of the realized ret_R, where the
+    # vertical-barrier (flat) events use the realized close return at the horizon instead
+    # of 0. "mfe_sign" = sign(MFE) if |MFE| > |MAE| else 0 (MFE/MAE are recorded in R).
+    label_mode: str = "hit"  # "hit" | "sign_ret_R" | "mfe_sign"
 
 
 @dataclass(frozen=True)
@@ -163,6 +169,10 @@ class ConfluenceConfig:
     entry_mode: str = "fvg_retrace"  # "fvg_retrace" (ICT entry on retrace into the FVG) | "fvg_bar"
     retrace_bars: int = 10  # max bars after the FVG bar to wait for the retrace entry
     require_killzone_members: bool = True  # sweep & MSS bars must also be inside the killzone
+    # ICT minimum-move filter (ROUND11 diagnosis item 1, W9-B): drop events whose
+    # |entry - sweep extreme| < min_move_atr * ATR(entry). Default 0 = OFF (keeps the
+    # current event set exactly; ICT's own minimum is 10 pts ES ~ 4R at the AM ATR).
+    min_move_atr: float = 0.0
     # Event-scarcity window variants (ROUND6 item 4 / ROUND7 week-6): LEGACY alias kept for
     # backward compatibility — the source of truth is now ``VariantsConfig`` below. When
     # ``enable_window_variants`` is on, the pipeline also labels ``window_variants``
@@ -173,40 +183,107 @@ class ConfluenceConfig:
 
 
 @dataclass(frozen=True)
+class VariantCombo:
+    """One compound label variant (W9-B): any subset of the axes overridden; ``None``
+    means "keep the default". Used in ``VariantsConfig.extra_combos`` for cells that are
+    not covered by the automatic per-axis / barrier-cross emission."""
+
+    window: int | None = None  # confluence window (None = ConfluenceConfig.window)
+    vertical_bars: int | None = None  # barrier horizon (None = BarrierConfig.vertical_bars)
+    tp_r: float | None = None  # None = BarrierConfig.tp_r
+    sl_mode: str | None = None  # None = BarrierConfig.sl_mode
+    tp_mode: str | None = None  # None = BarrierConfig.tp_mode
+    label_mode: str | None = None  # None = BarrierConfig.label_mode
+    entry_mode: str | None = None  # None = ConfluenceConfig.entry_mode
+    min_separation: int | None = None  # None = ConfluenceConfig.min_separation
+
+
+@dataclass(frozen=True)
 class VariantsConfig:
-    """Event-scarcity label variants (ROUND7 week-6, branch fix/w6-events; extended
-    ROUND8 week-7, branch fix/w7-events).
+    """Label-variant matrix (ROUND7 week-6 / ROUND8 week-7; extended W9-B for the
+    ROUND11 diagnosis items 1-2 label/target matrix, branch fix/w9-labels).
 
     A features run ALWAYS writes the default label set ``labels.parquet`` at
-    (``ConfluenceConfig.window`` = 30, ``BarrierConfig.vertical_bars`` = 60). When the
-    enable flags are on, the SAME run additionally emits:
-      - ``labels_w<w>.parquet`` per extra confluence window ``w`` in ``windows``
-        (labeled at the default vertical barrier) — week-7: windows (30, 45, 60) →
-        ``labels_w45.parquet`` + ``labels_w60.parquet``;
-      - ``labels_v<v>.parquet`` per extra vertical barrier ``v`` in ``verticals``
-        (the DEFAULT-window events relabeled at horizon ``v`` — same events, different
-        barrier horizon) — ``labels_v30/v20.parquet``;
-      - ``labels_w<w>_v<v>.parquet`` per (window, vertical) pair in ``combos`` — week-7:
-        ``labels_w45_v30.parquet`` (window-45 events at horizon 30 — the densest combo),
-        emitted when BOTH enable flags are on and both values are in ``windows`` /
-        ``verticals``;
-      - ``labels_SB_<killzone>.parquet`` per killzone (``SB_London/SB_AM/SB_PM``) — the
-        events at ``killzone_window`` (default 45) filtered to that killzone, labeled at
-        the default vertical barrier, so per-killzone models can be trained from one
-        features run (ROUND8 week-7).
+    (``ConfluenceConfig.window`` = 30, ``BarrierConfig.vertical_bars`` = 60,
+    entry ``fvg_retrace``, barrier tp_r=2.0 / sl_mode="atr" / tp_mode="2R", label_mode
+    "hit") — the default contract is unchanged so existing evals stay comparable.
+    When the enable flags are on, the SAME run additionally emits one label set per
+    non-default axis value plus the barrier cross product (all in ONE features run,
+    files named ``labels_<symbol>_<suffix>.parquet``, suffix decodable via
+    ``labels.variant_spec``):
+      - window axis (``enable_window_variants``): ``labels_w<w>.parquet`` per extra
+        window ``w`` in ``windows`` (30, 45, 60, 90) — plus the legacy
+        ``labels_w<w>_v<v>.parquet`` combos (``combos``) when the vertical lever is also
+        on, and the per-killzone ``labels_SB_<killzone>.parquet`` at
+        ``killzone_window`` (ROUND8 week-7);
+      - vertical axis (``enable_vertical_variants``): ``labels_v<v>.parquet`` per extra
+        horizon ``v`` in ``verticals`` (60, 30, 20) — the DEFAULT-window events relabeled
+        at horizon ``v``;
+      - barrier axis (``enable_barrier_variants``): the FULL cross product
+        ``tp_rs`` x ``sl_modes`` x ``tp_modes`` at the default window/vertical/entry/
+        separation (suffixes like ``tp15``, ``slsweep``, ``tpdol``,
+        ``tp15_slsweep_tpdol``), minus the default cell (that is ``labels.parquet``);
+        plus one set per non-default ``label_modes`` value (``labret`` / ``labmfe``);
+      - entry axis (``enable_entry_variants``): ``labels_entrybar.parquet`` per
+        non-default ``entry_modes`` value ("fvg_bar" = entry at the FVG-bar close,
+        i.e. the "next bar close" alternative to the retrace fill);
+      - separation axis (``enable_separation_variants``): ``labels_sep<n>.parquet`` per
+        non-default ``min_separations`` value (5 vs default 10);
+      - ``extra_combos``: arbitrary compound cells (``VariantCombo``).
     Per-variant event/label counts land in the summary under ``window_variants`` /
-    ``vertical_variants`` / ``combo_variants`` / ``killzone_variants`` plus a flat
-    ``label_files`` {file: n_events} map. Defaults keep current behaviour: only window 30
-    + vertical 60 are written. Flip per run via ``sbdrl features --variants``, Modal
+    ``vertical_variants`` / ``combo_variants`` / ``killzone_variants`` /
+    ``barrier_variants`` / ``label_mode_variants`` / ``entry_variants`` /
+    ``separation_variants`` plus a flat ``label_files`` {file: n_events} map and a
+    top-level ``label_mode_counts`` {mode: label_distribution}. Defaults keep current
+    behaviour: all enable flags False -> only window 30 + vertical 60 are written.
+    Flip per run via ``sbdrl features --variants`` (ALL axes), Modal
     ``--job features --variants``, or env ``SBDRL_VARIANTS`` (see apply_env_overrides).
     """
 
-    windows: tuple[int, ...] = (30, 45, 60)  # confluence windows to label (30 = default)
+    windows: tuple[int, ...] = (30, 45, 60, 90)  # confluence windows to label (30 = default)
     verticals: tuple[int, ...] = (60, 30, 20)  # barrier horizons to label (60 = default)
     combos: tuple[tuple[int, int], ...] = ((45, 30),)  # (window, vertical) cross combos
     killzone_window: int = 45  # confluence window for the per-killzone label files
+    # W9-B barrier/label axis value sets (ROUND11 diagnosis item 1):
+    tp_rs: tuple[float, ...] = (2.0, 1.5, 3.0)  # TP multiples in R (2.0 = default)
+    sl_modes: tuple[str, ...] = ("atr", "sweep_extreme")  # "atr" = default
+    tp_modes: tuple[str, ...] = ("2R", "dol")  # "2R" (fixed R) = default, "dol" = DoL
+    label_modes: tuple[str, ...] = ("hit", "sign_ret_R", "mfe_sign")  # "hit" = default
+    # W9-B entry / separation axes:
+    entry_modes: tuple[str, ...] = ("fvg_retrace", "fvg_bar")  # "fvg_retrace" = default
+    min_separations: tuple[int, ...] = (10, 5)  # 10 = default
+    extra_combos: tuple[VariantCombo, ...] = ()  # arbitrary compound cells
     enable_window_variants: bool = False  # write labels_w<w>.parquet for w != default window
     enable_vertical_variants: bool = False  # write labels_v<v>.parquet for v != default vertical
+    enable_barrier_variants: bool = False  # write the tp_r x sl_mode x tp_mode cross + label modes
+    enable_entry_variants: bool = False  # write labels_entrybar.parquet etc.
+    enable_separation_variants: bool = False  # write labels_sep5.parquet etc.
+
+
+@dataclass(frozen=True)
+class CostConfig:
+    """Per-killzone cost model inputs (ROUND11 diagnosis item 2, W9-B; consumed by
+    ``sbdrl.eval.costs``).
+
+    The gate's old flat 0.1R understated RTH cost 2-4x and the 03:00 (SB_London)
+    killzone 10-30x. The cost model converts a spread in POINTS to R per killzone via
+    the measured R size (median ATR at event time, see ``eval.costs.r_size_per_killzone``):
+    ``cost_R[kz] = spread_pts(kz) / R_size_pt[kz]``.
+
+    Defaults are realistic SPX CFD values (ROUND11_diagnosis §6, broker reviews
+    accessed 2026-12-16): ~0.3 pt spread during RTH (IC Markets ~0.2 / IG ~0.4 peak),
+    widening to ~1-3 pt overnight -> 1.5 pt at the 03:00-04:00 SB_London window.
+    """
+
+    spread_pts: float = 0.3  # default SPX CFD spread in points (RTH)
+    # per-killzone overrides (killzone name -> spread in points); 03:00 (SB_London) widens
+    spread_pts_per_killzone: dict[str, float] = field(
+        default_factory=lambda: {"SB_London": 1.5, "SB_AM": 0.3, "SB_PM": 0.3}
+    )
+
+    def spread_pts_for(self, killzone: str) -> float:
+        """Spread in points for a killzone (override if configured, else the default)."""
+        return float(self.spread_pts_per_killzone.get(killzone, self.spread_pts))
 
 
 @dataclass(frozen=True)
@@ -228,6 +305,7 @@ class Config:
     barrier: BarrierConfig = field(default_factory=BarrierConfig)
     confluence: ConfluenceConfig = field(default_factory=ConfluenceConfig)
     variants: VariantsConfig = field(default_factory=VariantsConfig)
+    cost: CostConfig = field(default_factory=CostConfig)
     walkforward: WalkForwardConfig = field(default_factory=WalkForwardConfig)
     killzones: dict[str, tuple[int, int]] = field(default_factory=lambda: dict(KILLZONES))
     primary_killzone: str = PRIMARY_KILLZONE
@@ -238,23 +316,35 @@ def apply_env_overrides(cfg: Config) -> Config:
     variants per Modal run without a code change.
 
     ``SBDRL_VARIANTS``: unset/``0``/``off`` -> config flags unchanged; ``1``/``all``/``true``
-    -> window AND vertical variants; ``windows`` -> only confluence-window variants;
-    ``verticals`` -> only barrier-horizon variants. Applied in
+    -> ALL variant axes (window, vertical, barrier, entry, separation);
+    ``windows``/``verticals``/``barrier``/``entry``/``separation`` -> only that axis
+    (comma-separated combos allowed, e.g. ``windows,barrier``). Applied in
     ``pipeline.run_features_and_labels`` so CLI, Modal and env all funnel through one
     place (the Modal container reads it like any other env var).
     """
     raw = os.environ.get("SBDRL_VARIANTS", "").strip().lower()
     if raw in ("", "0", "false", "off", "none"):
         return cfg
-    win = raw in ("1", "all", "true", "windows")
-    vert = raw in ("1", "all", "true", "verticals")
-    if not (win or vert):
+    parts = {p.strip() for p in raw.split(",") if p.strip()}
+    all_axes = parts & {"1", "all", "true"}
+    axes = parts - {"1", "all", "true"}
+    known = {"windows", "verticals", "barrier", "entry", "separation"}
+    axes = axes & known
+    if not all_axes and not axes:
         return cfg
+
+    def on(name: str) -> bool:
+        return bool(all_axes) or name in axes
+
+    v = cfg.variants
     return replace(
         cfg,
         variants=replace(
-            cfg.variants,
-            enable_window_variants=cfg.variants.enable_window_variants or win,
-            enable_vertical_variants=cfg.variants.enable_vertical_variants or vert,
+            v,
+            enable_window_variants=v.enable_window_variants or on("windows"),
+            enable_vertical_variants=v.enable_vertical_variants or on("verticals"),
+            enable_barrier_variants=v.enable_barrier_variants or on("barrier"),
+            enable_entry_variants=v.enable_entry_variants or on("entry"),
+            enable_separation_variants=v.enable_separation_variants or on("separation"),
         ),
     )

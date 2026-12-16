@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -12,7 +13,9 @@ from sbdrl.config import BarrierConfig, Config, ConfluenceConfig, Paths
 from sbdrl.labels import (
     find_confluence_events,
     label_variant_sets,
+    suffix_for_spec,
     triple_barrier_label,
+    variant_spec,
     variant_suffix_meta,
 )
 
@@ -255,35 +258,100 @@ def test_confluence_events_future_mutation_no_lookahead():
 
 
 # ---- week-6 event-scarcity label variants (ROUND7, fix/w6-events; ROUND8 week-7
-# additions: windows (30,45,60), w45_v30 combo, per-killzone files at w45, fix/w7-events) ----
+# additions: windows (30,45,60), w45_v30 combo, per-killzone files at w45, fix/w7-events;
+# W9-B fix/w9-labels: full label/target matrix — window axis extended to 90, barrier
+# cross tp_r x sl_mode x tp_mode, label modes, entry mode, min_separation axis) ----
 
-ALL_VARIANT_KEYS = {"", "w45", "w60", "v30", "v20", "w45_v30", "SB_London", "SB_AM", "SB_PM"}
+# The full W9-B variant matrix with every enable flag on (defaults: window 30, vertical
+# 60, entry fvg_retrace, sep 10, barrier tp_r=2.0 / sl atr / tp 2R, label hit):
+# "" + w{45,60,90} + v{30,20} + w45_v30 + SB_* + 11 barrier cells + labret/labmfe +
+# entrybar + sep5 = 25 sets.
+ALL_VARIANT_KEYS = {
+    "",
+    "w45",
+    "w60",
+    "w90",
+    "v30",
+    "v20",
+    "w45_v30",
+    "SB_London",
+    "SB_AM",
+    "SB_PM",
+    "tp15",
+    "tp30",
+    "slsweep",
+    "tpdol",
+    "tp15_slsweep",
+    "tp15_tpdol",
+    "tp30_slsweep",
+    "tp30_tpdol",
+    "tp15_slsweep_tpdol",
+    "tp30_slsweep_tpdol",
+    "slsweep_tpdol",
+    "labret",
+    "labmfe",
+    "entrybar",
+    "sep5",
+}
 
 
 def _variants_cfg(**kw) -> Config:
-    """Config with all label variants enabled (windows (30,45,60), verticals (60,30,20),
-    combos ((45,30),), per-killzone files at window 45)."""
+    """Config with the FULL label-variant matrix enabled (all five W9-B axes)."""
     cfg = Config()
-    v = replace(cfg.variants, enable_window_variants=True, enable_vertical_variants=True, **kw)
+    v = replace(
+        cfg.variants,
+        enable_window_variants=True,
+        enable_vertical_variants=True,
+        enable_barrier_variants=True,
+        enable_entry_variants=True,
+        enable_separation_variants=True,
+        **kw,
+    )
     return replace(cfg, variants=v)
 
 
 def _mk_kz(n=80):
-    """Synthetic frame whose bars all sit in SB_AM (killzone columns present)."""
+    """Synthetic frame whose bars all sit in SB_AM (killzone columns present) + a DoL
+    map (dol_buy/dol_sell 5 pts away) so the tpdol variants exercise the real DoL branch."""
     df = _mk(n=n)
     for c in ("SB_London", "SB_AM", "SB_PM"):
         df[c] = 0
     df["SB_AM"] = 1
+    df["dol_buy"] = df["Close"] + 5.0
+    df["dol_sell"] = df["Close"] - 5.0
     return df
 
 
-def test_variants_config_week7_defaults():
-    v = Config().variants
-    assert v.windows == (30, 45, 60)
+def test_variants_config_defaults_unchanged():
+    # The DEFAULT label set contract is unchanged (w30 x v60, retrace, sep 10, hit,
+    # tp 2R / sl atr / dol-off, min_move off) so existing evals stay comparable.
+    cfg = Config()
+    v = cfg.variants
+    assert cfg.confluence.window == 30 and cfg.barrier.vertical_bars == 60
+    assert cfg.confluence.entry_mode == "fvg_retrace" and cfg.confluence.min_separation == 10
+    assert cfg.confluence.min_move_atr == 0.0
+    assert cfg.barrier.tp_r == 2.0 and cfg.barrier.sl_mode == "atr" and cfg.barrier.tp_mode == "2R"
+    assert cfg.barrier.label_mode == "hit"
+    # variant AXIS lists (only used when the enable flags are on):
+    assert v.windows == (30, 45, 60, 90)
     assert v.verticals == (60, 30, 20)
     assert v.combos == ((45, 30),)
     assert v.killzone_window == 45
+    assert v.tp_rs == (2.0, 1.5, 3.0)
+    assert v.sl_modes == ("atr", "sweep_extreme")
+    assert v.tp_modes == ("2R", "dol")
+    assert v.label_modes == ("hit", "sign_ret_R", "mfe_sign")
+    assert v.entry_modes == ("fvg_retrace", "fvg_bar")
+    assert v.min_separations == (10, 5)
+    assert v.extra_combos == ()
     assert not v.enable_window_variants and not v.enable_vertical_variants
+    assert not v.enable_barrier_variants and not v.enable_entry_variants
+    assert not v.enable_separation_variants
+    # cost model defaults (W9-B): 0.3 pt SPX CFD RTH, 1.5 pt at 03:00 SB_London
+    assert cfg.cost.spread_pts == 0.3
+    assert cfg.cost.spread_pts_for("SB_London") == 1.5
+    assert cfg.cost.spread_pts_for("SB_AM") == 0.3
+    assert cfg.cost.spread_pts_for("other") == 0.3
 
 
 def test_variant_suffix_meta_parsing():
@@ -291,11 +359,36 @@ def test_variant_suffix_meta_parsing():
     assert variant_suffix_meta("", cfg, 30) == (30, 60, None)
     assert variant_suffix_meta("w45", cfg, 30) == (45, 60, None)
     assert variant_suffix_meta("w60", cfg, 30) == (60, 60, None)
+    assert variant_suffix_meta("w90", cfg, 30) == (90, 60, None)
     assert variant_suffix_meta("v20", cfg, 30) == (30, 20, None)
     assert variant_suffix_meta("w45_v30", cfg, 30) == (45, 30, None)
     assert variant_suffix_meta("SB_AM", cfg, 30) == (45, 60, "SB_AM")
+    # W9-B compound suffixes decode through variant_spec
+    assert variant_spec("tp15", cfg, 30).tp_r == 1.5
+    assert variant_spec("tp30", cfg, 30).tp_r == 3.0
+    assert variant_spec("slsweep", cfg, 30).sl_mode == "sweep_extreme"
+    assert variant_spec("tpdol", cfg, 30).tp_mode == "dol"
+    assert variant_spec("labret", cfg, 30).label_mode == "sign_ret_R"
+    assert variant_spec("labmfe", cfg, 30).label_mode == "mfe_sign"
+    assert variant_spec("entrybar", cfg, 30).entry_mode == "fvg_bar"
+    assert variant_spec("sep5", cfg, 30).min_separation == 5
+    spec = variant_spec("tp15_slsweep_tpdol", cfg, 30)
+    assert (spec.tp_r, spec.sl_mode, spec.tp_mode) == (1.5, "sweep_extreme", "dol")
+    assert (spec.window, spec.vertical_bars, spec.killzone) == (30, 60, None)
     with pytest.raises(ValueError):
         variant_suffix_meta("bogus", cfg, 30)
+    with pytest.raises(ValueError):
+        variant_spec("tp99x", cfg, 30)
+
+
+def test_variant_suffix_roundtrip_all_matrix_cells():
+    # every suffix emitted by the full matrix re-encodes to itself (decodable suffix map)
+    cfg = _variants_cfg()
+    df = _add_bull_setup(_mk_kz(n=80))
+    sets = label_variant_sets(df, cfg, window=30)
+    assert set(sets) == ALL_VARIANT_KEYS
+    for suffix in sets:
+        assert suffix_for_spec(variant_spec(suffix, cfg, 30), cfg, 30) == suffix
 
 
 def _add_bull_setup_wide(df, sweep=5, mss=10, fvg=40, retrace=50):
@@ -367,6 +460,7 @@ def test_variant_window_w45_catches_wider_span():
     assert len(sets[""][0]) == 0  # default window 30 rejects span 35 (t - s >= window)
     assert len(sets["w45"][0]) == 1  # window 45 accepts
     assert len(sets["w60"][0]) == 1  # window 60 accepts
+    assert len(sets["w90"][0]) == 1  # W9-B: window 90 accepts
     assert len(sets["w45"][1]) == 1
     assert sets["w45"][0].iloc[0]["fvg_time"] == df.index[40]
     # vertical variants still label the (empty) default-window event set
@@ -377,11 +471,14 @@ def test_variant_window_w45_catches_wider_span():
 
 
 def test_variant_label_sets_future_mutation_no_lookahead():
-    # Leak test for the VARIANT label sets: mutate all OHLC bars after T; every variant's
-    # events entering <= T must be bit-identical, and every variant's LABELS whose whole
-    # barrier horizon ends at/before T (entry_pos + vertical <= T) must be bit-identical.
+    # Leak test for the WHOLE W9-B variant matrix: mutate all OHLC bars after T; every
+    # variant's events entering <= T must be bit-identical, and every variant's LABELS
+    # whose whole barrier horizon ends at/before T (entry_pos + vertical <= T) must be
+    # bit-identical. Covers all 25 suffixes — window/vertical/combo/killzone sets, the
+    # barrier cross (tp_r x sl_mode x tp_mode, incl. the DoL branch via fixed dol cols),
+    # the label modes, the entry-mode set and the min_separation set.
     # (Labels legitimately use post-entry bars — that is the horizon, not lookahead.)
-    df = _add_bull_setup(_mk(n=80))  # event: sweep 5 < mss 10 < fvg 15, entry (retrace) at 18
+    df = _add_bull_setup(_mk_kz(n=80))  # event: sweep 5 < mss 10 < fvg 15, entry (retrace) at 18
     T = 40
     cfg = _variants_cfg()
     base = label_variant_sets(df, cfg, window=30)
@@ -398,11 +495,13 @@ def test_variant_label_sets_future_mutation_no_lookahead():
     for suffix, (b_ev, b_lab) in base.items():
         a_ev, a_lab = mut[suffix]
         _, vb, _kz = variant_suffix_meta(suffix, cfg, 30)
-        # events entering at/before T: bit-identical
+        # events entering at/before T: bit-identical (entry mode / min_separation /
+        # min-move filter all use only bars <= entry <= T)
         b_ev_f = b_ev[[pos[t] <= T for t in b_ev.index]]
         a_ev_f = a_ev[[pos[t] <= T for t in a_ev.index]]
         pd.testing.assert_frame_equal(b_ev_f, a_ev_f)
         # labels whose full horizon ends at/before T (entry_pos + vb <= T): bit-identical
+        # (barrier variants use SL sweep extreme / DoL / ATR at bars <= entry <= cut)
         cut = T - vb
         if cut >= 0:
             b_lab_f = b_lab[[pos[t] <= cut for t in b_lab.index]]
@@ -412,11 +511,18 @@ def test_variant_label_sets_future_mutation_no_lookahead():
     assert n_label_cmp >= 1  # the v20 label of the entry-at-18 event is fully pre-T
 
 
+def _expected_variant_files() -> set[str]:
+    """labels.parquet + labels_<suffix>.parquet for every suffix in ALL_VARIANT_KEYS."""
+    return {"labels.parquet"} | {f"labels_{s}.parquet" for s in ALL_VARIANT_KEYS if s}
+
+
 def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
-    # End-to-end on synthetic data: one features run emits labels.parquet + all variant
-    # files (w45, w60, v30, v20, w45_v30, SB_London/AM/PM) and the summary carries
-    # per-variant counts + the flat label_files map. With the flags off (default) only
-    # labels.parquet (w30/v60) is written.
+    # End-to-end on synthetic data: one features run emits labels.parquet + ALL 25
+    # variant files of the W9-B matrix (windows 45/60/90, verticals 30/20, w45_v30,
+    # SB_London/AM/PM, the 11-cell barrier cross, labret/labmfe, entrybar, sep5) and the
+    # summary carries per-variant counts + the flat label_files map + label_mode_counts +
+    # the per-killzone cost_model. With the flags off (default) only labels.parquet
+    # (w30/v60) is written.
     import sbdrl.pipeline as pl
 
     feats = _add_bull_setup(_mk_kz(n=80))  # the single event sits in SB_AM
@@ -447,39 +553,25 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
 
     summary = _run(_variants_cfg())
     proc = _paths().processed
-    expected_files = {
-        "labels.parquet",
-        "labels_w45.parquet",
-        "labels_w60.parquet",
-        "labels_v30.parquet",
-        "labels_v20.parquet",
-        "labels_w45_v30.parquet",
-        "labels_SB_London.parquet",
-        "labels_SB_AM.parquet",
-        "labels_SB_PM.parquet",
-    }
+    expected_files = _expected_variant_files()
+    assert len(expected_files) == 25
     for name in expected_files:
         assert (proc / name).exists(), name
     assert summary["n_events"] == 1
     assert summary["confluence_window"] == 30 and summary["vertical_bars"] == 60
-    # flat per-file counts
-    assert summary["label_files"] == {
-        "labels.parquet": 1,
-        "labels_w45.parquet": 1,
-        "labels_w60.parquet": 1,
-        "labels_v30.parquet": 1,
-        "labels_v20.parquet": 1,
-        "labels_w45_v30.parquet": 1,
-        "labels_SB_London.parquet": 0,
-        "labels_SB_AM.parquet": 1,
-        "labels_SB_PM.parquet": 0,
-    }
-    # window variants (week-7 adds w60)
-    assert set(summary["window_variants"]) == {"45", "60"}
+    # flat per-file counts (the single event is in SB_AM; every set labels it once,
+    # except the other killzones' files which are empty)
+    lf = summary["label_files"]
+    assert set(lf) == expected_files
+    assert all(v == 1 for k, v in lf.items() if not k.startswith("labels_SB_"))
+    assert lf["labels_SB_London.parquet"] == 0 and lf["labels_SB_PM.parquet"] == 0
+    assert lf["labels_SB_AM.parquet"] == 1
+    # window variants (W9-B adds w90)
+    assert set(summary["window_variants"]) == {"45", "60", "90"}
     assert summary["window_variants"]["45"]["n_events"] == 1
     assert summary["window_variants"]["45"]["file"] == "labels_w45.parquet"
-    assert summary["window_variants"]["60"]["n_events"] == 1
-    assert summary["window_variants"]["60"]["file"] == "labels_w60.parquet"
+    assert summary["window_variants"]["90"]["n_events"] == 1
+    assert summary["window_variants"]["90"]["file"] == "labels_w90.parquet"
     # vertical variants
     assert set(summary["vertical_variants"]) == {"30", "20"}
     assert summary["vertical_variants"]["20"]["n_events"] == 1  # same events, horizon 20
@@ -501,6 +593,58 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert summary["killzone_variants"]["SB_London"]["n_events"] == 0
     sb_am = pd.read_parquet(proc / "labels_SB_AM.parquet")
     assert len(sb_am) == 1 and (sb_am["killzone"] == "SB_AM").all()
+    # W9-B barrier cross (tp_r x sl_mode x tp_mode) — 11 cells, spec echo per entry
+    assert set(summary["barrier_variants"]) == ALL_VARIANT_KEYS - {
+        "",
+        "w45",
+        "w60",
+        "w90",
+        "v30",
+        "v20",
+        "w45_v30",
+        "SB_London",
+        "SB_AM",
+        "SB_PM",
+        "labret",
+        "labmfe",
+        "entrybar",
+        "sep5",
+    }
+    bv = summary["barrier_variants"]
+    assert (
+        bv["slsweep"]["sl_mode"] == "sweep_extreme"
+        and bv["slsweep"]["file"] == "labels_slsweep.parquet"
+    )
+    assert bv["tpdol"]["tp_mode"] == "dol" and bv["tpdol"]["file"] == "labels_tpdol.parquet"
+    assert bv["tp15"]["tp_r"] == 1.5 and bv["tp30"]["tp_r"] == 3.0
+    assert bv["tp15_slsweep_tpdol"]["file"] == "labels_tp15_slsweep_tpdol.parquet"
+    assert all(e["n_events"] == 1 and e["vertical_bars"] == 60 for e in bv.values())
+    # slsweep labels use the swept extreme as SL (sl_source recorded)
+    slsweep_lab = pd.read_parquet(proc / "labels_slsweep.parquet")
+    assert (slsweep_lab["sl_source"] == "sweep_extreme").all()
+    # label-mode variants + per-mode counts (W9-B item 2)
+    assert set(summary["label_mode_variants"]) == {"labret", "labmfe"}
+    assert set(summary["label_mode_counts"]) == {"hit", "sign_ret_R", "mfe_sign"}
+    assert summary["label_mode_variants"]["labret"]["label_mode"] == "sign_ret_R"
+    assert summary["label_mode_variants"]["labmfe"]["label_mode"] == "mfe_sign"
+    assert summary["label_mode_counts"]["hit"] == summary["label_distribution"]
+    # entry + separation variants
+    assert set(summary["entry_variants"]) == {"entrybar"}
+    assert summary["entry_variants"]["entrybar"]["entry_mode"] == "fvg_bar"
+    assert summary["entry_variants"]["entrybar"]["file"] == "labels_entrybar.parquet"
+    assert set(summary["separation_variants"]) == {"sep5"}
+    assert summary["separation_variants"]["sep5"]["min_separation"] == 5
+    # per-killzone cost model (W9-B item 4): R size = median ATR at event time (0.6 here),
+    # spread 0.3 pt (SB_AM) -> cost_R 0.5; only killzones with events appear
+    cm = summary["cost_model"]
+    assert set(cm) == {"SB_AM"}
+    assert cm["SB_AM"]["r_size_pt"] == pytest.approx(0.6)
+    assert cm["SB_AM"]["spread_pts"] == pytest.approx(0.3)
+    assert cm["SB_AM"]["cost_R"] == pytest.approx(0.3 / 0.6)
+    # variants_config echo
+    vc = summary["variants_config"]
+    assert vc["windows"] == [30, 45, 60, 90] and vc["tp_rs"] == [2.0, 1.5, 3.0]
+    assert vc["enable_barrier_variants"] is True
 
     # default config: variants OFF -> only labels.parquet (w30/v60), no variant keys
     import shutil
@@ -511,10 +655,82 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert (proc / "labels.parquet").exists()
     assert not (proc / "labels_w45.parquet").exists()
     assert not (proc / "labels_SB_AM.parquet").exists()
-    assert "window_variants" not in summary2 and "vertical_variants" not in summary2
-    assert "combo_variants" not in summary2 and "killzone_variants" not in summary2
+    assert not (proc / "labels_tp15.parquet").exists()
+    for key in (
+        "window_variants",
+        "vertical_variants",
+        "combo_variants",
+        "killzone_variants",
+        "barrier_variants",
+        "label_mode_variants",
+        "entry_variants",
+        "separation_variants",
+        "label_mode_counts",
+    ):
+        assert key not in summary2, key
     assert summary2["label_files"] == {"labels.parquet": 1}
     assert summary2["confluence_window"] == 30 and summary2["vertical_bars"] == 60
+    assert summary2["label_mode"] == "hit" and summary2["tp_r"] == 2.0
+
+
+def test_run_features_and_labels_variant_files_leak_free(tmp_path, monkeypatch):
+    # Synthetic e2e leak test: run the FULL variant matrix twice — once on the base
+    # synthetic features, once with all OHLC bars after T mutated — and assert every
+    # written labels_*.parquet is leak-free: events entering <= T bit-identical, and
+    # labels whose whole horizon ends <= T (entry_pos + vertical <= T) bit-identical.
+    T = 40
+    base_feats = _add_bull_setup(_mk_kz(n=80))
+    mut_feats = base_feats.copy()
+    rng = np.random.default_rng(3)
+    for col in ["Open", "High", "Low", "Close"]:
+        mut_feats.loc[mut_feats.index[T + 1 :], col] = mut_feats.loc[
+            mut_feats.index[T + 1 :], col
+        ] + rng.normal(0, 5.0, len(mut_feats.index[T + 1 :]))
+
+    def _run_at(root: Path, feats: pd.DataFrame) -> dict:
+        import sbdrl.pipeline as pl2
+
+        monkeypatch.setattr(
+            pl2, "load_ohlcv", lambda cfg, paths, symbol=None, years=None: feats.iloc[:, :5]
+        )
+        monkeypatch.setattr(pl2, "build_features", lambda df, cfg, news_events=None: feats)
+        p = Paths(
+            repo_root=root,
+            data=root / "data",
+            raw=root / "data" / "raw",
+            processed=root / "data" / "processed",
+            runs=root / "runs",
+            models=root / "models",
+        )
+        return pl2.run_features_and_labels(
+            cfg=_variants_cfg(),
+            paths=p,
+            out_features=p.processed / "features.parquet",
+            out_labels=p.processed / "labels.parquet",
+            summary_path=p.runs / "label_summary.json",
+        )
+
+    s1 = _run_at(Path(tmp_path) / "a", base_feats)
+    s2 = _run_at(Path(tmp_path) / "b", mut_feats)
+    assert set(s1["label_files"]) == set(s2["label_files"]) == _expected_variant_files()
+    pos = {t: i for i, t in enumerate(base_feats.index)}
+    cfg = _variants_cfg()
+    for suffix in ALL_VARIANT_KEYS:
+        name = "labels.parquet" if suffix == "" else f"labels_{suffix}.parquet"
+        b = pd.read_parquet(Path(tmp_path) / "a" / "data" / "processed" / name)
+        a = pd.read_parquet(Path(tmp_path) / "b" / "data" / "processed" / name)
+        vb = variant_suffix_meta(suffix, cfg, 30)[1]
+        # same set of events entering <= T (the label frame is indexed by entry time and
+        # carries entry_price/direction/killzone)
+        assert [t for t in b.index if pos[t] <= T] == [t for t in a.index if pos[t] <= T]
+        # rows whose WHOLE horizon ends <= T (entry_pos + vb <= T) are bit-identical —
+        # every column of such a row is determined by bars <= T (entry fill, barriers,
+        # min-move filter, DoL/SL at bars <= entry, label target)
+        cut = T - vb
+        if cut >= 0:
+            b_f = b[[pos[t] <= cut for t in b.index]]
+            a_f = a[[pos[t] <= cut for t in a.index]]
+            pd.testing.assert_frame_equal(b_f, a_f)
 
 
 def test_apply_env_overrides_variants(monkeypatch):
@@ -523,15 +739,143 @@ def test_apply_env_overrides_variants(monkeypatch):
     cfg = Config()
     monkeypatch.setenv("SBDRL_VARIANTS", "1")
     c = apply_env_overrides(cfg)
-    assert c.variants.enable_window_variants and c.variants.enable_vertical_variants
+    v = c.variants
+    assert (
+        v.enable_window_variants
+        and v.enable_vertical_variants
+        and v.enable_barrier_variants
+        and v.enable_entry_variants
+        and v.enable_separation_variants
+    )
+    monkeypatch.setenv("SBDRL_VARIANTS", "all")
+    c = apply_env_overrides(cfg)
+    assert c.variants.enable_barrier_variants and c.variants.enable_entry_variants
     monkeypatch.setenv("SBDRL_VARIANTS", "windows")
     c = apply_env_overrides(cfg)
     assert c.variants.enable_window_variants and not c.variants.enable_vertical_variants
+    assert not c.variants.enable_barrier_variants
     monkeypatch.setenv("SBDRL_VARIANTS", "verticals")
     c = apply_env_overrides(cfg)
     assert not c.variants.enable_window_variants and c.variants.enable_vertical_variants
+    # W9-B narrow axes, incl. comma combos
+    monkeypatch.setenv("SBDRL_VARIANTS", "barrier")
+    c = apply_env_overrides(cfg)
+    assert c.variants.enable_barrier_variants and not c.variants.enable_window_variants
+    monkeypatch.setenv("SBDRL_VARIANTS", "entry,separation")
+    c = apply_env_overrides(cfg)
+    assert c.variants.enable_entry_variants and c.variants.enable_separation_variants
+    assert not c.variants.enable_barrier_variants
+    monkeypatch.setenv("SBDRL_VARIANTS", "windows,barrier")
+    c = apply_env_overrides(cfg)
+    assert c.variants.enable_window_variants and c.variants.enable_barrier_variants
+    assert not c.variants.enable_entry_variants
     monkeypatch.setenv("SBDRL_VARIANTS", "0")
     c = apply_env_overrides(cfg)
     assert not c.variants.enable_window_variants and not c.variants.enable_vertical_variants
+    assert not c.variants.enable_barrier_variants
     monkeypatch.delenv("SBDRL_VARIANTS")
     assert apply_env_overrides(cfg) is cfg
+
+
+# ---- W9-B (fix/w9-labels, ROUND11 diagnosis items 1-2): min-move filter + label modes ----
+
+
+def test_min_move_atr_filter_drops_small_move_events():
+    # Bull setup: sweep bar 5 has Low 99.0 (deep wick), FVG at 15 [100, 101], retrace at
+    # 18 fills at 101.0 -> |entry - sweep extreme| = |101 - 99| = 2.0; ATR = 0.6.
+    df = _add_bull_setup(_mk(n=80))
+    df.loc[df.index[5], "Low"] = 99.0
+    # min_move_atr=0 (default) -> off, event kept
+    assert len(find_confluence_events(df, window=30, min_separation=5, min_move_atr=0.0)) == 1
+    # 2.0 < 4.0 = 4*0.6 -> dropped at min_move_atr=4
+    assert len(find_confluence_events(df, window=30, min_separation=5, min_move_atr=4.0)) == 0
+    # 2.0 >= 3.0 = 3*0.6 -> kept at min_move_atr=3
+    assert len(find_confluence_events(df, window=30, min_separation=5, min_move_atr=3.0)) == 1
+    # config default drives it (ConfluenceConfig.min_move_atr, default 0 = off)
+    cfg = replace(ConfluenceConfig(), min_move_atr=4.0)
+    assert len(find_confluence_events(df, cfg=cfg, window=30, min_separation=5)) == 0
+    assert len(find_confluence_events(df, cfg=ConfluenceConfig(), window=30, min_separation=5)) == 1
+
+
+def test_min_move_atr_requires_atr_column():
+    df = _add_bull_setup(_mk(n=80)).drop(columns=["ATR"])
+    with pytest.raises(KeyError):
+        find_confluence_events(df, window=30, min_separation=5, min_move_atr=1.0)
+
+
+def test_label_mode_sign_ret_R_vertical_uses_realized_return():
+    # Event at bar 5 (fvg_bar-style direct event frame); ATR 0.6 -> risk 0.6, SL at
+    # entry-0.6, TP at entry+1.2. Make post-entry bars NEVER touch either barrier, with the
+    # horizon close ABOVE entry -> hit mode gives label 0 / ret_R 0; sign_ret_R gives the
+    # sign of the realized close return at the vertical barrier.
+    n = 30
+    idx = pd.date_range("2023-01-02 14:00", periods=n, freq="1min", tz="UTC")
+    df = pd.DataFrame(
+        {
+            "Open": 100.0,
+            "High": 100.2,  # never reaches entry+1.2 = 101.2+... see below
+            "Low": 99.9,  # never reaches entry-0.6
+            "Close": 100.0,
+            "Volume": 10.0,
+        },
+        index=idx,
+    ).astype(float)
+    df["ATR"] = 0.6
+    entry = 100.0  # close of bar 5 (bar 5 itself untouched)
+    df.loc[df.index[6:], "Close"] = 100.5  # horizon close above entry
+    df.loc[df.index[6:], "High"] = 100.55
+    df.loc[df.index[6:], "Low"] = 99.95
+    events = pd.DataFrame({"direction": [1]}, index=[df.index[5]])
+    b_hit = BarrierConfig(tp_r=2.0, sl_atr_mult=1.0, vertical_bars=10, label_mode="hit")
+    b_ret = replace(b_hit, label_mode="sign_ret_R")
+    lab_hit = triple_barrier_label(df, events, df["ATR"], b_hit)
+    lab_ret = triple_barrier_label(df, events, df["ATR"], b_ret)
+    assert lab_hit.iloc[0]["label"] == 0 and lab_hit.iloc[0]["ret_R"] == 0.0
+    # realized ret_R at the vertical barrier = (close[last] - entry)/risk = 0.5/0.6
+    assert lab_ret.iloc[0]["label"] == 1
+    assert lab_ret.iloc[0]["ret_R"] == pytest.approx(0.5 / 0.6)
+    # barrier-hit events keep sign(ret_R) in sign_ret_R mode
+    df2 = df.copy()
+    df2.loc[df2.index[8], "High"] = entry + 1.3  # pierce TP at bar 8
+    lab_ret2 = triple_barrier_label(df2, events, df2["ATR"], b_ret)
+    assert lab_ret2.iloc[0]["label"] == 1 and lab_ret2.iloc[0]["ret_R"] == pytest.approx(2.0)
+
+
+def test_label_mode_mfe_sign():
+    # Bull event at bar 5, entry 100, ATR 0.6 (risk 0.6, TP = 101.2, SL = 99.4). Bar 8
+    # spikes High to 101.0 (mfe_R = +1.667, below TP) then bar 9 crashes Low to 99.3
+    # (SL hit, mae_R = -1.167). hit mode -> label -1; mfe_sign -> |mfe| > |mae| -> +1.
+    n = 30
+    idx = pd.date_range("2023-01-02 14:00", periods=n, freq="1min", tz="UTC")
+    df = pd.DataFrame(
+        {"Open": 100.0, "High": 100.2, "Low": 99.9, "Close": 100.0, "Volume": 10.0},
+        index=idx,
+    ).astype(float)
+    df["ATR"] = 0.6
+    df.loc[df.index[8], "High"] = 101.0
+    df.loc[df.index[9], "Low"] = 99.3
+    events = pd.DataFrame({"direction": [1]}, index=[df.index[5]])
+    b_hit = BarrierConfig(tp_r=2.0, sl_atr_mult=1.0, vertical_bars=10, label_mode="hit")
+    b_mfe = replace(b_hit, label_mode="mfe_sign")
+    lab_hit = triple_barrier_label(df, events, df["ATR"], b_hit)
+    lab_mfe = triple_barrier_label(df, events, df["ATR"], b_mfe)
+    assert lab_hit.iloc[0]["label"] == -1  # SL hit
+    assert lab_mfe.iloc[0]["label"] == 1  # |mfe_R|=1.667 > |mae_R|=1.167
+    assert lab_mfe.iloc[0]["ret_R"] == -1.0  # ret_R unchanged in mfe_sign mode
+    # |mae| > |mfe| -> 0
+    df3 = df.copy()
+    df3.loc[df3.index[8], "High"] = 100.3  # mfe_R = 0.5
+    lab_mfe3 = triple_barrier_label(df3, events, df3["ATR"], b_mfe)
+    assert lab_mfe3.iloc[0]["label"] == 0  # |0.5| < |mae 1.167|
+    with pytest.raises(ValueError):
+        triple_barrier_label(df, events, df["ATR"], replace(b_hit, label_mode="bogus"))
+
+
+def test_label_mode_variants_in_matrix_share_events():
+    # labret/labmfe sets reuse the DEFAULT-window events (same index), only the label
+    # target changes; per-mode counts are emitted by the pipeline summary (e2e above).
+    df = _add_bull_setup(_mk_kz(n=80))
+    sets = label_variant_sets(df, _variants_cfg(), window=30)
+    assert sets["labret"][0].index.equals(sets[""][0].index)
+    assert sets["labmfe"][0].index.equals(sets[""][0].index)
+    assert set(sets["labret"][1].columns) == set(sets[""][1].columns)  # schema unchanged
