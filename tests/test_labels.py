@@ -211,3 +211,36 @@ def test_label_tp_dol_fallback_when_no_dol():
     cfg = BarrierConfig(tp_r=2.0, sl_atr_mult=1.0, vertical_bars=30, tp_mode="dol")
     lab = triple_barrier_label(df, events, df["ATR"], cfg, dol=dol)
     assert lab.iloc[0]["tp_source"] == "2R_fallback"
+
+
+def test_confluence_events_carry_causal_gap_columns():
+    # week-5 layer: events also record bars_sweep_to_mss / bars_mss_to_fvg (known answers
+    # from the engineered setup sweep=5, mss=10, fvg=15).
+    df = _add_bull_setup(_mk())
+    ev = find_confluence_events(df, window=30, min_separation=5)
+    assert len(ev) == 1
+    row = ev.iloc[0]
+    assert row["bars_sweep_to_mss"] == 10 - 5
+    assert row["bars_mss_to_fvg"] == 15 - 10
+    assert {"bars_sweep_to_mss", "bars_mss_to_fvg"} <= set(ev.columns)
+
+
+def test_confluence_events_future_mutation_no_lookahead():
+    # Leak test at the event layer: mutate ALL OHLC bars after T; events whose entry is
+    # <= T must be bit-identical (entry, prices, member times, gap columns). Detector
+    # columns are held fixed here — detector causality itself is covered by the
+    # future-mutation test over pipeline.build_features in tests/test_features.py.
+    df = _add_bull_setup(_mk(n=80))
+    T = 40
+    base_ev = find_confluence_events(df, window=30, min_separation=5)
+    mutated = df.copy()
+    rng = np.random.default_rng(7)
+    for col in ["Open", "High", "Low", "Close"]:
+        mutated.loc[mutated.index[T + 1 :], col] = mutated.loc[
+            mutated.index[T + 1 :], col
+        ] + rng.normal(0, 5.0, len(mutated.index[T + 1 :]))
+    mut_ev = find_confluence_events(mutated, window=30, min_separation=5)
+    b = base_ev[base_ev.index <= df.index[T]]
+    a = mut_ev[mut_ev.index <= df.index[T]]
+    assert len(b) == len(a) == 1
+    pd.testing.assert_frame_equal(b, a)

@@ -277,3 +277,314 @@ def test_volume_block_gated_off_by_default():
         assert c not in out.columns  # dead on SPX CFD (Volume=0) -> not emitted
     out_on = add_microstructure_features(df.assign(Volume=100.0), enable_volume=True)
     assert {"illiq_amihud", "ofi", "vwap_dev"} <= set(out_on.columns)
+
+
+# ---------------------------------------------------------------------------
+# Week-5 ICT feature layer (ROUND6 diagnosis item 3): known answers + causality.
+# Every group gets a known-answer test on a crafted frame AND the whole layer
+# is covered by a future-mutation leak test through pipeline.build_features.
+# ---------------------------------------------------------------------------
+
+from dataclasses import replace as _replace  # noqa: E402
+
+from sbdrl.config import FeatureConfig  # noqa: E402
+from sbdrl.features.ict_ext import (  # noqa: E402
+    add_dol_map,
+    add_fvg_metrics,
+    add_htf_alignment,
+    add_mss_features,
+    add_premium_discount,
+    add_sweep_features,
+)
+
+
+def _day_frame(day_rows, start="2023-01-03 14:00", freq="1min"):
+    """Build an OHLCV frame from a list of (O,H,L,C) rows starting at `start` UTC."""
+    idx = pd.date_range(start, periods=len(day_rows), freq=freq, tz="UTC")
+    df = pd.DataFrame(day_rows, index=idx, columns=["Open", "High", "Low", "Close", "Volume"])
+    return df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
+
+
+def test_dol_map_known_answer():
+    # Day 1 (2023-01-03): constant high 106.5 -> prev-day high pool for day 2.
+    # Day 2 (2023-01-04): flat at 105 (H 105.2 / L 104.8); two confirmed swing highs
+    # 110.0 / 110.05 (within 0.1*ATR=0.1) -> equal-high cluster at the rolling max 110.05.
+    day1 = [[100 + 0.1 * i, 106.5, 99.0, 100 + 0.1 * i, 10] for i in range(30)]
+    day2 = [[105.0, 105.2, 104.8, 105.0, 10] for _ in range(30)]
+    df = pd.concat([_day_frame(day1), _day_frame(day2, start="2023-01-04 14:00")])
+    df["ATR"] = 1.0
+    df["swing_high"] = np.nan
+    df["swing_low"] = np.nan
+    df.loc[df.index[30 + 3], "swing_high"] = 110.0
+    df.loc[df.index[30 + 8], "swing_high"] = 110.05
+    fcfg = _replace(FeatureConfig(), htf_fvg_timeframes=())  # isolate from HTF FVG pools
+    out = add_dol_map(df, df["ATR"], fcfg)
+    # at day2 bar 10 (pos 40): buy-side candidates above close=105 are prev-day high 106.5,
+    # session high so far 105.2, equal-high cluster 110.05 -> nearest = 106.5? no: 105.2
+    row = out.iloc[40]
+    assert np.isclose(row["dist_dol_buy_R"], 0.2)  # session high 105.2 is nearest
+    assert np.isclose(row["dist_dol_sell_R"], 0.2)  # session low 104.8
+    assert np.isclose(row["dist_dol_R"], 0.2)  # nearest opposing DoL either side
+    assert row["has_dol_within_2R"] == 1
+    assert row["eq_high_count"] == 2  # the two equal highs cluster
+    assert np.isclose(row["dist_eq_high_atr"], 5.05)  # (110.05 - 105) / ATR
+    # before the second swing high prints (pos 33) there is no cluster yet
+    assert out["eq_high_count"].iloc[33] == 1
+    assert np.isnan(out["dist_eq_high_atr"].iloc[33])
+    # dol_buy/dol_sell keep their names (train.DROP_COLS drops them) and hold the levels
+    assert np.isclose(out["dol_buy"].iloc[40], 105.2)
+    assert np.isclose(out["dol_sell"].iloc[40], 104.8)
+
+
+def test_dol_map_htf_fvg_level_known_answer():
+    # 4h bins of 240 bars anchored at 12:00 UTC (resample bins anchor at midnight);
+    # bin0 High=105, bin2 Low=106 -> bullish HTF FVG at htf bar 2, zone [105, 106].
+    # After shift(1) it is published at bin3's label, so only 1-min bars >= pos 720 see it.
+    # Bin3 closes at 105.5 -> htf_fvg_dist_buy_atr = (106-105.5)/1 = 0.5.
+    n = 1000
+    rows = []
+    for i in range(n):
+        b = i // 240
+        h, l, c = {
+            0: (105.0, 100.0, 104.0),
+            1: (105.5, 100.5, 105.0),
+            2: (107.0, 106.0, 106.5),
+            3: (106.5, 105.2, 105.5),
+        }[min(b, 3)]
+        rows.append([c, h, l, c, 10])
+    df = _day_frame(rows, start="2023-01-03 12:00")
+    df["ATR"] = 1.0
+    df["swing_high"] = np.nan
+    df["swing_low"] = np.nan
+    fcfg = _replace(FeatureConfig(), htf_fvg_timeframes=("4h",), htf_fvg_lookback=1)
+    out = add_dol_map(df, df["ATR"], fcfg)
+    assert np.isnan(out["htf_fvg_dist_buy_atr"].iloc[719])  # FVG not yet closed/published
+    assert np.isclose(out["htf_fvg_dist_buy_atr"].iloc[720], 0.5)
+    assert np.isclose(out["htf_fvg_dist_buy_atr"].iloc[959], 0.5)  # still inside 4h bin 3
+    # bin 4 (pos >= 960) has no FVG of its own; with lookback=1 the level is gone
+    assert np.isnan(out["htf_fvg_dist_buy_atr"].iloc[960])
+
+
+def test_premium_discount_known_answer():
+    # one session: bar i has H=100+i, L=99, C=100+0.5*i -> at bar 9: pd_pos=(104.5-99)/(109-99)=0.55
+    rows = [[100 + 0.5 * i, 100 + i, 99.0, 100 + 0.5 * i, 10] for i in range(10)]
+    df = _day_frame(rows)
+    out = add_premium_discount(df, roll_window=20)
+    assert np.isclose(out["pd_pos"].iloc[9], 0.55)
+    assert out["pd_premium"].iloc[9] == 1 and out["pd_discount"].iloc[9] == 0
+    assert np.isclose(out["pd_pos"].iloc[0], 1.0)  # (100-99)/(100-99)
+    # degenerate zero-width range -> mid (0.5)
+    flat = _day_frame([[100.0, 100.0, 100.0, 100.0, 10]])
+    assert add_premium_discount(flat)["pd_pos"].iloc[0] == 0.5
+    # day range covers the whole NY day (both UTC days here are one/two NY dates —
+    # just assert pd_pos_day is within [0,1] and consistent with the day cummax/cummin)
+    assert ((out["pd_pos_day"] >= 0) & (out["pd_pos_day"] <= 1)).all()
+
+
+def test_fvg_metrics_known_answer():
+    rows = [
+        [100.0, 101.0, 99.0, 100.5, 10],
+        [100.5, 103.5, 100.4, 101.8, 10],  # High 103.5 so later bars don't re-gap
+        [102.5, 103.0, 102.2, 102.8, 10],  # bull FVG zone [101, 102.2], size 1.2
+        [102.8, 103.2, 102.5, 103.0, 10],  # Low 102.5 > top -> not mitigated, age 1
+        [103.0, 103.6, 102.3, 103.2, 10],  # Low 102.3 > top -> not mitigated, age 2
+        [103.2, 103.5, 102.0, 102.4, 10],  # Low 102.0 <= 102.2 -> mitigated, return at 5
+        [102.4, 102.8, 101.5, 101.8, 10],
+        [101.8, 102.2, 101.4, 101.6, 10],
+        [101.6, 100.9, 100.5, 100.7, 10],  # High 100.9 < Low[6] 101.5 -> bear FVG [100.9, 101.5]
+    ]
+    df = _day_frame(rows)
+    df["ATR"] = 1.0
+    df = pd.concat([df, detect_fvg(df)], axis=1)
+    out = add_fvg_metrics(df, df["ATR"], max_age=200)
+    assert out["fvg_bull_age"].iloc[2] == 0
+    assert np.isclose(out["fvg_bull_size_atr"].iloc[2], 1.2)
+    assert out["fvg_bull_mitigated"].iloc[4] == 0
+    assert out["fvg_bull_age"].iloc[4] == 2
+    assert np.isnan(out["fvg_bull_bars_to_return"].iloc[4])
+    assert out["fvg_bull_mitigated"].iloc[5] == 1
+    assert out["fvg_bull_age"].iloc[5] == 3
+    assert out["fvg_bull_bars_to_return"].iloc[5] == 3  # first retrace at bar 5, fvg at 2
+    # most-recent-FVG-of-either-direction columns follow the newer bear FVG at bar 8
+    assert out["fvg_age"].iloc[7] == 5 and out["fvg_mitigated"].iloc[7] == 1
+    assert out["fvg_age"].iloc[8] == 0 and np.isclose(out["fvg_size_atr"].iloc[8], 0.6)
+    assert out["fvg_bear_mitigated"].iloc[8] == 0
+
+
+def test_mss_displacement_known_answer():
+    n = 10
+    df = _day_frame(
+        [
+            [100 + i - (2.0 if i in (6, 7) else 0.1), 100 + i + 0.5, 100 + i - 0.5, 100 + i, 10]
+            for i in range(n)
+        ]
+    )
+    df["ATR"] = 1.0
+    df["swing_high"] = np.nan
+    df["swing_low"] = np.nan
+    df.loc[df.index[2], "swing_high"] = 101.5  # broken swing for the MSS_up at bar 5
+    df["MSS_up"] = 0
+    df["MSS_down"] = 0
+    df.loc[df.index[5], "MSS_up"] = 1  # close 105 - broken swing 101.5 = 3.5 ATR
+    out = add_mss_features(df, df["ATR"], k=1.0)
+    assert np.isclose(out["mss_disp_atr"].iloc[5], 3.5)
+    assert np.isclose(out["mss_disp_atr"].iloc[8], 3.5)  # carried forward
+    assert out["bars_since_mss"].iloc[8] == 3
+    assert np.isnan(out["bars_since_mss"].iloc[4])  # no MSS yet
+    # bars 6,7 have body 2.0 > k*ATR=1 -> causal displacement bars after the MSS
+    assert out["n_disp_bars_since_mss"].iloc[6] == 1
+    assert out["n_disp_bars_since_mss"].iloc[7] == 2
+    assert out["n_disp_bars_since_mss"].iloc[8] == 2  # bar 8 body 0.1 -> not counted
+    assert out["mss_dir"].iloc[8] == 1 and out["mss_dir"].iloc[4] == 0
+
+
+def test_sweep_quality_known_answer():
+    n = 10
+    df = _day_frame([[100 + i, 100 + i + 0.5, 100 + i - 0.5, 100 + i, 10] for i in range(n)])
+    df["ATR"] = 1.0
+    df["sweep_BSL"] = 0
+    df["sweep_SSL"] = 0
+    df.loc[df.index[3], ["High", "Close"]] = [
+        106.0,
+        104.5,
+    ]  # wick 1.0 above pool 105, close back 0.5
+    df.loc[df.index[3], "sweep_BSL"] = 1
+    df.loc[df.index[6], ["Low", "Close"]] = [94.0, 95.5]  # wick 1.0 below pool 95, close back 0.5
+    df.loc[df.index[6], "sweep_SSL"] = 1
+    pool_high = pd.Series(105.0, index=df.index)
+    pool_low = pd.Series(95.0, index=df.index)
+    out = add_sweep_features(df, pool_high, pool_low, df["ATR"], window=10)
+    assert np.isclose(out["sweep_wick_atr"].iloc[3], 1.0)
+    assert np.isclose(out["sweep_close_back_atr"].iloc[3], 0.5)
+    assert np.isclose(out["sweep_wick_atr"].iloc[6], 1.0)  # (95 - 94)/ATR
+    assert np.isnan(out["sweep_wick_atr"].iloc[4])  # not a sweep bar
+    assert np.isclose(out["last_sweep_wick_atr"].iloc[8], 1.0)  # carried from bar 6
+    assert out["both_sides_swept"].iloc[2] == 0
+    assert out["both_sides_swept"].iloc[6] == 1  # BSL(3) + SSL(6) inside the window
+    assert out["both_sides_swept"].iloc[8] == 1  # window=10 still covers bar 3
+    # with a 5-bar window bar 8 no longer sees the bar-3 BSL
+    out5 = add_sweep_features(df, pool_high, pool_low, df["ATR"], window=5)
+    assert out5["both_sides_swept"].iloc[8] == 0
+
+
+def test_htf_alignment_known_answer():
+    n = 30
+    df = _day_frame([[100 + i, 100 + i + 0.5, 100 + i - 0.5, 100 + i, 10] for i in range(n)])
+    df["ATR"] = 1.0
+    df["htf_15min_close"] = 100.0 + np.arange(n)  # rising -> slope +4 over 4 bars
+    df["htf_1h_close"] = 200.0 + 2.0 * np.arange(n)  # rising -> slope +24 over 12 bars
+    df["htf_4h_close"] = 300.0 - np.arange(n)  # falling
+    df["SB_London"] = 0
+    df["SB_AM"] = 0
+    df["SB_PM"] = 0
+    df.loc[df.index[10:20], "SB_AM"] = 1
+    df["In_SB_Window"] = (df["SB_AM"] == 1).astype(int)
+    out = add_htf_alignment(df, df["ATR"], atr_pctile_days=20)
+    assert np.isclose(out["slope_15min_atr"].iloc[10], 4.0)  # (c - c.shift(4))/ATR
+    assert np.isclose(out["slope_1h_atr"].iloc[15], 24.0)
+    assert out["align_15m_1h"].iloc[15] == 1  # up * up
+    assert out["align_15m_1h_4h"].iloc[15] == -1  # up * up * down
+    assert out["htf_trend_1h"].iloc[15] == 1
+    # bars since killzone open: bars 10..19 are the window -> 0..9, NaN outside
+    assert out["bars_since_kz_open"].iloc[10] == 0
+    assert out["bars_since_kz_open"].iloc[19] == 9
+    assert np.isnan(out["bars_since_kz_open"].iloc[5])
+    assert np.isnan(out["bars_since_kz_open"].iloc[25])
+
+
+def test_atr_pctile_known_answer():
+    # 25 days x 4 bars, daily mean ATR = day index (strictly increasing).
+    # pct at day D = rank of daily[D-1] among daily[D-20..D-1] = 1.0 (the max) for D >= 21st day.
+    days = []
+    for d in range(25):
+        start = pd.Timestamp("2023-01-03 14:00", tz="UTC") + pd.Timedelta(days=d)
+        idx = pd.date_range(start, periods=4, freq="1min", tz="UTC")
+        dfd = pd.DataFrame(
+            [[100.0, 101.0, 99.0, 100.5, 10]] * 4,
+            index=idx,
+            columns=["Open", "High", "Low", "Close", "Volume"],
+        ).astype(float)
+        dfd["ATR"] = float(d + 1)  # daily mean ATR strictly increasing with the day
+        days.append(dfd)
+    df = pd.concat(days)
+    out = add_htf_alignment(df, df["ATR"], atr_pctile_days=20)
+    col = "atr_pctile_20d"
+    assert np.isclose(out[col].iloc[-1], 1.0)  # last day: previous day's ATR is the max of 20
+    assert out[col].iloc[0:4].isna().all()  # not enough prior sessions yet (min_periods=5)
+
+
+def test_week5_columns_present_and_volume_still_gated():
+    from sbdrl.config import Config
+    from sbdrl.pipeline import build_features
+
+    df = _ohlc(n=300, seed=21, drift=0.002)
+    feats = build_features(df, Config(), news_events=pd.DataFrame(columns=["news"]))
+    expected = {
+        "dist_dol_R",
+        "dist_dol_buy_R",
+        "dist_dol_sell_R",
+        "has_dol_within_2R",
+        "eq_high_count",
+        "eq_low_count",
+        "dist_eq_high_atr",
+        "dist_eq_low_atr",
+        "htf_fvg_dist_buy_atr",
+        "htf_fvg_dist_sell_atr",
+        "pd_pos",
+        "pd_pos_day",
+        "pd_pos_roll",
+        "pd_premium",
+        "pd_discount",
+        "fvg_age",
+        "fvg_size_atr",
+        "fvg_mitigated",
+        "fvg_bars_to_return",
+        "fvg_bull_age",
+        "fvg_bear_bars_to_return",
+        "mss_disp_atr",
+        "bars_since_mss",
+        "n_disp_bars_since_mss",
+        "mss_dir",
+        "sweep_wick_atr",
+        "sweep_close_back_atr",
+        "last_sweep_wick_atr",
+        "both_sides_swept",
+        "slope_15min_atr",
+        "slope_1h_atr",
+        "slope_4h_atr",
+        "align_15m_1h",
+        "align_15m_1h_4h",
+        "htf_trend_1h",
+        "bars_since_kz_open",
+        "atr_pctile_20d",
+        "dol_buy",
+        "dol_sell",  # still present -> train.DROP_COLS exact-name drop works
+    }
+    missing = expected - set(feats.columns)
+    assert not missing, f"missing week-5 columns: {missing}"
+    for c in ("illiq_amihud", "ofi", "vwap_dev"):
+        assert c not in feats.columns  # volume block stays gated OFF (SPX CFD Volume=0)
+
+
+def test_future_mutation_no_lookahead_week5_layer():
+    # Leak test for the whole week-5 layer through pipeline.build_features: mutate ALL
+    # bars after T; every feature column at bars <= T must be bit-identical.
+    from sbdrl.config import Config
+    from sbdrl.pipeline import build_features
+
+    df = _ohlc(n=400, seed=11, drift=0.005)
+    cfg = Config()
+    news = pd.DataFrame(columns=["news"])
+    base = build_features(df, cfg, news_events=news)
+    T = 300
+    mutated = df.copy()
+    rng = np.random.default_rng(99)
+    for col in ["Open", "High", "Low", "Close"]:
+        mutated.loc[mutated.index[T + 1 :], col] = mutated.loc[
+            mutated.index[T + 1 :], col
+        ] + rng.normal(0, 2.0, len(mutated.index[T + 1 :]))
+    after = build_features(mutated, cfg, news_events=news)
+    feat_cols = [c for c in base.columns if c not in df.columns]
+    b = base[feat_cols].iloc[: T + 1]
+    a = after[feat_cols].iloc[: T + 1]
+    pd.testing.assert_frame_equal(b, a, check_dtype=False)

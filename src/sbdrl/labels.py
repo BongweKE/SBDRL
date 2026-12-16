@@ -138,6 +138,8 @@ def find_confluence_events(
                     "entry_time": df.index[entry_pos],
                     "entry_price": float(entry_price),
                     "killzone": str(kz_name[t]),
+                    "bars_sweep_to_mss": m - s,  # causal-order gap features (week-5 layer)
+                    "bars_mss_to_fvg": t - m,
                 }
             )
     if not events:
@@ -149,6 +151,8 @@ def find_confluence_events(
             "entry_time",
             "entry_price",
             "killzone",
+            "bars_sweep_to_mss",
+            "bars_mss_to_fvg",
         ]
         return pd.DataFrame(columns=cols, index=pd.DatetimeIndex([], name="event_time"))
     ev = pd.DataFrame(events).sort_values("entry_pos")

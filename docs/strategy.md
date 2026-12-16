@@ -62,6 +62,22 @@ Best instruments: NQ / ES index futures, major FX (GBPUSD, EURUSD), XAUUSD. Our 
 - **Walk-forward** carries an **embargo** between `train_end` and `test_start` equal to the
   label vertical horizon (`WalkForwardConfig.embargo_bars = 60` one-minute bars), so train
   events near the boundary never have outcomes computed from test bars.
+- **Week-5 feature layer** (`src/sbdrl/features/ict_ext.py`, ROUND6 diagnosis item 3 — all causal,
+  known-answer + future-mutation tested; see docs/features.md §7):
+  - **DoL map** beyond prev-day H/L: prev-ISO-week H/L, current-session H/L, equal-H/L clusters
+    (within 0.1·ATR), HTF FVG levels → `dist_dol_R = (nearest opposing DoL − entry)/ATR`,
+    `has_dol_within_2R` (TP feasibility at 2R).
+  - **Premium/discount**: `pd_pos = (close − range_low)/(range_high − range_low)` vs 0.5 over
+    the session / NY-day / rolling range (longs only in discount, `pd_pos < 0.5`).
+  - **FVG metrics**: size/ATR, age in bars, mitigated flag, bars-to-retrace (the ICT entry).
+  - **MSS displacement**: `(close_at_mss − broken_swing)/ATR` + count of causal displacement bars
+    after the MSS; events also carry `bars_sweep_to_mss` / `bars_mss_to_fvg`.
+  - **Sweep quality**: wick beyond pool / ATR, close-back-inside / ATR, `both_sides_swept` in the
+    window.
+  - **HTF alignment**: 15m/1h/4h close slopes in ATR, alignment flags, `bars_since_kz_open`,
+    `atr_pctile_20d` (vol regime).
+  - Event-scarcity variants behind `ConfluenceConfig.enable_window_variants` (window 45
+    alongside the default 30; off by default).
 
 ## Caution (from research, docs/research/inbox/ml-research.md §1)
 Standalone FVG win rate on 1-min data collapses toward ~50% after costs — **the confluence

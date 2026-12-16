@@ -81,11 +81,21 @@ def eda(symbol: str = typer.Option("SPXUSD"), out: str = typer.Option("runs/eda"
 
 
 @app.command()
-def features(window: int = typer.Option(0, help="Confluence window in bars (0 = config default)")):
+def features(
+    window: int = typer.Option(0, help="Confluence window in bars (0 = config default)"),
+    variants: bool = typer.Option(
+        False, "--variants", help="Also label confluence-window variants (config, default off)"
+    ),
+):
     """Build features + windowed confluence labels on the cached data; cache to parquet + summary."""
+    from dataclasses import replace
+
     from sbdrl.pipeline import run_features_and_labels
 
     cfg = Config()
+    if variants:
+        # event-scarcity lever (ROUND6 item 4): label extra windows e.g. 45 alongside 30
+        cfg = replace(cfg, confluence=replace(cfg.confluence, enable_window_variants=True))
     summary = run_features_and_labels(
         cfg,
         cfg.paths,
