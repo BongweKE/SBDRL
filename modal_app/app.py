@@ -35,7 +35,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]  # .../SBDRL — anchor, never C
 # so the pinned requirements file is baked into the image at this path (see _image) and we
 # prefer it there; locally we read it from the repo root.
 _REQ_FILE_IN_IMAGE = Path("/root/requirements-modal.txt")
-REQ_FILE = _REQ_FILE_IN_IMAGE if _REQ_FILE_IN_IMAGE.exists() else REPO_ROOT / "requirements-modal.txt"
+REQ_FILE = (
+    _REQ_FILE_IN_IMAGE if _REQ_FILE_IN_IMAGE.exists() else REPO_ROOT / "requirements-modal.txt"
+)
 
 # ---- HF dataset pin (ROUND5 infra-ci HIGH-4) ---------------------------------
 # All Modal data pulls go through this exact revision — the full sha recorded in
