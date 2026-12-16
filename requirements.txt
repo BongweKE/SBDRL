@@ -1,0 +1,16 @@
+# Core runtime — installable & CPU-testable locally (used by CI pr.yml).
+# Heavy research/training deps live in requirements-ml.txt; DRL sandbox in requirements-drl.txt;
+# Modal images pin their own set (see modal_app/app.py IMAGE pip installs).
+pandas>=2.2
+numpy>=1.26
+pyarrow>=15
+requests>=2.31
+huggingface_hub>=0.24
+pyyaml>=6.0
+typer>=0.12
+rich>=13
+scikit-learn>=1.4
+lightgbm>=4.3
+xgboost>=2.0
+statsmodels>=0.14
+matplotlib>=3.8

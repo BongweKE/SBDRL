@@ -1,0 +1,84 @@
+name: CI — PR gates
+
+on:
+  push:
+    branches: [main, feat/*, fix/*, docs/*, ci/*, ml/*, data/*]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conventional PR title / branch
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "${{ github.event.pull_request.title }}" | grep -Eq '^(feat|fix|docs|chore|ci|ml|data|refactor|test|style)(\(.+\))?: .+' \
+              || { echo "PR title must be a conventional commit"; exit 1; }
+          fi
+
+  secrets-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: gitleaks/gitleaks-action@v2
+        with:
+          config-path: .gitleaks.toml
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install ruff
+      - run: ruff check src tests modal_app
+      - run: ruff format --check src tests modal_app
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements-dev.txt
+      - run: mypy src/sbdrl
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements-dev.txt
+      - run: pip install -e .
+      - run: PYTHONPATH=src pytest -m "not slow" -q
+      - run: python -c "import sbdrl; from sbdrl import cli; print('import smoke OK', sbdrl.__version__)"
+
+  data-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: pip install -e .
+      # Validate schema of the HF dataset pinned by revision (no training data drift slips in)
+      - run: PYTHONPATH=src python scripts/validate_data.py
+
+  model-eval-gate:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.HF_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt && pip install -e .
+      # Compare current eval metrics to committed baseline (evals/baseline.json).
+      - run: PYTHONPATH=src python scripts/eval_gate.py
+
+  adr-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check_adrs.sh

@@ -1,0 +1,7 @@
+{
+  "note": "Baseline metrics for the CI model-eval gate (ADR-0007, docs/evaluation.md). Updated only when a model is promoted (docs/models.md). Populated in research-plan week 3.",
+  "dataset_revision": "h0d4r1/SPX@283f84cfd31abd344a9899ec5efdba2f3660f902",
+  "model": null,
+  "metrics": {},
+  "updated": "2026-03-30"
+}

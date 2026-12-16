@@ -1,0 +1,19 @@
+# Architecture Decision Records (MADR 4.0)
+
+One file per decision: `NNNN-title.md`, numbered sequentially, **immutable** (a changed decision gets
+a new ADR that `superseded by` the old one). Write an ADR (status `proposed`) **before** coding any
+architecturally significant change; ship it `accepted` in the same PR; reference it in the PR body as
+`Decision: ADR-NNNN`. `scripts/check_adrs.sh` enforces numbering/frontmatter in CI.
+
+Write one for: new dependency, data/model contract change, security/auth, infra or CI/CD pattern, and
+[ML] new model architecture, dataset version, or eval-threshold change.
+
+## Index
+- [0001](0001-repo-restructure-hf-primary.md) — Repo restructure; Hugging Face as primary data source
+- [0002](0002-supervised-gbm-not-drl.md) — Supervised GBM for signals; DRL only as sizing meta-layer
+- [0003](0003-utc-internal-iana-timezones.md) — UTC internal storage; IANA tz for NY killzones
+- [0004](0004-ephemeral-modal-compute.md) — Ephemeral Modal compute + Volumes; local CPU dev
+- [0005](0005-calibrated-conformal-confidence.md) — Calibrated + conformal confidence; act/abstain rule
+- [0006](0006-run-and-model-versioning.md) — Run dirs + HF Hub model registry + model cards
+- [0007](0007-walkforward-eval-protocol.md) — Walk-forward + purged/embargoed eval; PBO/DSR; no lookahead
+- [0008](0008-cicd-adr-docs-conventions.md) — CI/CD, ADR, docs, secrets, hooks conventions

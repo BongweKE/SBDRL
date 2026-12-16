@@ -1,0 +1,7 @@
+# OPTIONAL research sandbox only — end-to-end DRL (RPPO/LSTM) kept from archive/legacy.
+# NOT used for signal generation (see docs/adrs/0002). Install only for sizing-layer experiments.
+-r requirements.txt
+torch>=2.2
+gymnasium>=0.29
+stable-baselines3>=2.3
+sb3-contrib>=2.3

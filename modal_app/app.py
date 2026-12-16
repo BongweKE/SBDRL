@@ -1,0 +1,190 @@
+"""Modal app: ephemeral, pay-only-while-running compute for SBDRL.
+
+Pattern (from trees-significance / ModalDocs, see docs/research/inbox/modal-playbook.md):
+- One Modal App ``sbdrl``. Functions are short-lived; ``modal run`` starts them,
+  they do work, write artifacts to Volumes, and exit (you pay only while running).
+- Volumes: /data (cached HF datasets), /runs (run artifacts), /models (weights).
+  HF cache at /root/.cache/huggingface so datasets download once per volume lifetime.
+- Secrets: HF_TOKEN (dataset/model push), MODAL_TOKEN handled by CLI auth.
+- GPU: L40S by default (best $/hr); A100/H100 for big training. CPU for EDA/ingest.
+- Cost guardrails: timeout on every function, checkpoint early, single-use containers.
+
+Run:  source .venv-modal/bin/activate
+      modal run modal_app/app.py --job ingest --years 2021 2022 2023
+      modal run modal_app/app.py --job eda
+      modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S
+      modal run modal_app/app.py --job eval --run-id <id>
+"""
+
+from __future__ import annotations
+
+import modal
+
+APP_NAME = "sbdrl"
+
+# GPU price reference (ModalDocs/2-GPUs.md): T4 $0.60, A10G $1.20, L40S $1.50,
+# A100-40GB $2.40, H100 $3.60 per hour. L40S = best value for training.
+GPU_CHOICES = {
+    "cpu": None,
+    "T4": "T4",
+    "A10G": "A10G",
+    "L40S": "L40S",
+    "A100": "A100-40GB",
+    "H100": "H100",
+}
+
+# Base image with the core deps; heavy ML deps added per-job.
+BASE_IMAGE = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install(
+        "pandas>=2.2",
+        "numpy>=1.26",
+        "pyarrow>=15",
+        "requests>=2.31",
+        "huggingface_hub>=0.24",
+        "pyyaml>=6.0",
+        "typer>=0.12",
+        "rich>=13",
+        "scikit-learn>=1.4",
+        "lightgbm>=4.3",
+        "xgboost>=2.0",
+        "statsmodels>=0.14",
+        "matplotlib>=3.8",
+        "scipy>=1.12",
+    )
+    .env({"HF_HUB_ENABLE_HF_TRANSFER": "1"})
+)
+
+ML_IMAGE = BASE_IMAGE.pip_install(
+    "catboost>=1.2",
+    "shap>=0.45",
+    "optuna>=3.6",
+    "mapie>=1.0",
+    "fracdiff>=1.0",
+    "mlfinpy>=0.1",
+    "vectorbt>=0.26",
+    "duckdb>=1.0",
+    "mlflow>=2.12",
+    "joblib>=1.4",
+)
+
+VOLUMES = {
+    "/data": modal.Volume.from_name("sbdrl-data", create_if_missing=True),
+    "/runs": modal.Volume.from_name("sbdrl-runs", create_if_missing=True),
+    "/models": modal.Volume.from_name("sbdrl-models", create_if_missing=True),
+    "/root/.cache/huggingface": modal.Volume.from_name("sbdrl-hf-cache", create_if_missing=True),
+}
+
+SECRETS = [modal.Secret.from_name("hf-token", required=False)]
+
+app = modal.App(APP_NAME)
+
+
+def _common(gpu: str | None, image: modal.Image, timeout: int):
+    kwargs = dict(image=image, volumes=VOLUMES, secrets=SECRETS, timeout=timeout)
+    if gpu:
+        kwargs["gpu"] = gpu
+    return kwargs
+
+
+@app.function(**_common(GPU_CHOICES["L40S"], ML_IMAGE, timeout=4 * 3600))
+def ingest(years: list[int]) -> dict:
+    """Ingest HF 1-min data into the /data volume cache (CPU-heavy IO, GPU unused but fine)."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import Config, DataConfig
+    from sbdrl.data.loaders import ingest_symbol
+
+    cfg = Config()
+    cfg.paths.raw = __import__("pathlib").Path("/data/raw")
+    cfg.paths.processed = __import__("pathlib").Path("/data/processed")
+    df = ingest_symbol(DataConfig(years=tuple(years)), cfg.paths, years=tuple(years))
+    modal.Volume.from_name("sbdrl-data").commit()
+    return {"rows": int(len(df))}
+
+
+@app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
+def eda() -> dict:
+    import sys
+
+    sys.path.insert(0, "/root")
+    from pathlib import Path
+
+    from sbdrl.config import Config
+    from sbdrl.data.loaders import ingest_symbol, load_cached
+    from sbdrl.data.sessions import (
+        add_killzone_flags,
+        add_session_flags,
+        add_time_features,
+        to_new_york,
+    )
+
+    cfg = Config()
+    df = load_cached(paths=cfg.paths) or ingest_symbol(cfg.data, cfg.paths)
+    df = add_time_features(add_session_flags(add_killzone_flags(df)))
+    ny_hour = to_new_york(df.index).hour
+    summary = {
+        "rows": int(len(df)),
+        "killzone_counts": df[["SB_London", "SB_AM", "SB_PM"]].sum().to_dict(),
+        "vol_by_hour": df["ret_1"].groupby(ny_hour).std().round(8).to_dict()
+        if "ret_1" in df
+        else {},
+    }
+    out = Path("/runs/eda")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "eda_summary.json").write_text(__import__("json").dumps(summary, indent=2, default=str))
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return summary
+
+
+@app.function(**_common(GPU_CHOICES["L40S"], ML_IMAGE, timeout=6 * 3600))
+def train(exp: str, gpu: str = "L40S") -> dict:
+    """Train the GBM advisor under anchored walk-forward; artifacts to /runs/<run_id>."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import Paths
+    from sbdrl.models.registry import new_run_id, save_run_artifact
+
+    paths = Paths()
+    paths.runs = __import__("pathlib").Path("/runs")
+    run_id, run_dir = new_run_id(exp, paths)
+    # TODO(research-plan week 3): load features from /data/processed, run WFO, fit GBM,
+    # calibrate + conformal, compute metrics, save model to /models and artifacts to run_dir.
+    save_run_artifact(run_dir, "config.json", {"exp": exp, "gpu": gpu, "status": "scaffold"})
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return {"run_id": run_id, "status": "scaffold — wire training per docs/research-plan.md"}
+
+
+@app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
+def evaluate(run_id: str) -> dict:
+    import sys
+
+    sys.path.insert(0, "/root")
+    from pathlib import Path
+
+    run_dir = Path("/runs") / run_id
+    # TODO: load run artifacts from run_dir, recompute metrics, write metrics.json
+    return {"run_id": run_id, "status": "scaffold", "run_dir": str(run_dir)}
+
+
+@app.local_entrypoint()
+def main(
+    job: str,
+    exp: str = "gbm-baseline",
+    run_id: str = "",
+    gpu: str = "L40S",
+    years: list[int] = None,
+):
+    years = years or [2021, 2022, 2023]
+    if job == "ingest":
+        print(ingest.remote(years))
+    elif job == "eda":
+        print(eda.remote())
+    elif job == "train":
+        print(train.remote(exp, gpu))
+    elif job == "eval":
+        print(evaluate.remote(run_id))
+    else:
+        raise SystemExit(f"unknown job {job!r} (ingest|eda|train|eval)")

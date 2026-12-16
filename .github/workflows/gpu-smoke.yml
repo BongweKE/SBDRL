@@ -1,0 +1,21 @@
+name: GPU smoke (manual)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: [modal_app/**]
+
+jobs:
+  modal-gpu-smoke:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.MODAL_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install modal
+      - env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: modal run modal_app/app.py --job train --exp ci-smoke --gpu T4

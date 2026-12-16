@@ -1,0 +1,7 @@
+# CODEOWNERS — required review for sensitive areas
+/src/sbdrl/models/      @BongweKE
+/src/sbdrl/eval/        @BongweKE
+/evals/                 @BongweKE
+/docs/adrs/             @BongweKE
+/.github/               @BongweKE
+/modal_app/             @BongweKE

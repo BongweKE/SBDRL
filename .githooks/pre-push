@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# pre-push guard: block accidental pushes to protected branches.
+# Escape hatch for an explicit, deliberate push: ALLOW_MAIN_PUSH=1 git push ...
+set -euo pipefail
+
+PROTECTED="main master release/"
+ALLOW="${ALLOW_MAIN_PUSH:-0}"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  branch="${local_ref#refs/heads/}"
+  for p in $PROTECTED; do
+    case "$branch" in
+      $p*)
+        if [ "$ALLOW" != "1" ]; then
+          echo "BLOCKED: push to protected branch '$branch' is not allowed." >&2
+          echo "Use a feature branch + PR. If this push is deliberate, re-run with ALLOW_MAIN_PUSH=1." >&2
+          exit 1
+        fi
+        ;;
+    esac
+  done
+done
+exit 0
