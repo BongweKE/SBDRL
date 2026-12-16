@@ -5,6 +5,11 @@ Newest first. Code releases = SemVer tags; model versions tracked in `docs/model
 ## [0.1.0] — 2026-03-30 — Groundwork
 - Repo restructured: legacy scripts/notebooks/app → `archive/legacy/`; new `src/sbdrl/` package
   (config, data, features, labels, models, eval, CLI), `modal_app/`, `tests/`, `docs/`.
+- **Pushed to GitHub:** `main` + `feat/groundwork-v2`, PR #1 opened (CI running). Local history had a
+  stray committed `venv/` (1 GB TF `.so`) that blocked any push to the empty remote; stripped with
+  git-filter-repo (largest blob now 8 MB; current tree has no binaries).
+- **Source tz validated:** CSV `Time` is America/New_York (vol-by-NY-hour peaks 8–17, peak 17:00) —
+  killzones aligned (see `docs/data.md`).
 - HF `h0d4r1/SPX` is the primary data source; UTC-internal, IANA-tz NY killzones (ADR-0001, 0003).
 - Decision: supervised GBM signals, not DRL (ADR-0002); confidence via calibration + conformal
   (ADR-0005); walk-forward eval + PBO/DSR (ADR-0007).
