@@ -34,6 +34,23 @@ modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S        # re
 modal run modal_app/app.py --job gpu-check --gpu T4                          # tiny: assert GPU wiring
 modal run modal_app/app.py --job eval  --run-id <run_id>
 ```
+- **Multi-symbol datasets (ROUND11 W9):** `--dataset/--symbol` resolve through the
+  `HF_DATASETS` registry in `modal_app/app.py`. Besides the `mt4_csv` SPX/NSX entries it now
+  carries `syncster-data/historical-market-data` (free ES/NQ futures 1-min, pinned revision
+  `eff0dac55d843b3b83caec819efa213021a3e3e5`) as a `format: "parquet"` entry with a per-symbol
+  `symbols` file map (`ES`/`NQ` -> `data/futures/1m/<SYM>.parquet`). The parquet loader
+  (`loaders.ingest_futures_parquet`) is picked automatically and caches to
+  `/data/processed/{SYMBOL}_M1_{y0}-{y1}_utc.parquet`; the features job ingests on cache
+  miss via `load_ohlcv`, so:
+  ```bash
+  # ES features + all label variants (CPU; ingest of the pinned parquet happens automatically):
+  modal run modal_app/app.py --job features --variants --dataset syncster-data/historical-market-data --symbol ES
+  # NQ the same way with --symbol NQ; explicit ingest of another symbol/year range:
+  modal run modal_app/app.py --job ingest --dataset syncster-data/historical-market-data --symbol NQ --years 2016,2026
+  ```
+  ES/NQ carry **real volume**, so the volume feature block is auto-ON for them
+  (`FeatureConfig.enable_volume_features="auto"`); SPX CFD (`Volume=0`) stays auto-OFF.
+  License: card `other` — training only, never redistribute the raw parquet files.
 - `modal run` = ephemeral: the function runs, writes to Volumes, exits — **pay only while running**.
   Never `modal deploy` a GPU training app; deploy only persistent web/serve apps and `modal app stop`
   them when idle.
@@ -54,13 +71,14 @@ modal run modal_app/app.py --job eval  --run-id <run_id>
   to `SECRETS` in `modal_app/app.py`.
   start. Never commit token values; names only in git (gitleaks). GitHub Actions CI secrets are
   `HF_TOKEN`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` (see §5).
-- **HF dataset revision pin (contract)**: all **Modal** data pulls use the full sha
-  `283f84cfd31abd344a9899ec5efdba2f3660f902` of `h0d4r1/SPX` via the constant
-  `HF_DATASET_REVISION` in `modal_app/app.py` (source of truth: `evals/baseline.json`
-  `dataset_revision`). `src/sbdrl/config.py` keeps `main` for local dev; CI `data-validation`
-  (`scripts/validate_data.py`) downloads from the pinned revision and asserts it matches
-  `evals/baseline.json`. Bump the revision deliberately via PR, changing `evals/baseline.json`
-  and `modal_app/app.py` together.
+- **HF dataset revision pin (contract)**: all **Modal** data pulls use each registry entry's
+  pinned full sha via `HF_DATASETS` in `modal_app/app.py` — `h0d4r1/SPX` @
+  `283f84cfd31abd344a9899ec5efdba2f3660f902` (source of truth: `evals/baseline.json`
+  `dataset_revision`) and `syncster-data/historical-market-data` (ES/NQ futures, ROUND11 W9) @
+  `eff0dac55d843b3b83caec819efa213021a3e3e5`. `src/sbdrl/config.py` keeps `main` for local dev;
+  CI `data-validation` (`scripts/validate_data.py`) downloads from the pinned revision and
+  asserts it matches `evals/baseline.json`. Bump a revision deliberately via PR, changing
+  `evals/baseline.json` and `modal_app/app.py` together.
 - **GPU flag behavior (ROUND5 CRITICAL-1)**: `--gpu cpu|T4|A10G|L40S|A100|H100` is applied for real
   via `Function.with_options(gpu=...)` in the entrypoint; inside the container the app runs
   `nvidia-smi` (and `torch.cuda` if torch is installed) and **fails loudly** if a GPU was
@@ -168,5 +186,8 @@ sbdrl model-card --run-dir runs/<run_id>                   # writes runs/<run_id
   per run (hf-cache volume). All cloud pulls use the pinned revision (§2).
 - Do NOT set `HF_HUB_ENABLE_HF_TRANSFER=1` — `hf_transfer` is not installed (removed in ROUND5);
   downloads go through `requests`.
-- SPXUSD CFD volume column is often 0 — don't rely on it; use price-action proxies (range, body/wick).
+- SPXUSD CFD volume column is often 0 — don't rely on it; use price-action proxies (range, body/wick). ES/NQ futures (syncster) have real volume; the volume feature block auto-enables on them (`enable_volume_features="auto"`).
+- The syncster ES/NQ parquet files are single ~35–41 MB files at nested paths
+  (`data/futures/1m/ES.parquet`) — `download_hf_file` preserves the nested path under
+  `data/raw/`. License is `other` (no explicit license): train on them, never redistribute.
 - Local `.venv` is Python 3.14 while CI/Modal are 3.12 — keep deps compatible with both (§0).

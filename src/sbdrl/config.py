@@ -99,6 +99,13 @@ class DataConfig:
     symbol: str = SYMBOL
     source_tz: str = SOURCE_TZ
     cache: bool = True
+    # Source layout inside the HF repo: "mt4_csv" (default — yearly
+    # DAT_MT_<symbol>_M1_<YYYY>.csv files, CSV Time in source_tz) or "parquet"
+    # (single file per symbol with ts already in UTC, e.g.
+    # syncster-data/historical-market-data data/futures/1m/ES.parquet — ROUND11 W9).
+    # source_file is the parquet path inside the repo ("" -> "<symbol>.parquet").
+    source_format: str = "mt4_csv"
+    source_file: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,10 +119,12 @@ class FeatureConfig:
     )
     news_before_min: int = NEWS_BEFORE_MIN
     news_after_min: int = NEWS_AFTER_MIN
-    # SPX CFD Volume is 0 on every bar of h0d4r1/SPX, so the volume block
-    # (illiq_amihud, ofi, vwap_dev) is NaN everywhere -> dead features. Gated OFF by
-    # default (ROUND5 P0-6); flip on only if a volume-bearing source is ingested.
-    enable_volume_features: bool = False
+    # Volume block (illiq_amihud, ofi, vwap_dev) gate. "auto" (default, ROUND11 W9):
+    # ON iff the ingested frame actually carries nonzero volume — ES/NQ futures yes,
+    # SPX CFD (Volume=0 on every bar of h0d4r1/SPX) no, where the block would be NaN
+    # everywhere -> dead features (ROUND5 P0-6). Explicit True/False overrides "auto".
+    # Resolved against the data frame in features/microstructure.py.
+    enable_volume_features: bool | str = "auto"
     # ---- week-5 ICT feature layer (ROUND6 diagnosis item 3; features/ict_ext.py) ----
     # All causal (closed bars <= t only); see docs/features.md §7.
     dol_equal_lookback: int = 50  # bars of confirmed swing H/L scanned for equal clusters

@@ -1,11 +1,23 @@
-"""Data layer tests: MT4 parsing, tz/DST safety, killzones, sessions, news flags."""
+"""Data layer tests: MT4 parsing, tz/DST safety, HF parquet futures ingest, killzones, sessions, news flags."""
 
 from __future__ import annotations
+
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from sbdrl.data.loaders import load_mt4_csv, validate_1m
+import sbdrl.data.loaders as loaders
+from sbdrl.config import DataConfig, Paths
+from sbdrl.data.loaders import (
+    ingest_futures_parquet,
+    ingest_symbol,
+    load_cached,
+    load_futures_parquet,
+    load_mt4_csv,
+    validate_1m,
+)
 from sbdrl.data.news import add_news_flags
 from sbdrl.data.sessions import add_killzone_flags, add_session_flags, to_new_york
 
@@ -113,3 +125,167 @@ def test_news_flags_window():
     assert out.loc["2023-06-01 12:15":"2023-06-01 13:00", "News_Impact"].sum() == 46
     assert out["News_High_Impact"].sum() == 46
     assert out["News_Impact"].sum() == 46
+
+
+# ---------------------------------------------------------------------------
+# HF parquet futures ingest (ROUND11 W9: syncster-data/historical-market-data
+# data/futures/1m/<SYM>.parquet — ts UTC + symbol + OHLCV + real volume)
+
+
+def _write_futures_parquet(path, rows):
+    # rows: list of (ts_str, symbol, o, h, l, c, v)
+    df = pd.DataFrame(rows, columns=["ts", "symbol", "open", "high", "low", "close", "volume"])
+    df["ts"] = pd.to_datetime(df["ts"], utc=True)
+    df.to_parquet(path, index=False)
+
+
+def _futures_rows():
+    rows = []
+    for i in range(6):  # 2023-06-01 14:00..14:05 UTC (10:00-10:05 NY, EDT)
+        ts = (pd.Timestamp("2023-06-01 14:00", tz="UTC") + pd.Timedelta(minutes=i)).strftime(
+            "%Y-%m-%d %H:%M"
+        )
+        rows.append((ts, "ES", 4500.0 + i, 4501.0 + i, 4499.0 + i, 4500.5 + i, 100.0 + i))
+    rows.append(
+        ("2023-06-01 14:00", "NQ", 15000.0, 15001.0, 14999.0, 15000.5, 50.0)
+    )  # mixed symbol
+    rows.append(("2023-06-01 14:00", "ES", 1.0, 1.0, 1.0, 1.0, 999.0))  # duplicate ts
+    rows.append(("2023-06-01 13:59", "ES", 4499.0, 4500.0, 4498.0, 4499.5, 10.0))  # out of order
+    rows.append(("2022-06-01 14:00", "ES", 4000.0, 4001.0, 3999.0, 4000.5, 5.0))  # other year
+    return rows
+
+
+def _tmp_paths(tmp_path) -> Paths:
+    return Paths(
+        repo_root=tmp_path,
+        data=tmp_path / "data",
+        raw=tmp_path / "raw",
+        processed=tmp_path / "processed",
+        runs=tmp_path / "runs",
+        models=tmp_path / "models",
+    )
+
+
+def test_load_futures_parquet_schema_tz_symbol_filter(tmp_path):
+    p = tmp_path / "ES.parquet"
+    _write_futures_parquet(p, _futures_rows())
+    df = load_futures_parquet(p, symbol="ES")
+    # canonical MT4-style frame: UTC index named "utc", OHLCV float columns
+    assert str(df.index.tz) == "UTC"
+    assert df.index.name == "utc"
+    assert list(df.columns) == ["Open", "High", "Low", "Close", "Volume"]
+    # NQ row filtered out, duplicate ts deduped (keep first) -> 8 ES rows (the 2022 row
+    # stays — the years filter lives in ingest_futures_parquet, not the loader), sorted
+    assert len(df) == 8
+    assert df.index.is_monotonic_increasing
+    assert df.index[0] == pd.Timestamp("2022-06-01 14:00", tz="UTC")
+    # real volume preserved and nonzero; duplicate kept the FIRST row (vol 100, not 999)
+    assert (df["Volume"] > 0).all()
+    assert df.loc["2023-06-01 14:00", "Volume"] == 100.0
+    assert df.loc["2023-06-01 14:00", "Close"] == 4500.5
+
+
+def test_load_futures_parquet_naive_ts_treated_as_utc(tmp_path):
+    df = pd.DataFrame(
+        {
+            "ts": pd.to_datetime(["2023-06-01 14:00", "2023-06-01 14:01"]),  # naive -> UTC
+            "symbol": ["ES", "ES"],
+            "open": [1.0, 1.0],
+            "high": [1.0, 1.0],
+            "low": [1.0, 1.0],
+            "close": [1.0, 1.0],
+            "volume": [5.0, 6.0],
+        }
+    )
+    p = tmp_path / "x.parquet"
+    df.to_parquet(p, index=False)
+    out = load_futures_parquet(p, symbol="ES")
+    assert str(out.index.tz) == "UTC"
+    assert out.index[0] == pd.Timestamp("2023-06-01 14:00", tz="UTC")
+    assert list(out["Volume"]) == [5.0, 6.0]
+
+
+def test_ingest_futures_parquet_caches_with_load_cached_naming(tmp_path, monkeypatch):
+    src = tmp_path / "src_ES.parquet"
+    _write_futures_parquet(src, _futures_rows())
+
+    def fake_download(filename, dest_dir, base_url, timeout=120):
+        dest = Path(dest_dir) / filename
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(src, dest)
+        return dest
+
+    monkeypatch.setattr(loaders, "download_hf_file", fake_download)
+    paths = _tmp_paths(tmp_path)
+    cfg = DataConfig(
+        symbol="ES",
+        hf_base_url="https://huggingface.co/datasets/example/resolve/deadbeef/",
+        source_format="parquet",
+        source_file="data/futures/1m/ES.parquet",
+        years=(2023, 2023),
+    )
+    df = ingest_futures_parquet(cfg, paths, years=(2023, 2023))
+    # years filter dropped the 2022 row; volume nonzero
+    assert set(df.index.year) == {2023}
+    assert (df["Volume"] > 0).all()
+    # cached under the existing load_cached naming
+    cached = paths.processed / "ES_M1_2023-2023_utc.parquet"
+    assert cached.exists()
+    back = load_cached("ES", (2023, 2023), paths)
+    assert back is not None and len(back) == len(df)
+    pd.testing.assert_frame_equal(back, df)
+    # raw download landed at the nested repo path
+    assert (paths.raw / "data" / "futures" / "1m" / "ES.parquet").exists()
+
+
+def test_ingest_symbol_dispatches_to_parquet_layout(tmp_path, monkeypatch):
+    called = {}
+
+    def fake_parquet(cfg, paths, years=None):
+        called["format"] = cfg.source_format
+        called["file"] = cfg.source_file
+        called["years"] = years
+        return _day_df()
+
+    monkeypatch.setattr(loaders, "ingest_futures_parquet", fake_parquet)
+    cfg = DataConfig(symbol="NQ", source_format="parquet", source_file="data/futures/1m/NQ.parquet")
+    out = ingest_symbol(cfg, _tmp_paths(tmp_path), years=(2016, 2026))
+    assert called == {
+        "format": "parquet",
+        "file": "data/futures/1m/NQ.parquet",
+        "years": (2016, 2026),
+    }
+    assert len(out) == 24 * 60
+    # default mt4_csv layout must NOT dispatch to the parquet path
+    monkeypatch.setattr(
+        loaders,
+        "ingest_futures_parquet",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not be called")),
+    )
+    monkeypatch.setattr(
+        loaders,
+        "download_hf_file",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no network in tests")),
+    )
+    try:
+        ingest_symbol(DataConfig(symbol="SPXUSD"), _tmp_paths(tmp_path), years=(2023, 2023))
+    except AssertionError:
+        pass  # fell through to the MT4 CSV path (which then failed on download) — dispatch OK
+    else:
+        raise AssertionError("mt4_csv layout should not use the parquet path")
+
+
+def test_volume_block_auto_gate():
+    from sbdrl.config import FeatureConfig
+    from sbdrl.features.microstructure import add_microstructure_features
+
+    assert FeatureConfig().enable_volume_features == "auto"  # ROUND11 W9 default
+    df = _day_df()  # Volume = 1.0 -> auto ON
+    out = add_microstructure_features(df, enable_volume="auto")
+    assert {"illiq_amihud", "ofi", "vwap_dev"} <= set(out.columns)
+    out0 = add_microstructure_features(df.assign(Volume=0.0), enable_volume="auto")
+    for c in ("illiq_amihud", "ofi", "vwap_dev"):
+        assert c not in out0.columns  # SPX CFD case: Volume=0 -> block stays dead
+    # explicit overrides still win over "auto"
+    assert "ofi" not in add_microstructure_features(df, enable_volume=False).columns
+    assert "ofi" in add_microstructure_features(df.assign(Volume=0.0), enable_volume=True).columns

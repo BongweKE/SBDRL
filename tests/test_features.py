@@ -518,6 +518,7 @@ def test_week5_columns_present_and_volume_still_gated():
     from sbdrl.pipeline import build_features
 
     df = _ohlc(n=300, seed=21, drift=0.002)
+    df["Volume"] = 0.0  # SPX CFD case: Volume=0 -> "auto" gate keeps the volume block OFF
     feats = build_features(df, Config(), news_events=pd.DataFrame(columns=["news"]))
     expected = {
         "dist_dol_R",
@@ -564,6 +565,11 @@ def test_week5_columns_present_and_volume_still_gated():
     assert not missing, f"missing week-5 columns: {missing}"
     for c in ("illiq_amihud", "ofi", "vwap_dev"):
         assert c not in feats.columns  # volume block stays gated OFF (SPX CFD Volume=0)
+    # ROUND11 W9: with real (nonzero) volume the "auto" default turns the block ON
+    feats_vol = build_features(
+        _ohlc(n=300, seed=21, drift=0.002), Config(), news_events=pd.DataFrame(columns=["news"])
+    )
+    assert {"illiq_amihud", "ofi", "vwap_dev"} <= set(feats_vol.columns)
 
 
 def test_future_mutation_no_lookahead_week5_layer():

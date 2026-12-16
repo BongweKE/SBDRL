@@ -16,6 +16,37 @@ A `DataFrame` indexed by a **UTC** `DatetimeIndex` (name `"utc"`) with float col
 `Open, High, Low, Close, Volume`. Everything downstream reads/writes this (parquet in
 `data/processed/`).
 
+## Second source: ES/NQ futures 1-min (ROUND11 W9, live since 2026-12-16)
+Hugging Face dataset **[`syncster-data/historical-market-data`](https://huggingface.co/datasets/syncster-data/historical-market-data)**
+— public, **pinned revision `eff0dac55d843b3b83caec819efa213021a3e3e5`** (verified by
+direct download 2026-12-16; research: `docs/research/inbox/data-options-es.md` §3.1).
+Single parquet per symbol:
+- `data/futures/1m/ES.parquet` — 35 MB, **3,645,280 bars**, 2016-05-29 → 2026-10-20, ~23 h/day
+- `data/futures/1m/NQ.parquet` — 41 MB, 3,622,049 bars, same range
+
+Schema: `ts` (`datetime64[us, UTC]`), `symbol`, `open/high/low/close`, `volume` (float64 —
+**real volume, nonzero on 100% of rows**; SPX CFD was 0 everywhere). URL pattern:
+`https://huggingface.co/datasets/syncster-data/historical-market-data/resolve/eff0dac55d843b3b83caec819efa213021a3e3e5/data/futures/1m/ES.parquet`.
+
+**License note:** the dataset card says `license: other` (no explicit license) —
+**internal training use only, do not redistribute the raw files** (options brief §7).
+
+**Ingest:** `DataConfig.source_format="parquet"` + `source_file="data/futures/1m/ES.parquet"`
+→ `loaders.ingest_futures_parquet` downloads the pinned file to `data/raw/` (nested path
+preserved), reads it with pandas, filters to the symbol if the file mixes symbols, restricts
+to the requested years, applies the same tz/dedupe/sort finalisation as `load_mt4_csv`
+(shared `_finalize_utc` — `ts` is already UTC, no source-tz localisation), and caches as
+`data/processed/{SYMBOL}_M1_{y0}-{y1}_utc.parquet` via the existing `load_cached` naming.
+On Modal, `--dataset syncster-data/historical-market-data --symbol ES` resolves through the
+`HF_DATASETS` registry (`modal_app/app.py`, entries carry `format: "parquet"` + a per-symbol
+`symbols` file map) and the features job ingests automatically via `load_ohlcv` on cache
+miss. SPX/NSX (`mt4_csv`) entries are unchanged.
+
+**Volume features are now live:** `FeatureConfig.enable_volume_features` defaults to
+`"auto"` — the volume block (`illiq_amihud`, `ofi`, `vwap_dev`) is computed **iff the cached
+frame has nonzero volume** (ES/NQ futures: yes; SPX CFD `Volume=0`: stays off, ROUND5 P0-6).
+Resolved against the frame in `features/microstructure.py`.
+
 ## Timezones & DST (ADR-0003)
 - Store **UTC** internally. Convert to **America/New_York** only to derive sessions/killzones, via
   the IANA tz database (`zoneinfo`) — **never fixed UTC offsets** (DST handled).
@@ -61,6 +92,10 @@ Outputs: `runs/eda/eda_summary.json` + `eda_by_hour.png` (hourly killzone/vol/vo
 counts, no-NaN in OHLC, tz round-trip) so a dataset change is caught before training.
 
 ## Future data
-Research recommends adding **ES futures 1-min** (Databento GLBX.MDP3 / IQFeed `@ES`) — real volume,
-overnight sessions, cleaner RTH/ETH — rather than the SPX cash CFD. The data layer is
-source-agnostic (`DataConfig`), so ES can be added as another source without refactoring.
+**Landed (W9):** free ES/NQ futures 1-min from `syncster-data/historical-market-data` (above) —
+real volume, full Globex overnight (~23 h/day), pinned revision, zero cost. Paid fallbacks
+for deeper history / exchange-grade provenance stay on the table
+(`docs/research/inbox/data-options-es.md` §2): Databento GLBX.MDP3 1-min from 2010-06
+(~$0.50/GB pay-as-you-go or $199/mo Standard), MarketParquet continuous ES from 2008 ($79
+one-time), IQFeed `@ES` from 2005 (~$108/mo + live). The data layer is source-agnostic
+(`DataConfig.source_format`), so any of them drops in as another registry entry.
