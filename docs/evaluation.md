@@ -121,6 +121,13 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
              "val_coverage_per_group": {"SB_AM": …, …}, "groups_n_cal": {"SB_AM": …, …},
              "alpha_grid_extended": [0.25, 0.30, 0.35],  // [] unless coverage at the smallest
              "alpha_grid_max": 0.20,                    // grid alpha was still < band lower
+             "grid": [{…, "coverage_per_group": {…}}, …],
+             // W11 (w11-coverage): per-killzone alpha margin + optional ACI
+             "alpha_margin": 0.05,                       // scalar or {killzone: margin}
+             "alpha_eff_per_killzone": {"SB_AM": …, …, "default": …},  // max(alpha-margin, 0.02)
+             "coverage_band_effective": [0.90, 1.0],    // band shifted by the margin
+             "alpha_eff_min": 0.02,
+             "adaptive_conformal": false, "aci": null,   // ACI record when enabled (val only)
              "grid": [{…, "coverage_per_group": {…}}, …]},
   "lgbm_tuning": {"criterion": "max pooled val PR-AUC (pooled purged val tails only, never OOS); "
                   "tie-break val net R @ p_cal>=0.5",
@@ -137,10 +144,14 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
   "positive_year_fraction": …,                    // fraction of years with expectancy_R > 0
   "conformal_coverage_oos": …,                    // pooled OOS coverage (gate key; per-fold in folds[].coverage)
   "conformal_coverage_oos_per_killzone": {"SB_AM": …, "SB_London": …, "SB_PM": …},  // week-7 (ROUND8) Mondrian audit
+  "conformal_alpha_eff_per_killzone": {"SB_AM": …, …, "default": …},   // W11: alpha_eff actually used per group
+  "conformal_coverage_oos_by_year": {"2021": …, "2022": …, …},        // W11: regime-drift diagnostic
+  "conformal_coverage_oos_per_killzone_by_year": {"SB_AM": {"2021": …, …}, …},  // W11 nested audit
   "calibration": {"requested": "isotonic", "tail": "val_expanding",             // week-7 (ROUND8)
                   "selected_counts": {"isotonic": …, "platt": …}},           // cal_method="auto" picks per fold on val Brier only
   "oos_reliability": [{"bin": …, "lo": …, "hi": …, "n": …, "mean_p": …, "frac_pos": …}, …],
   "folds": [{"fold": 0, "train": […], "test": […], "n_test": …, "alpha": …, "p_thresh": …,
+             "alpha_eff_per_killzone": {"SB_AM": …, …} | null,        // W11: per-group alpha_eff used
              "act_rate": …, "n_act": …, "coverage": …, "cal_brier": …,
              "cal_brier_scope": "val_heldout",
              "coverage_per_killzone": {"SB_AM": …, …},                 // week-7 (ROUND8) per-fold Mondrian audit
@@ -206,6 +217,28 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
   (`tuning.alpha_grid_extended`). OOS coverage is reported per fold (`folds[].coverage` +
   `folds[].coverage_per_killzone`), per killzone (`conformal_coverage_oos_per_killzone`) and pooled
   (`conformal_coverage_oos`, gate check #11) and must stay in [0.85, 0.95].
+- **W11 (ROUND12 follow-up, `w11-coverage`): OOS under-coverage fix.** ROUND12 ES runs still showed
+  pooled OOS coverage 0.72–0.77 < 0.85 even with Mondrian quantiles — exchangeability is violated
+  OOS by regime shifts between the pooled val tails and the test windows. Three additions:
+  - **Per-killzone alpha margin** (`train_advisor(alpha_margin=0.05)` default, scalar or
+    `{killzone: margin}` dict): each group's quantile is fit at
+    `alpha_eff = max(alpha - margin, ALPHA_EFF_MIN=0.02)` on the pooled val tails (target per-group
+    val coverage `1 - alpha + margin`); the per-killzone `alpha_eff` is recorded in
+    `tuning.alpha_eff_per_killzone` / `conformal_alpha_eff_per_killzone` / `folds[].alpha_eff_per_killzone`
+    / `config.json`, and the tuner feasibility band shifts by the margin (`tuning.coverage_band_effective`).
+  - **Optional ACI** (`adaptive_conformal=True`, default OFF; step `aci_gamma=0.02`): per-group
+    quantiles refined online over the pooled val tail in time order
+    (`q <- clip(q + gamma*(err - alpha_eff_g), 0, 1)`; val events only, never OOS labels), record in
+    `tuning.aci`.
+  - **Coverage-by-year drift diagnostics**: `conformal_coverage_oos_by_year` and
+    `conformal_coverage_oos_per_killzone_by_year` (killzone → year → coverage) — drift across years
+    is the visible signature of the val→OOS exchangeability violation.
+  - **ECE / Platt-auto audit**: `calibration.selected_counts` reports per-fold isotonic-vs-Platt picks
+    under `cal_method="auto"` (val Brier only). On the synthetic n≈600 run (expanding tail cal_n
+    40–280) auto picked isotonic 7/7 folds — the expanding val tail already prevents isotonic
+    overfitting; the residual ECE 0.05–0.09 there is label noise (Platt-only: Brier 0.107 vs 0.111 but
+    ECE 0.097 vs 0.088). More val data (expanding tail) is the fix for ECE, not a simpler
+    calibrator; `auto` remains the fallback for small/step-like tails.
 
 `evals/baseline.json` wraps the same object under `"metrics"` plus an `"unavailable"` map
 (`{"<dotted.path or glob>": "reason"}`) for fields a run could not produce — the gate prints the

@@ -20,6 +20,13 @@ ROUND8 week-7 (w7-confidence): ``coverage_by_group`` — per-group (per-killzone
 empirical conformal coverage for the Mondrian sets, so coverage is audited
 WITHIN each killzone, not only pooled (gbm-v5-w45 pooled OOS coverage was 0.68,
 below the [0.85, 0.95] band).
+
+W11 (w11-coverage): ``coverage_by_year`` / ``coverage_by_group_year`` — OOS
+conformal coverage bucketed by calendar year (pooled, and per killzone), the
+regime-drift diagnostic: a monotone or step drift across years is the signature
+of the exchangeability violation that makes pooled-val quantiles under-cover OOS
+(0.72-0.77 vs [0.85, 0.95]); reported as ``conformal_coverage_oos_by_year`` and
+``conformal_coverage_oos_per_killzone_by_year`` in metrics.json.
 """
 
 from __future__ import annotations
@@ -48,6 +55,8 @@ __all__ = [
     "brier_vs_base_rate",
     "conformal_coverage",
     "coverage_by_group",
+    "coverage_by_year",
+    "coverage_by_group_year",
     "mean_fold_coverage",
     "block_bootstrap_indices",
     "block_bootstrap_ci",
@@ -211,6 +220,50 @@ def coverage_by_group(
             continue
         hits = [bool(sets[j, class_index[int(v)]]) for j, v in zip(idx, y[idx], strict=True)]
         out[str(g)] = float(np.mean(hits)) if hits else float("nan")
+    return out
+
+
+def coverage_by_year(dates: pd.DatetimeIndex | Sequence, covered: np.ndarray) -> dict:
+    """W11 regime-drift diagnostic: OOS conformal coverage per calendar year ``{year: coverage}``.
+
+    ``covered`` is the per-event hit array (1.0 = true class inside the predicted
+    set, NaN where the event is not OOS). Years with no valid events map to NaN.
+    A drift across years is the signature of the val->OOS exchangeability
+    violation; stable in-band coverage across years is what the [0.85, 0.95]
+    band expects. Used for ``conformal_coverage_oos_by_year`` in metrics.json.
+    """
+    d = pd.DatetimeIndex(pd.to_datetime(list(dates), utc=True)).tz_localize(None)
+    c = np.asarray(covered, dtype=float)
+    if len(c) != len(d):
+        raise ValueError("covered must align with dates")
+    years = d.year.to_numpy()
+    out: dict[str, float] = {}
+    for y in np.unique(years):
+        v = c[years == y]
+        v = v[~np.isnan(v)]
+        out[str(int(y))] = float(np.mean(v)) if v.size else float("nan")
+    return out
+
+
+def coverage_by_group_year(
+    dates: pd.DatetimeIndex | Sequence, covered: np.ndarray, groups: np.ndarray
+) -> dict:
+    """W11: per-group (per-killzone) OOS conformal coverage per calendar year.
+
+    Returns ``{group: {year: coverage}}`` — the nested regime-drift diagnostic
+    (``conformal_coverage_oos_per_killzone_by_year`` in metrics.json): a killzone
+    whose coverage collapses in specific years is where the pooled/margined
+    quantile under-covers OOS.
+    """
+    d = pd.DatetimeIndex(pd.to_datetime(list(dates), utc=True)).tz_localize(None)
+    c = np.asarray(covered, dtype=float)
+    g = np.asarray(groups)
+    if not (len(c) == len(d) == len(g)):
+        raise ValueError("covered, dates and groups must align")
+    out: dict[str, dict] = {}
+    for grp in np.unique(g):
+        m = g == grp
+        out[str(grp)] = coverage_by_year(d[m], c[m])
     return out
 
 

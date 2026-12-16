@@ -174,3 +174,51 @@ Decisions (implemented in `src/sbdrl/train.py`, `src/sbdrl/models/calibration.py
   across folds) with `cal_brier` still held-out and NOT ~0 for isotonic and Platt on random labels;
   Platt-on-logit monotone unit test; alpha-grid extension to 0.35 recorded; `killzone_array`
   fallback chain. No Modal run from this branch (coordinator trains gbm-v6).
+
+## Amendment 2026-12-16 (ROUND12 follow-up, W11 task `w11-coverage`, branch `fix/w11-coverage`) — OOS conformal under-coverage: per-killzone alpha margin, optional ACI, coverage-by-year
+
+ROUND12 (ES futures runs, `docs/council/ROUND12_ES.md`) still measured pooled OOS conformal
+coverage **0.72–0.77** against the [0.85, 0.95] gate band even with week-7 Mondrian per-killzone
+quantiles: exchangeability is violated OOS by regime shifts between the pooled purged val tails
+and the test windows, so a val-fit quantile under-covers OOS regardless of grouping. ECE was
+0.07–0.12. Decisions (implemented in `src/sbdrl/train.py`, `src/sbdrl/models/calibration.py`,
+`src/sbdrl/eval/metrics.py`; tests in `tests/test_train.py`):
+
+- **Per-killzone effective alpha with a documented safety margin** — `train_advisor(alpha_margin=0.05)`
+  (default; scalar or `{killzone: margin}` dict). Each killzone's Mondrian quantile is fit on the
+  pooled purged val tails at `alpha_eff = max(alpha - margin, ALPHA_EFF_MIN=0.02)`, targeting
+  per-group val coverage `1 - alpha + margin`; the floor 0.02 prevents the degenerate q=1
+  cover-everything quantile. The per-killzone `alpha_eff` actually used is recorded in
+  `metrics.json["tuning"]["alpha_eff_per_killzone"]`, `["conformal_alpha_eff_per_killzone"]`,
+  `folds[].alpha_eff_per_killzone` and `config.json`; the tuner feasibility band is shifted by the
+  margin (`tuning.coverage_band_effective`) since the margined quantile is supposed to cover more
+  on val. Synthetic regime-shift test: plain alpha=0.20 under-covers OOS at 0.72 (the observed
+  failure); margin 0.15 (alpha_eff=0.05) lands at 0.87 ∈ [0.85, 0.95].
+- **Optional adaptive conformal inference (ACI, Gibbs & Candès 2021)** behind
+  `train_advisor(adaptive_conformal=True)` (default OFF, step `aci_gamma=0.02`):
+  `MondrianConformalAdvisor.adapt_aci` walks the pooled val tail **in time order** (fold_cache is
+  window-ordered) and updates each group's quantile with `q <- clip(q + gamma*(err - alpha_eff_g),
+  0, 1)` (a miss widens the set `{scores <= q}`). Held-out val events only — adapting on OOS/test
+  labels would leak and is never done. Record in `tuning.aci` (gamma, n_steps, per-group
+  alpha_eff/q0/q_final/n_err). Synthetic drift test: batch quantile 0.75 on the drifted tail,
+  ACI-adapted 0.94 ∈ band.
+- **Coverage-by-year regime-drift diagnostics** — `conformal_coverage_oos_by_year` and
+  `conformal_coverage_oos_per_killzone_by_year` in metrics.json
+  (`eval/metrics.py::coverage_by_year` / `coverage_by_group_year`), so a val→OOS exchangeability
+  violation is visible as a coverage drift across calendar years instead of only in the pooled
+  number.
+- **ECE / Platt-auto audit** — `metrics.json["calibration"]["selected_counts"]` reports per-fold
+  isotonic-vs-Platt picks under `cal_method="auto"` (val Brier only, never OOS). On the synthetic
+  n≈600 run (expanding-tail cal_n 40–280) auto picked **isotonic 7/7 folds**: the week-7 expanding
+  val tail already supplies enough calibration data that isotonic does not overfit at n~600; the
+  residual ECE 0.05–0.09 there is label noise, not the calibrator (Platt-only: Brier 0.107 vs
+  isotonic 0.111, but ECE 0.097 vs 0.088). Conclusion: more val data (expanding tail) is the ECE
+  fix; `auto` stays as the simpler-calibrator fallback for small/step-like tails. Gate #9
+  (ECE ≤ 0.05) is therefore attacked by label quality and tail size, not by switching calibrator.
+- **Tests** (`tests/test_train.py`): regime-shift unit (pooled-alpha under-covers, margin lands in
+  band, alpha_eff floor + per-group dict margin); ACI unit (drifted tail: batch < 0.85, ACI in band,
+  record fields, validation errors); `tune_act_rule` margin/ACI records + shifted feasibility band;
+  `coverage_by_year` unit; e2e margin run (alpha_eff recorded in metrics/config/folds,
+  coverage-by-year keys present, per-killzone OOS coverage ≥ 0.85, ACI variant); synthetic n≈600
+  `cal_method="auto"` run asserting `selected_counts` sums to n_folds with keys ⊆ {isotonic, platt}
+  and per-fold min-val-Brier selection. No Modal run from this branch.
