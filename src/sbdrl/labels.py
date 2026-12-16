@@ -37,6 +37,7 @@ __all__ = [
     "find_confluence_events",
     "label_variant_sets",
     "triple_barrier_label",
+    "variant_suffix_meta",
 ]
 
 KILLZONE_COLS = ("SB_London", "SB_AM", "SB_PM")
@@ -306,26 +307,60 @@ def triple_barrier_label(
     return pd.DataFrame(rows).set_index("event_time")
 
 
+def variant_suffix_meta(suffix: str, cfg: Config, base_window: int) -> tuple[int, int, str | None]:
+    """Decode a variant suffix -> ``(confluence_window, vertical_bars, killzone | None)``.
+
+    - ``""``            -> (base_window, cfg.barrier.vertical_bars, None) — the default set
+    - ``"w<w>"``        -> (w, cfg.barrier.vertical_bars, None)
+    - ``"v<v>"``        -> (base_window, v, None)
+    - ``"w<w>_v<v>"``   -> (w, v, None) — a window x horizon combo
+    - ``"SB_London"`` etc. (a ``KILLZONE_COLS`` name) -> (cfg.variants.killzone_window,
+      cfg.barrier.vertical_bars, suffix) — per-killzone events at the killzone window
+    """
+    if suffix == "":
+        return base_window, cfg.barrier.vertical_bars, None
+    if suffix in KILLZONE_COLS:
+        return int(cfg.variants.killzone_window), cfg.barrier.vertical_bars, suffix
+    if "_v" in suffix:  # combo w<w>_v<v>
+        wpart, vpart = suffix.split("_v", 1)
+        return int(wpart[1:]), int(vpart), None
+    if suffix.startswith("w"):
+        return int(suffix[1:]), cfg.barrier.vertical_bars, None
+    if suffix.startswith("v"):
+        return base_window, int(suffix[1:]), None
+    raise ValueError(f"unknown variant suffix {suffix!r}")
+
+
 def label_variant_sets(
     features: pd.DataFrame,
     cfg: Config,
     window: int | None = None,
     dol: pd.DataFrame | None = None,
 ) -> dict[str, tuple[pd.DataFrame, pd.DataFrame]]:
-    """Build every enabled label set in ONE pass over the confluence events (ROUND7 week-6).
+    """Build every enabled label set in ONE pass over the confluence events (ROUND7 week-6,
+    extended ROUND8 week-7).
 
-    Returns ``{suffix: (events, labels)}``:
+    Returns ``{suffix: (events, labels)}`` (decode suffixes with ``variant_suffix_meta``):
       - ``""``  — the default set (-> ``labels.parquet``): confluence ``window`` (param, else
         ``cfg.confluence.window``) x ``cfg.barrier.vertical_bars``;
       - ``"w<w>"`` — one entry per extra confluence window ``w`` in ``cfg.variants.windows``
         (-> ``labels_w<w>.parquet``), labeled at the DEFAULT vertical barrier. Emitted when
         ``cfg.variants.enable_window_variants`` (or legacy
         ``cfg.confluence.enable_window_variants``, which then uses
-        ``cfg.confluence.window_variants`` as the list);
+        ``cfg.confluence.window_variants`` as the list). Week-7 windows (30, 45, 60) emit
+        ``labels_w45.parquet`` and ``labels_w60.parquet``;
       - ``"v<v>"`` — one entry per extra vertical barrier ``v`` in ``cfg.variants.verticals``
         (-> ``labels_v<v>.parquet``): the DEFAULT-window events relabeled at horizon ``v``
         (same events, different barrier horizon). Emitted when
-        ``cfg.variants.enable_vertical_variants``.
+        ``cfg.variants.enable_vertical_variants``;
+      - ``"w<w>_v<v>"`` — one entry per (window, vertical) pair in ``cfg.variants.combos``
+        (-> ``labels_w<w>_v<v>.parquet``), e.g. ``w45_v30``: the window-``w`` events relabeled
+        at horizon ``v``. Emitted when BOTH enable flags are on and both values appear in
+        ``windows`` / ``verticals`` (week-7 default combo: (45, 30));
+      - ``"SB_London" / "SB_AM" / "SB_PM"`` — the events at ``cfg.variants.killzone_window``
+        (default 45) FILTERED to that killzone (-> ``labels_SB_<kz>.parquet``), labeled at
+        the default vertical barrier — per-killzone label files for per-killzone training
+        (ROUND8 week-7). Emitted when ``cfg.variants.enable_window_variants`` is on.
 
     Causality is identical to the default path — ``find_confluence_events`` +
     ``triple_barrier_label`` use only bars at/before the entry bar for the event and only
@@ -367,5 +402,39 @@ def label_variant_sets(
             sets[f"v{vb}"] = (
                 events_base,  # same events, different barrier horizon
                 triple_barrier_label(features, events_base, atr, cfg=bcfg, dol=dol),
+            )
+    # window x horizon combos (week-7): reuse the window-variant events when present
+    if v.enable_window_variants and v.enable_vertical_variants:
+        vert_list = {int(vb) for vb in v.verticals}
+        for w, vb in v.combos:
+            w, vb = int(w), int(vb)
+            if w == base_window or vb == cfg.barrier.vertical_bars:
+                continue  # already covered by the plain w- or v-variant
+            if w not in win_list or vb not in vert_list:
+                continue  # only combos of configured windows x verticals
+            ev_w = (
+                sets[f"w{w}"][0]
+                if f"w{w}" in sets
+                else find_confluence_events(features, cfg=cfg.confluence, window=w)
+            )
+            sets[f"w{w}_v{vb}"] = (
+                ev_w,
+                triple_barrier_label(
+                    features, ev_w, atr, cfg=replace(cfg.barrier, vertical_bars=vb), dol=dol
+                ),
+            )
+    # per-killzone files at the killzone window (week-7): events filtered to one killzone
+    if v.enable_window_variants:
+        kz_w = int(v.killzone_window)
+        ev_kz = (
+            sets[f"w{kz_w}"][0]
+            if f"w{kz_w}" in sets
+            else find_confluence_events(features, cfg=cfg.confluence, window=kz_w)
+        )
+        for kz in KILLZONE_COLS:
+            ev_k = ev_kz[ev_kz["killzone"] == kz] if len(ev_kz) else ev_kz
+            sets[kz] = (
+                ev_k,
+                triple_barrier_label(features, ev_k, atr, cfg=cfg.barrier, dol=dol),
             )
     return sets

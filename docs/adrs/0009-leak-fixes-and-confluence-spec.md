@@ -191,3 +191,68 @@ worktree, app `ap-kdKPQqcs1pAn4dJg5FpQun`, 2026-12-16, CPU) wrote all four label
 858-event baseline exactly — the variants only ADD label sets. Window 45 gives **+35% events
 (858 → 1,155, ~40 train events/fold at 145 windows → ~47)**; the v-horizon sets keep the same
 858 events with more vertical (flat) exits at shorter horizons (6 at v30, 31 at v20).
+
+---
+
+## Note 2026-12-16 — week-7 event variants: per-killzone label files + denser combos (ROUND8, branch `fix/w7-events`)
+
+ROUND8 week-6 (w45 run: 1,155 events / 96 folds, gate FAIL 3/14) spawned w7-events so the
+coordinator can train **per-killzone models** and the **densest combo** from ONE features run.
+Decisions (implemented in `config.py` `VariantsConfig`, `labels.py::label_variant_sets` +
+`labels.variant_suffix_meta`, `pipeline.run_features_and_labels`, `cli.py --variants`; tests in
+`tests/test_labels.py`):
+
+- `VariantsConfig` gains `windows = (30, 45, 60)`, `verticals = (60, 30, 20)` (as before),
+  **`combos = ((45, 30),)`** (window × horizon cross products) and
+  **`killzone_window = 45`** (the confluence window of the per-killzone files). Both enable
+  flags stay default OFF — the default contract is untouched: `labels.parquet` = w30 × v60.
+- When the window lever is on, `label_variant_sets` additionally emits:
+  - `labels_w60.parquet` (new window-60 variant) alongside `labels_w45.parquet`;
+  - **`labels_SB_{London,AM,PM}.parquet`** — the `killzone_window` (45) events **filtered to
+    one killzone**, labeled at the default vertical barrier (suffix = the killzone name);
+  - when BOTH levers are on, **`labels_w45_v30.parquet`** per `combos` entry (the w45 events
+    relabeled at horizon 30; only pairs present in `windows` × `verticals` are emitted).
+- `pipeline.run_features_and_labels` writes every variant file in the same run and the summary
+  gains `combo_variants` / `killzone_variants` (same per-variant fields as
+  `window_variants` / `vertical_variants`, plus `killzone` for the per-killzone entries) and a
+  flat **`label_files` {file: n_events}** map. Suffix decoding lives in
+  `labels.variant_suffix_meta` (`""`/`w<w>`/`v<v>`/`w<w>_v<v>`/`SB_<kz>`).
+- Flip per run: `sbdrl features --variants` or Modal
+  `modal run modal_app/app.py --job features --variants` (the existing passthrough — combos
+  and per-killzone files ride on the two enable flags, so **modal_app/app.py needed no
+  change**), or env `SBDRL_VARIANTS`. `train.py`/`models`/`eval` untouched; the coordinator
+  points `labels_path` (`--labels`) at any variant file, e.g. `labels_SB_AM.parquet` or
+  `labels_w45_v30.parquet`.
+- **Causality unchanged**: per-killzone sets only FILTER the event rows of the killzone-window
+  set and combo sets only re-run `triple_barrier_label` at a shorter horizon — same
+  `find_confluence_events` + post-entry-only barriers. The future-mutation leak test over
+  `label_variant_sets` now covers ALL suffixes (events entering ≤ T bit-identical; labels
+  whose whole horizon ends ≤ T bit-identical). New tests: suffix parser, per-killzone labels
+  == w45 labels restricted to that killzone, combo labels == w45 events at v30, config
+  defaults, and an end-to-end `run_features_and_labels` test asserting all nine files +
+  `label_files`; the default-off path still writes only `labels.parquet` (w30/v60).
+
+**Consequences / Modal run** — `modal run modal_app/app.py --job features --variants` from the
+fix/w7-events worktree (app `sbdrl`, run `ap-Pr354pNf83QdOuPm2hmxGh`, CPU, 2026-12-16, code sha
+`a07f24f`) wrote all nine label files to `/data/processed` and the summary to
+`/runs/features_label_summary.json`. Per-file event counts (`label_files`):
+
+| label file | window × vertical | events | direction (−1/+1) | label dist (−1/+1/0) | per killzone (L/AM/PM) |
+|---|---|---|---|---|---|
+| `labels.parquet` (default) | 30 × 60 | **858** | 451 / 407 | 536 / 321 / 1 | 220 / 395 / 243 |
+| `labels_w45.parquet` | 45 × 60 | **1,155** | 625 / 530 | 717 / 437 / 1 | 298 / 544 / 313 |
+| `labels_w60.parquet` | 60 × 60 | **1,274** | 684 / 590 | 774 / 499 / 1 | 327 / 605 / 342 |
+| `labels_v30.parquet` | 30 × 30 | 858 | 451 / 407 | 533 / 319 / 6 | 220 / 395 / 243 |
+| `labels_v20.parquet` | 30 × 20 | 858 | 451 / 407 | 519 / 308 / 31 | 220 / 395 / 243 |
+| `labels_w45_v30.parquet` | 45 × 30 | **1,155** | 625 / 530 | 713 / 435 / 7 | 298 / 544 / 313 |
+| `labels_SB_London.parquet` | 45 × 60, London only | 298 | 168 / 130 | 181 / 117 / 0 | 298 / 0 / 0 |
+| `labels_SB_AM.parquet` | 45 × 60, AM only | 544 | 305 / 239 | 346 / 198 / 0 | 0 / 544 / 0 |
+| `labels_SB_PM.parquet` | 45 × 60, PM only | 313 | 152 / 161 | 190 / 122 / 1 | 0 / 0 / 313 |
+
+The default set reproduces the ROUND7/ROUND8 baseline **exactly** (858 events, 536/321/1,
+220/395/243 — unchanged behaviour verified), `labels_w45` reproduces the week-6 1,155, the
+per-killzone files sum to the w45 total (298+544+313 = 1,155), and `feature_shape` is
+unchanged (3,497,069 × 122). Window 60 adds **+10% over w45 (1,274)**; w45×v30 keeps the
+densest event count (1,155) with a shorter barrier (7 flat exits at v30 vs 1 at v60).
+Gates: pytest 105 passed / 1 skipped, ruff check + format clean, mypy clean,
+`scripts/check_gates.sh` ALL GATES PASSED.

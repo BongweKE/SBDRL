@@ -7,10 +7,13 @@ killzone — ADR-0009) and triple-barrier labels. Writes:
   - <processed>/labels.parquet       (event_time, direction, label, ret_R, mfe_R, mae_R, ...)
   - <runs_dir>/label_summary.json   (event counts per killzone, label distribution)
 
-Event-scarcity variants (ROUND7 week-6, VariantsConfig — off by default): the same run
-also writes labels_w<w>.parquet (extra confluence windows, e.g. w45) and
-labels_v<v>.parquet (extra barrier horizons, e.g. v30/v20 — same events, shorter horizon),
-with per-variant counts in the summary under "window_variants" / "vertical_variants".
+Event-scarcity variants (ROUND7 week-6 + ROUND8 week-7, VariantsConfig — off by default):
+the same run also writes labels_w<w>.parquet (extra confluence windows: w45, w60),
+labels_v<v>.parquet (extra barrier horizons: v30/v20 — same events, shorter horizon),
+labels_w<w>_v<v>.parquet (window x horizon combos, e.g. w45_v30) and
+labels_SB_<killzone>.parquet (per-killzone events at the killzone window, default w45),
+with per-variant counts in the summary under "window_variants" / "vertical_variants" /
+"combo_variants" / "killzone_variants" plus a flat "label_files" {file: n_events} map.
 
 All knobs (confluence window/entry mode, barrier SL/TP modes, swing_n, volume gate, fracdiff d)
 live in `sbdrl.config` — the old 30-vs-60 `window` drift between pipeline.py and cli.py is
@@ -40,7 +43,12 @@ from sbdrl.features.ict import (
 from sbdrl.features.ict_ext import add_dol_map, add_week5_layer
 from sbdrl.features.microstructure import add_microstructure_features
 from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context
-from sbdrl.labels import find_confluence_events, label_variant_sets, triple_barrier_label
+from sbdrl.labels import (
+    find_confluence_events,
+    label_variant_sets,
+    triple_barrier_label,
+    variant_suffix_meta,
+)
 
 
 def load_ohlcv(cfg: Config, paths: Paths, symbol: str | None = None, years=None) -> pd.DataFrame:
@@ -157,10 +165,13 @@ def run_features_and_labels(
     """``window=None`` -> ``cfg.confluence.window`` (single source of truth, config.py).
 
     Always writes ``labels.parquet`` (default window x default vertical barrier), plus —
-    when the variant flags are on (ROUND7 week-6, ``VariantsConfig``; env ``SBDRL_VARIANTS``
-    via ``apply_env_overrides``) — ``labels_w<w>.parquet`` per extra confluence window and
-    ``labels_v<v>.parquet`` per extra barrier horizon, all in ONE features run. Per-variant
-    event/label counts land in the summary under ``window_variants`` / ``vertical_variants``.
+    when the variant flags are on (ROUND7 week-6 + ROUND8 week-7, ``VariantsConfig``; env
+    ``SBDRL_VARIANTS`` via ``apply_env_overrides``) — ``labels_w<w>.parquet`` per extra
+    confluence window, ``labels_v<v>.parquet`` per extra barrier horizon,
+    ``labels_w<w>_v<v>.parquet`` per window x horizon combo and ``labels_SB_<kz>.parquet``
+    per killzone, all in ONE features run. Per-variant event/label counts land in the
+    summary under ``window_variants`` / ``vertical_variants`` / ``combo_variants`` /
+    ``killzone_variants`` plus a flat ``label_files`` {file: n_events} map.
     """
     paths.ensure()
     cfg = apply_env_overrides(cfg)
@@ -174,31 +185,37 @@ def run_features_and_labels(
     events, labels = sets[""]
     labels.to_parquet(out_labels)
     summary = _label_summary(feats, events, labels, cfg, base_window, cfg.barrier.vertical_bars)
+    summary["label_files"] = {out_labels.name: int(len(labels))}
     window_variants: dict[str, dict] = {}
     vertical_variants: dict[str, dict] = {}
+    combo_variants: dict[str, dict] = {}
+    killzone_variants: dict[str, dict] = {}
     for suffix, (ev, lab) in sets.items():
         if suffix == "":
             continue
-        kind, val = suffix[0], int(suffix[1:])
+        v_window, v_vertical, v_kz = variant_suffix_meta(suffix, cfg, base_window)
         out_path = out_labels.parent / f"labels_{suffix}.parquet"
         lab.to_parquet(out_path)
-        entry = _label_summary(
-            feats,
-            ev,
-            lab,
-            cfg,
-            base_window if kind == "v" else val,
-            val if kind == "v" else cfg.barrier.vertical_bars,
-        )
+        entry = _label_summary(feats, ev, lab, cfg, v_window, v_vertical)
         entry["file"] = out_path.name
-        if kind == "w":
-            window_variants[str(val)] = entry
+        if v_kz is not None:
+            entry["killzone"] = v_kz
+            killzone_variants[v_kz] = entry
+        elif "_v" in suffix:
+            combo_variants[suffix] = entry
+        elif suffix.startswith("w"):
+            window_variants[suffix[1:]] = entry
         else:
-            vertical_variants[str(val)] = entry
+            vertical_variants[suffix[1:]] = entry
+        summary["label_files"][out_path.name] = int(len(lab))
     if window_variants:
         summary["window_variants"] = window_variants
     if vertical_variants:
         summary["vertical_variants"] = vertical_variants
+    if combo_variants:
+        summary["combo_variants"] = combo_variants
+    if killzone_variants:
+        summary["killzone_variants"] = killzone_variants
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.write_text(json.dumps(summary, indent=2, default=str))
     summary["feature_shape"] = list(feats.shape)

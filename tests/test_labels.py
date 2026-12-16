@@ -6,9 +6,15 @@ from dataclasses import replace
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from sbdrl.config import BarrierConfig, Config, ConfluenceConfig, Paths
-from sbdrl.labels import find_confluence_events, label_variant_sets, triple_barrier_label
+from sbdrl.labels import (
+    find_confluence_events,
+    label_variant_sets,
+    triple_barrier_label,
+    variant_suffix_meta,
+)
 
 
 def _mk(n=80):
@@ -248,14 +254,48 @@ def test_confluence_events_future_mutation_no_lookahead():
     pd.testing.assert_frame_equal(b, a)
 
 
-# ---- week-6 event-scarcity label variants (ROUND7, fix/w6-events) -----------------
+# ---- week-6 event-scarcity label variants (ROUND7, fix/w6-events; ROUND8 week-7
+# additions: windows (30,45,60), w45_v30 combo, per-killzone files at w45, fix/w7-events) ----
+
+ALL_VARIANT_KEYS = {"", "w45", "w60", "v30", "v20", "w45_v30", "SB_London", "SB_AM", "SB_PM"}
 
 
 def _variants_cfg(**kw) -> Config:
-    """Config with all label variants enabled (windows (30,45), verticals (60,30,20))."""
+    """Config with all label variants enabled (windows (30,45,60), verticals (60,30,20),
+    combos ((45,30),), per-killzone files at window 45)."""
     cfg = Config()
     v = replace(cfg.variants, enable_window_variants=True, enable_vertical_variants=True, **kw)
     return replace(cfg, variants=v)
+
+
+def _mk_kz(n=80):
+    """Synthetic frame whose bars all sit in SB_AM (killzone columns present)."""
+    df = _mk(n=n)
+    for c in ("SB_London", "SB_AM", "SB_PM"):
+        df[c] = 0
+    df["SB_AM"] = 1
+    return df
+
+
+def test_variants_config_week7_defaults():
+    v = Config().variants
+    assert v.windows == (30, 45, 60)
+    assert v.verticals == (60, 30, 20)
+    assert v.combos == ((45, 30),)
+    assert v.killzone_window == 45
+    assert not v.enable_window_variants and not v.enable_vertical_variants
+
+
+def test_variant_suffix_meta_parsing():
+    cfg = Config()
+    assert variant_suffix_meta("", cfg, 30) == (30, 60, None)
+    assert variant_suffix_meta("w45", cfg, 30) == (45, 60, None)
+    assert variant_suffix_meta("w60", cfg, 30) == (60, 60, None)
+    assert variant_suffix_meta("v20", cfg, 30) == (30, 20, None)
+    assert variant_suffix_meta("w45_v30", cfg, 30) == (45, 30, None)
+    assert variant_suffix_meta("SB_AM", cfg, 30) == (45, 60, "SB_AM")
+    with pytest.raises(ValueError):
+        variant_suffix_meta("bogus", cfg, 30)
 
 
 def _add_bull_setup_wide(df, sweep=5, mss=10, fvg=40, retrace=50):
@@ -284,13 +324,41 @@ def test_variant_label_sets_default_only_when_disabled():
 def test_variant_label_sets_window_and_vertical_keys():
     df = _add_bull_setup(_mk(n=80))
     sets = label_variant_sets(df, _variants_cfg(), window=30)
-    assert set(sets) == {"", "w45", "v30", "v20"}
+    assert set(sets) == ALL_VARIANT_KEYS
     # vertical variants reuse the SAME events (same index) — only the horizon changes
     assert sets["v30"][0].index.equals(sets[""][0].index)
     assert sets["v20"][0].index.equals(sets[""][0].index)
-    assert len(sets[""][0]) == len(sets["w45"][0]) == 1  # span 10 < 30 < 45: both accept
+    # span 10 < 30 < 45 < 60: default, w45 and w60 all accept the setup
+    assert len(sets[""][0]) == len(sets["w45"][0]) == len(sets["w60"][0]) == 1
     assert (sets["v20"][1]["bars_held"] <= 20).all()
     assert (sets["v30"][1]["bars_held"] <= 30).all()
+    # week-7 combo w45_v30: the w45 events relabeled at horizon 30
+    assert sets["w45_v30"][0].index.equals(sets["w45"][0].index)
+    assert (sets["w45_v30"][1]["bars_held"] <= 30).all()
+    # _mk has no SB_* columns -> events carry killzone "" -> per-killzone sets are empty
+    for kz in ("SB_London", "SB_AM", "SB_PM"):
+        assert len(sets[kz][0]) == 0 and len(sets[kz][1]) == 0
+
+
+def test_variant_per_killzone_and_combo_consistency():
+    # Per-killzone files (week-7): the killzone_window (45) events filtered to one killzone,
+    # labeled at the default vertical — labels identical to the w45 labels restricted to
+    # that killzone. The w45_v30 combo labels equal the w45 events at horizon 30.
+    df = _add_bull_setup(_mk_kz(n=80))  # event lands in SB_AM
+    sets = label_variant_sets(df, _variants_cfg(), window=30)
+    assert set(sets) == ALL_VARIANT_KEYS
+    assert len(sets["w45"][0]) == 1
+    assert sets["w45"][0].iloc[0]["killzone"] == "SB_AM"
+    am_ev, am_lab = sets["SB_AM"]
+    assert len(am_ev) == 1 and len(am_lab) == 1
+    assert (am_ev["killzone"] == "SB_AM").all()
+    assert len(sets["SB_London"][0]) == 0 and len(sets["SB_PM"][0]) == 0
+    w45_lab = sets["w45"][1]
+    pd.testing.assert_frame_equal(am_lab, w45_lab[w45_lab["killzone"] == "SB_AM"])
+    combo_lab = triple_barrier_label(
+        df, sets["w45"][0], df["ATR"], cfg=replace(Config().barrier, vertical_bars=30)
+    )
+    pd.testing.assert_frame_equal(sets["w45_v30"][1], combo_lab)
 
 
 def test_variant_window_w45_catches_wider_span():
@@ -298,10 +366,14 @@ def test_variant_window_w45_catches_wider_span():
     sets = label_variant_sets(df, _variants_cfg(), window=30)
     assert len(sets[""][0]) == 0  # default window 30 rejects span 35 (t - s >= window)
     assert len(sets["w45"][0]) == 1  # window 45 accepts
+    assert len(sets["w60"][0]) == 1  # window 60 accepts
     assert len(sets["w45"][1]) == 1
     assert sets["w45"][0].iloc[0]["fvg_time"] == df.index[40]
     # vertical variants still label the (empty) default-window event set
     assert len(sets["v30"][0]) == 0 and len(sets["v20"][0]) == 0
+    # the w45_v30 combo follows the (non-empty) w45 events at horizon 30
+    assert len(sets["w45_v30"][0]) == 1
+    assert (sets["w45_v30"][1]["bars_held"] <= 30).all()
 
 
 def test_variant_label_sets_future_mutation_no_lookahead():
@@ -320,12 +392,12 @@ def test_variant_label_sets_future_mutation_no_lookahead():
             mutated.index[T + 1 :], col
         ] + rng.normal(0, 5.0, len(mutated.index[T + 1 :]))
     mut = label_variant_sets(mutated, cfg, window=30)
-    assert set(base) == set(mut) == {"", "w45", "v30", "v20"}
+    assert set(base) == set(mut) == ALL_VARIANT_KEYS
     pos = {t: i for i, t in enumerate(df.index)}
     n_label_cmp = 0
     for suffix, (b_ev, b_lab) in base.items():
         a_ev, a_lab = mut[suffix]
-        vb = int(suffix[1:]) if suffix.startswith("v") else cfg.barrier.vertical_bars
+        _, vb, _kz = variant_suffix_meta(suffix, cfg, 30)
         # events entering at/before T: bit-identical
         b_ev_f = b_ev[[pos[t] <= T for t in b_ev.index]]
         a_ev_f = a_ev[[pos[t] <= T for t in a_ev.index]]
@@ -341,12 +413,13 @@ def test_variant_label_sets_future_mutation_no_lookahead():
 
 
 def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
-    # End-to-end on synthetic data: one features run emits labels.parquet + labels_w45.parquet
-    # + labels_v30/v20.parquet and the summary carries per-variant counts. With the flags off
-    # (default) only labels.parquet is written.
+    # End-to-end on synthetic data: one features run emits labels.parquet + all variant
+    # files (w45, w60, v30, v20, w45_v30, SB_London/AM/PM) and the summary carries
+    # per-variant counts + the flat label_files map. With the flags off (default) only
+    # labels.parquet (w30/v60) is written.
     import sbdrl.pipeline as pl
 
-    feats = _add_bull_setup(_mk(n=80))
+    feats = _add_bull_setup(_mk_kz(n=80))  # the single event sits in SB_AM
     monkeypatch.setattr(
         pl, "load_ohlcv", lambda cfg, paths, symbol=None, years=None: feats.iloc[:, :5]
     )
@@ -374,25 +447,62 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
 
     summary = _run(_variants_cfg())
     proc = _paths().processed
-    for name in (
+    expected_files = {
         "labels.parquet",
         "labels_w45.parquet",
+        "labels_w60.parquet",
         "labels_v30.parquet",
         "labels_v20.parquet",
-    ):
+        "labels_w45_v30.parquet",
+        "labels_SB_London.parquet",
+        "labels_SB_AM.parquet",
+        "labels_SB_PM.parquet",
+    }
+    for name in expected_files:
         assert (proc / name).exists(), name
     assert summary["n_events"] == 1
     assert summary["confluence_window"] == 30 and summary["vertical_bars"] == 60
+    # flat per-file counts
+    assert summary["label_files"] == {
+        "labels.parquet": 1,
+        "labels_w45.parquet": 1,
+        "labels_w60.parquet": 1,
+        "labels_v30.parquet": 1,
+        "labels_v20.parquet": 1,
+        "labels_w45_v30.parquet": 1,
+        "labels_SB_London.parquet": 0,
+        "labels_SB_AM.parquet": 1,
+        "labels_SB_PM.parquet": 0,
+    }
+    # window variants (week-7 adds w60)
+    assert set(summary["window_variants"]) == {"45", "60"}
     assert summary["window_variants"]["45"]["n_events"] == 1
     assert summary["window_variants"]["45"]["file"] == "labels_w45.parquet"
+    assert summary["window_variants"]["60"]["n_events"] == 1
+    assert summary["window_variants"]["60"]["file"] == "labels_w60.parquet"
+    # vertical variants
     assert set(summary["vertical_variants"]) == {"30", "20"}
     assert summary["vertical_variants"]["20"]["n_events"] == 1  # same events, horizon 20
     assert summary["vertical_variants"]["20"]["vertical_bars"] == 20
     assert summary["vertical_variants"]["20"]["file"] == "labels_v20.parquet"
     v20 = pd.read_parquet(proc / "labels_v20.parquet")
     assert (v20["bars_held"] <= 20).all()
+    # week-7 combo w45 x v30
+    assert set(summary["combo_variants"]) == {"w45_v30"}
+    combo = summary["combo_variants"]["w45_v30"]
+    assert combo["n_events"] == 1 and combo["confluence_window"] == 45
+    assert combo["vertical_bars"] == 30 and combo["file"] == "labels_w45_v30.parquet"
+    assert (pd.read_parquet(proc / "labels_w45_v30.parquet")["bars_held"] <= 30).all()
+    # week-7 per-killzone files at window 45
+    assert set(summary["killzone_variants"]) == {"SB_London", "SB_AM", "SB_PM"}
+    kz_am = summary["killzone_variants"]["SB_AM"]
+    assert kz_am["n_events"] == 1 and kz_am["killzone"] == "SB_AM"
+    assert kz_am["confluence_window"] == 45 and kz_am["file"] == "labels_SB_AM.parquet"
+    assert summary["killzone_variants"]["SB_London"]["n_events"] == 0
+    sb_am = pd.read_parquet(proc / "labels_SB_AM.parquet")
+    assert len(sb_am) == 1 and (sb_am["killzone"] == "SB_AM").all()
 
-    # default config: variants OFF -> only labels.parquet, no variant keys in the summary
+    # default config: variants OFF -> only labels.parquet (w30/v60), no variant keys
     import shutil
 
     shutil.rmtree(tmp_path / "data")
@@ -400,7 +510,11 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     summary2 = _run(Config())
     assert (proc / "labels.parquet").exists()
     assert not (proc / "labels_w45.parquet").exists()
+    assert not (proc / "labels_SB_AM.parquet").exists()
     assert "window_variants" not in summary2 and "vertical_variants" not in summary2
+    assert "combo_variants" not in summary2 and "killzone_variants" not in summary2
+    assert summary2["label_files"] == {"labels.parquet": 1}
+    assert summary2["confluence_window"] == 30 and summary2["vertical_bars"] == 60
 
 
 def test_apply_env_overrides_variants(monkeypatch):
