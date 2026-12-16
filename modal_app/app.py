@@ -48,6 +48,21 @@ HF_DATASET_REPO = "h0d4r1/SPX"
 HF_DATASET_REVISION = "283f84cfd31abd344a9899ec5efdba2f3660f902"  # evals/baseline.json
 HF_BASE_URL = f"https://huggingface.co/datasets/{HF_DATASET_REPO}/resolve/{HF_DATASET_REVISION}/"
 
+# Known HF datasets (public, pinned revisions). Add new symbols here.
+HF_DATASETS = {
+    "h0d4r1/SPX": {"symbol": "SPXUSD", "revision": HF_DATASET_REVISION, "years": (2010, 2023)},
+    "h0d4r1/NSX": {
+        "symbol": "NSXUSD",
+        "revision": "a170f015ea01e4388a5a8b57446f4cdfbb9a7ab5",
+        "years": (2010, 2024),
+    },
+}
+
+
+def _hf_base(dataset: str, revision: str) -> str:
+    return f"https://huggingface.co/datasets/{dataset}/resolve/{revision}/"
+
+
 # ---- GPU + cost (ROUND5 CRITICAL-1 / LOW-11) ---------------------------------
 # Modal per-second rates (modal.com/pricing, checked 2026-03) work out to roughly these
 # hourly figures. timeout_seconds is the only hard budget cap — Modal has no per-function
@@ -258,7 +273,12 @@ def _make_run_id(exp: str, sha: str) -> str:
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=3600))  # CPU, IO-bound
-def ingest(years: list[int]) -> dict:
+def ingest(
+    years: list[int],
+    dataset: str = HF_DATASET_REPO,
+    revision: str | None = None,
+    symbol: str | None = None,
+) -> dict:
     """Ingest HF 1-min data into the /data volume cache (CPU, IO-bound, pinned revision)."""
     import sys
     from dataclasses import replace
@@ -276,12 +296,18 @@ def ingest(years: list[int]) -> dict:
         models=Path("/models"),
     )
     # Pin the dataset revision for all cloud pulls (ROUND5 HIGH-4; contract in docs/sops.md).
-    data_cfg = replace(DataConfig(), hf_base_url=HF_BASE_URL, years=tuple(years))
+    meta = HF_DATASETS.get(dataset, {})
+    revision = revision or meta.get("revision", HF_DATASET_REVISION)
+    symbol = symbol or meta.get("symbol", "SPXUSD")
+    data_cfg = replace(
+        DataConfig(), hf_base_url=_hf_base(dataset, revision), symbol=symbol, years=tuple(years)
+    )
     df = ingest_symbol(data_cfg, paths, years=tuple(years))
     modal.Volume.from_name("sbdrl-data").commit()
     return {
         "rows": int(len(df)),
-        "dataset_revision": f"{HF_DATASET_REPO}@{HF_DATASET_REVISION}",
+        "symbol": symbol,
+        "dataset_revision": f"{dataset}@{revision}",
     }
 
 
@@ -331,7 +357,13 @@ def eda() -> dict:
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=3600))  # CPU; 3.5M-bar feature+label build
-def features(window: int = 60, variants: bool = False) -> dict:
+def features(
+    window: int = 60,
+    variants: bool = False,
+    symbol: str = "SPXUSD",
+    dataset: str = HF_DATASET_REPO,
+    revision: str | None = None,
+) -> dict:
     """Build the full feature matrix + windowed confluence labels on the cached data (all years).
 
     Writes features.parquet + labels.parquet to /data/processed and a summary to /runs.
@@ -348,6 +380,17 @@ def features(window: int = 60, variants: bool = False) -> dict:
     from sbdrl.pipeline import run_features_and_labels
 
     cfg = Config()
+    meta = HF_DATASETS.get(dataset, {})
+    revision = revision or meta.get("revision", HF_DATASET_REVISION)
+    cfg = replace(
+        cfg,
+        data=replace(
+            cfg.data,
+            symbol=symbol,
+            hf_base_url=_hf_base(dataset, revision),
+            years=meta.get("years", cfg.data.years),
+        ),
+    )
     if variants:
         cfg = replace(
             cfg,
@@ -365,11 +408,13 @@ def features(window: int = 60, variants: bool = False) -> dict:
     summary = run_features_and_labels(
         cfg,
         paths,
-        out_features=paths.processed / "features.parquet",
-        out_labels=paths.processed / "labels.parquet",
-        summary_path=paths.runs / "features_label_summary.json",
+        out_features=paths.processed / f"features_{symbol}.parquet",
+        out_labels=paths.processed / f"labels_{symbol}.parquet",
+        summary_path=paths.runs / f"features_label_summary_{symbol}.json",
         window=window,
     )
+    summary["symbol"] = symbol
+    summary["dataset_revision"] = f"{dataset}@{revision}"
     modal.Volume.from_name("sbdrl-data").commit()
     modal.Volume.from_name("sbdrl-runs").commit()
     return summary
@@ -385,6 +430,7 @@ def train(
     timeout_s: int = TRAIN_TIMEOUT_S,
     push: bool = False,
     labels_file: str = "labels.parquet",
+    features_file: str = "features.parquet",
     train_days: int = 365,
     min_train_events: int = 30,
     val_folds: int = 5,
@@ -463,7 +509,7 @@ def train(
     modal.Volume.from_name("sbdrl-runs").commit()
 
     result = train_advisor(
-        features_path=paths.processed / "features.parquet",
+        features_path=paths.processed / features_file,
         labels_path=paths.processed / labels_file,
         cfg=cfg,
         paths=paths,
@@ -637,7 +683,11 @@ def main(
     gpu: str = "L40S",
     resume: bool = False,
     push: bool = False,
-    labels: str = "labels.parquet",
+    labels: str = "",
+    features: str = "",
+    dataset: str = HF_DATASET_REPO,
+    revision: str = "",
+    symbol: str = "",
     train_days: int = 365,
     min_train_events: int = 30,
     val_folds: int = 5,
@@ -647,16 +697,23 @@ def main(
     timeout_s: int = TRAIN_TIMEOUT_S,
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
+    meta = HF_DATASETS.get(dataset, {})
+    revision = revision or meta.get("revision", HF_DATASET_REVISION)
+    symbol = symbol or meta.get("symbol", "SPXUSD")
+    features_file = features or (
+        f"features_{symbol}.parquet" if symbol != "SPXUSD" else "features.parquet"
+    )
+    labels_file = labels or (f"labels_{symbol}.parquet" if symbol != "SPXUSD" else "labels.parquet")
     if gpu not in GPU_CHOICES:
         raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
     modal_gpu = GPU_CHOICES[gpu]
     sha = _git_sha_short()
     if job == "ingest":
-        print(ingest.remote(yrs))
+        print(ingest.remote(yrs, dataset, revision, symbol))
     elif job == "eda":
         print(eda.remote())
     elif job == "features":
-        print(features.remote(window, variants))
+        print(features.remote(window, variants, symbol, dataset, revision))
     elif job == "gpu-check":
         print(gpu_check.with_options(gpu=modal_gpu).remote(gpu))
     elif job == "train":
@@ -676,7 +733,8 @@ def main(
                 sha=sha,
                 timeout_s=timeout_s,
                 push=push,
-                labels_file=labels,
+                labels_file=labels_file,
+                features_file=features_file,
                 train_days=train_days,
                 min_train_events=min_train_events,
                 val_folds=val_folds,

@@ -194,7 +194,8 @@ def run_features_and_labels(
         if suffix == "":
             continue
         v_window, v_vertical, v_kz = variant_suffix_meta(suffix, cfg, base_window)
-        out_path = out_labels.parent / f"labels_{suffix}.parquet"
+        prefix = out_labels.stem  # "labels" (SPX) or "labels_NSXUSD" etc.
+        out_path = out_labels.parent / f"{prefix}_{suffix}.parquet"
         lab.to_parquet(out_path)
         entry = _label_summary(feats, ev, lab, cfg, v_window, v_vertical)
         entry["file"] = out_path.name
