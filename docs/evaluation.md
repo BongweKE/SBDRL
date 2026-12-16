@@ -81,8 +81,11 @@ rows = cost_sweep_with_ci(ret_R=oos_ret_R, pos=acted_pos, dpos=acted_pos.abs(), 
 (`oos_ret_R`, `acted_pos`, indexed by event timestamps), persist the per-event frame to
 `runs/<run_id>/artifacts/oos_predictions.parquet`, and store `cost_sweep_with_ci(...)` as
 `cost_sweep` plus `breakeven_cost_R` (= gross_R / Σ|Δpos|, the cost at which cum_R = 0) in
-`metrics.json`. The default grid is `{0, 0.02, 0.05, 0.1, 0.2}` R; **breakeven must be shown,
-not hidden** (week-3 breakeven was ≈ 0.033R/trade → realistic costs flip cum_R negative).
+`metrics.json`. The default grid is `DEFAULT_COST_GRID_R` = `(0, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5,
+0.75, 1.0)` R — **1.0 is the realistic per-killzone cost** when the sweep is run with
+`cost_R_by_killzone=cost_model` (each grid value is then a multiplier on the per-killzone
+base; gate v2 gates on the 1.0 row). **breakeven must be shown, not hidden** (week-3 breakeven
+was ≈ 0.033R/trade → realistic costs flip cum_R negative).
 
 ## Bootstrap CIs — `eval/metrics.py`
 
@@ -137,6 +140,17 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
                   "grid": [{num_leaves, …, val_pr_auc, val_net_R, val_act_rate_p05, n_val_pooled}, …]},
   "oos_proba_nunique": …,        // week-6 (ROUND7) constant-model detector, pooled
   "n_constant_folds": …, "constant_model_folds": [fold, …],
+  "cost_model": {"SB_AM": {"r_size_pt": …, "spread_pts": …, "cost_R": …}, …},  // W9-B features run
+                  // (pipeline.py -> label_summary), copied here by the eval job; gate v2 reads it
+                  // (or a --costs file) and gates on the cost_sweep row cost_R == 1.0 =
+                  // multiplier 1.0 on this per-killzone model (ES: AM 0.112R / PM 0.125R /
+                  // London 1.2R, sbdrl.eval.costs.ES_COST_MODEL_R); the eval job must compute
+                  // cost_sweep with cost_R_by_killzone=cost_model over a grid containing 1.0
+  "n_configs_effective": …,     // W11 gate v2: matrix size M = configs searched, logged for the
+                  // DSR N=M check (overfit.n_trials is the legacy alias; the gate also accepts
+                  // dsr_corrected_detail.pooled.n_trials)
+  "holm_p_value": …,           // optional explicit one-sided p (expectancy>0 at gated cost) for
+                  // --matrix Holm; else derived from the gated cost_sweep row's CI
   "cost_sweep": [{"cost_R": 0.1, "n_trades": …, "cum_R": …, "expectancy_R": …,
                   "expectancy_ci": [lo, hi], "expectancy_ci_lower": lo, …}, …],
   "breakeven_cost_R": …,
@@ -244,14 +258,22 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
 (`{"<dotted.path or glob>": "reason"}`) for fields a run could not produce — the gate prints the
 reason on the FAIL line. **A missing key is an explicit FAIL, never a pass.**
 
-## Edge gate (ROUND5 P1) — `scripts/eval_gate.py`
+## Edge gate — `scripts/eval_gate.py` (profiles v1 / v2)
 
 ```
-PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json   # default: evals/baseline.json
+PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json                 # default profile v1
+PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --costs evals/es_costs.json
+PYTHONPATH=src python scripts/eval_gate.py --matrix matrix.json --profile v2             # matrix + Holm
 ```
 
-All of the following must hold on the pooled OOS set of the pinned dataset (exit 0 = PASS,
-1 = FAIL with a readable per-check report, 2 = unreadable input):
+Exit 0 = PASS, 1 = FAIL with a readable per-check report, 2 = unreadable input. A missing key is
+an explicit FAIL, never a pass. **v1 is the default and is byte-for-byte the ROUND5 gate** so
+all existing evals stay comparable; **v2 is the pre-registered ROUND11_next-phase §5 Tier-1
+gate** (W11-gate).
+
+### Profile v1 (ROUND5 P1, default — unchanged)
+
+All of the following must hold on the pooled OOS set of the pinned dataset:
 
 | # | Check | Threshold |
 |---|---|---|
@@ -267,10 +289,65 @@ All of the following must hold on the pooled OOS set of the pinned dataset (exit
 | 10 | `oos_classification.brier` | ≤ 0.2195 (= base·(1−base) at base 0.3254) |
 | 11 | `conformal_coverage_oos` at α=0.10 | ∈ [0.85, 0.95] |
 
+### Profile v2 (ROUND11_next-phase §5 Tier-1, `--profile v2`)
+
+Differences vs v1 (everything else identical: PBO ≤ 0.10 primary, MCC ≥ 0.05, ECE ≤ 0.05,
+pooled coverage ∈ [0.85, 0.95], n_trades ≥ 300, missing key = FAIL):
+
+| # | Check | Threshold v2 |
+|---|---|---|
+| 1 | pooled PR-AUC **CI lower** (`pooled_oos_pr_auc_ci[0]` / `oos_classification.pr_auc_ci[0]`) | > pooled `base_rate` (not the fixed 0.36/0.325) |
+| 2 | `per_killzone.<kz>.pr_auc_ci_lower` > max(0.325, kz `base_rate`) | in **≥ 2 of 3** killzones (≥ 2/3 of those present) |
+| 3 | `cost_sweep` row **cost_R = 1.0** (multiplier on `cost_model` = realistic per-killzone cost): `expectancy_R` / `expectancy_ci_lower` | ≥ 0.05R / > 0 |
+| 4 | `n_trades` at that row | ≥ 300 |
+| 5 | `overfit.pbo` | ≤ 0.10 primary / ≤ 0.35 matrix (matrix mode) |
+| 6 | `overfit.dsr_corrected` **with N = M logged** (`n_configs_effective` / `overfit.n_trials` / `dsr_corrected_detail.pooled.n_trials`) | ≥ 0.90; missing N = FAIL |
+| 7 | `oos_classification.mcc` | ≥ 0.05 |
+| 8 | `oos_classification.ece` | ≤ 0.05 |
+| 9 | `oos_classification.brier` | < `brier_base_rate` (dynamic; fallback base·(1−base)) |
+| 10 | `conformal_coverage_oos` **and** `conformal_coverage_oos_per_killzone.<kz>` | ∈ [0.85, 0.95] each |
+| 11 | `positive_year_fraction` | ≥ 0.60 (was 0.70) |
+| 12 | `breakeven_cost_R` (top-level or `cost_sweep[0].breakeven_cost_R`) | ≥ 0.20R |
+| 13 | `n_constant_folds` / `n_folds` | < 50% of folds |
+
+**Per-killzone realistic cost.** v2 reads the per-killzone `cost_model` from
+`metrics.json["cost_model"]` (the features run writes it via
+`pipeline.py` → `label_summary["cost_model"] = {kz: {r_size_pt, spread_pts, cost_R}}`;
+the eval job copies it into metrics) or from a `--costs` JSON file (plain `{kz: cost_R}`,
+a summary with a `cost_model` key, or `{"cost_R_by_killzone": {…}}`). The eval job must run
+the cost sweep with `cost_R_by_killzone=cost_model` over a grid containing 1.0
+(`DEFAULT_COST_GRID_R` does): **each sweep `cost_R` is then a multiplier on the per-killzone
+base cost, so the row `cost_R == 1.0` is the realistic per-killzone cost** and that is the row
+v2 gates on (ES futures, `sbdrl.eval.costs.ES_COST_MODEL_R`: AM 0.112R, PM 0.125R,
+London 1.2R). `sbdrl.eval.costs.cost_R_map` / `blended_cost_R` normalize and pool the model.
+
+**DSR with N = M.** The eval job writes `n_configs_effective` = the number of configurations
+searched in the matrix (M) into metrics.json; the gate reads N from `n_configs_effective` →
+`overfit.n_trials` → `n_trials` → `dsr_corrected_detail.pooled.n_trials` and requires it logged
+(v2 check #6). In `--matrix` mode every run's logged N must equal M (the matrix file's
+`"n_trials"` overrides M = len(runs)).
+
+### Matrix mode + Holm (multiple-testing control, ROUND11_next-phase §4.2)
+
+```
+# matrix.json: a JSON list of metrics.json paths, or {"runs": [...], "alpha": 0.05, "n_trials": M}
+PYTHONPATH=src python scripts/eval_gate.py --matrix matrix.json --profile v2 [--costs costs.json] [--alpha 0.05]
+```
+
+Prints per-run verdicts (each run evaluated with the chosen profile), each run's one-sided
+p-value (`holm_p_value` key if present, else derived from the gated cost_sweep row's bootstrap
+CI: SE = (hi−lo)/(2·z₀.₉₇₅), p = 1−Φ(expectancy/SE)), then `holm_adjust(results)` — Holm
+step-down across the matrix: adjusted p_(i) = max_{j≤i} (m−j+1)·p_(j), monotone, reject iff
+p_adj ≤ α. **Family-wise verdict** = PASS iff at least one run that passes its own gate is
+Holm-rejected (an edge claim with family-wise error control at α; with M=24 uncorrected,
+P(≥1 spurious pass) ≈ 71%). Also printed: the **matrix PBO note** (per-run `overfit.pbo` vs
+the 0.35 matrix bar; the definitive matrix PBO is one `pbo_from_returns` call over all M
+configs' block series with `n_trials=M` logged) and the **DSR N=M check** (v2).
+
 Anything short = "no edge demonstrated"; the advisor abstains by default
 (`docs/council/ROUND5_COUNCIL.md` P1, REVIEW_2026-03-30_antioverfit.md §5).
-`evals/baseline.json` holds the PRE-FIX week-3 baseline and fails this gate by design until a
-fixed run passes it (see `evals/README.md`).
+`evals/baseline.json` holds the PRE-FIX week-3 baseline and fails the default (v1) gate by
+design until a fixed run passes it (see `evals/README.md`).
 
 ## Advisor-level reporting
 For each killzone bar: direction, calibrated p̂, conformal set, tier. Aggregate: abstention rate,
