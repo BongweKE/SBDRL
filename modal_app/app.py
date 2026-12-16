@@ -98,17 +98,23 @@ def _common(gpu: str | None, image: modal.Image, timeout: int):
 
 @app.function(**_common(None, BASE_IMAGE, timeout=3600))  # CPU, IO-bound
 def ingest(years: list[int]) -> dict:
-    """Ingest HF 1-min data into the /data volume cache (CPU-heavy IO, GPU unused but fine)."""
+    """Ingest HF 1-min data into the /data volume cache (CPU, IO-bound)."""
     import sys
+    from dataclasses import replace
+    from pathlib import Path
 
     sys.path.insert(0, "/root")
-    from sbdrl.config import Config, DataConfig
+    from sbdrl.config import DataConfig, Paths
     from sbdrl.data.loaders import ingest_symbol
 
-    cfg = Config()
-    cfg.paths.raw = __import__("pathlib").Path("/data/raw")
-    cfg.paths.processed = __import__("pathlib").Path("/data/processed")
-    df = ingest_symbol(DataConfig(years=tuple(years)), cfg.paths, years=tuple(years))
+    paths = replace(
+        Paths(),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+        runs=Path("/runs"),
+        models=Path("/models"),
+    )
+    df = ingest_symbol(DataConfig(years=tuple(years)), paths, years=tuple(years))
     modal.Volume.from_name("sbdrl-data").commit()
     return {"rows": int(len(df))}
 
@@ -116,11 +122,11 @@ def ingest(years: list[int]) -> dict:
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
 def eda() -> dict:
     import sys
-
-    sys.path.insert(0, "/root")
+    from dataclasses import replace
     from pathlib import Path
 
-    from sbdrl.config import Config
+    sys.path.insert(0, "/root")
+    from sbdrl.config import Config, Paths
     from sbdrl.data.loaders import ingest_symbol, load_cached
     from sbdrl.data.sessions import (
         add_killzone_flags,
@@ -130,15 +136,22 @@ def eda() -> dict:
     )
 
     cfg = Config()
-    df = load_cached(paths=cfg.paths) or ingest_symbol(cfg.data, cfg.paths)
+    paths = replace(
+        Paths(),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+        runs=Path("/runs"),
+        models=Path("/models"),
+    )
+    df = load_cached(paths=paths) or ingest_symbol(cfg.data, paths)
     df = add_time_features(add_session_flags(add_killzone_flags(df)))
+    if "ret_1" not in df:
+        df["ret_1"] = df["Close"].pct_change()
     ny_hour = to_new_york(df.index).hour
     summary = {
         "rows": int(len(df)),
         "killzone_counts": df[["SB_London", "SB_AM", "SB_PM"]].sum().to_dict(),
-        "vol_by_hour": df["ret_1"].groupby(ny_hour).std().round(8).to_dict()
-        if "ret_1" in df
-        else {},
+        "vol_by_ny_hour": df["ret_1"].groupby(ny_hour).std().round(8).to_dict(),
     }
     out = Path("/runs/eda")
     out.mkdir(parents=True, exist_ok=True)
@@ -158,17 +171,21 @@ def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -
     small and big ephemeral GPUs as needed.
     """
     import sys
-
-    sys.path.insert(0, "/root")
+    from dataclasses import replace
     from pathlib import Path
 
+    sys.path.insert(0, "/root")
     from sbdrl.config import Paths
     from sbdrl.models.checkpoint import append_metrics, load_checkpoint, save_checkpoint
     from sbdrl.models.registry import new_run_id, save_run_artifact
 
-    paths = Paths()
-    paths.runs = Path("/runs")
-    paths.models = Path("/models")
+    paths = replace(
+        Paths(),
+        runs=Path("/runs"),
+        models=Path("/models"),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+    )
     if resume and run_id:
         run_dir = paths.runs / run_id
     else:
