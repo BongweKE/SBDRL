@@ -32,3 +32,7 @@ population time.
 4. CI's `model-eval-gate` job runs `python scripts/eval_gate.py` with no args,
    i.e. it evaluates this file — it will (correctly) fail until a gate-passing
    run is promoted here.
+
+## gbm-v3-leakfree.json (2026-12-16)
+- First leak-free run (ROUND5 P0 fixes + ADR-0009): 858 confluence events, 48 features, 33 WFO folds.
+- Gate: FAIL 3/12 — pooled PR-AUC 0.403 ≈ base 0.402; PM clears CI, AM/London do not; act rule fired 0 trades (PBO/DSR/cost undefined); ECE 0.142, Brier 0.264 > base. See docs/council/ROUND6_WEEK4.md.
