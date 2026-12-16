@@ -18,7 +18,7 @@ HF_REPO_ID = "h0d4r1/SPX"  # https://huggingface.co/datasets/h0d4r1/SPX
 HF_REPO_TYPE = "dataset"
 HF_BASE_URL = f"https://huggingface.co/datasets/{HF_REPO_ID}/resolve/main/"
 # Yearly 1-minute bars, MetaTrader export, headerless: Date,Time,Open,High,Low,Close,Volume
-HF_YEARS = list(range(2010, 2024))  # 2013 is absent in the dataset
+HF_YEARS = [y for y in range(2010, 2024) if y != 2013]  # 2013 is absent in the dataset
 HF_NEWS_FILE = "news.csv"  # Date,Time,News  (NFP/CPI/PPI ... events)
 
 SYMBOL = "SPXUSD"  # S&P 500 CFD, 1-minute bars
