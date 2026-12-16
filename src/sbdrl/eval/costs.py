@@ -314,3 +314,72 @@ def cost_sweep_with_ci(
         row["expectancy_ci_lower"] = lo
         row["expectancy_ci_upper"] = hi
     return rows
+
+
+# ---------------------------------------------------------------------------
+# ES futures realistic per-killzone cost model (ROUND12 / W11 gate v2)
+# ---------------------------------------------------------------------------
+
+# Realistic per-killzone cost in R for ES futures 1-min
+# (syncster-data/historical-market-data @ eff0dac5, ingested W9-A), as measured by the
+# W9-B features run on ES: ``cost_R[kz] = spread_pts(kz) / R_size_pt[kz]`` with the default
+# ``CostConfig`` spreads (0.3 pt RTH, 1.5 pt at the 03:00 SB_London window) against the ES
+# median ATR(14) at event time (R size ~ 2.68 pt SB_AM, 2.40 pt SB_PM, 1.25 pt SB_London):
+#   SB_AM      0.3 / 2.68  ~= 0.112R
+#   SB_PM      0.3 / 2.40  =  0.125R
+#   SB_London  1.5 / 1.25  =  1.20R
+# Gate v2 (``scripts/eval_gate.py --profile v2``) gates expectancy at this per-killzone
+# cost: the cost_sweep row with ``cost_R == 1.0`` is multiplier 1.0 on this model, i.e. the
+# realistic per-killzone cost (rows are multipliers when the sweep is run with
+# ``cost_R_by_killzone=cost_model``; ``DEFAULT_COST_GRID_R`` contains 1.0).
+ES_COST_MODEL_R: dict[str, float] = {
+    "SB_AM": 0.112,
+    "SB_PM": 0.125,
+    "SB_London": 1.2,
+}
+
+
+def cost_R_map(cost_model: Mapping[str, object] | None) -> dict[str, float]:
+    """Normalize a per-killzone cost model to a plain ``{killzone: cost_R}`` map.
+
+    Accepts both the features-run summary form (``pipeline.py`` writes
+    ``label_summary["cost_model"] = {kz: {"r_size_pt": ..., "spread_pts": ..., "cost_R": c}}``,
+    which the eval job copies into ``metrics.json["cost_model"]``) and a plain
+    ``{kz: c}`` map (e.g. :data:`ES_COST_MODEL_R` or a ``--costs`` JSON file passed to
+    ``scripts/eval_gate.py``). Non-numeric / NaN entries are dropped.
+    """
+    out: dict[str, float] = {}
+    if not isinstance(cost_model, Mapping):
+        return out
+    for kz, v in cost_model.items():
+        c = v.get("cost_R") if isinstance(v, Mapping) else v
+        if isinstance(c, (int, float)) and not isinstance(c, bool) and not pd.isna(c):
+            out[str(kz)] = float(c)
+    return out
+
+
+def blended_cost_R(
+    cost_model: Mapping[str, object] | None,
+    n_by_killzone: Mapping[str, float],
+) -> float:
+    """Pooled realistic per-trade cost in R: ``sum(cost_R[kz] * n_kz) / sum(n_kz)``.
+
+    ``n_by_killzone`` is the acted-trade count per killzone (e.g. from
+    ``metrics.json["cost_sweep"][cost_R == 1.0]["per_killzone"][kz]["n_trades"]``).
+    Returns NaN when there are no trades, or when a killzone with trades has no cost
+    entry — a partial cost model must not silently understate the pooled cost.
+    """
+    cmap = cost_R_map(cost_model)
+    num = den = 0.0
+    for kz, n in n_by_killzone.items():
+        n = float(n)
+        if n <= 0:
+            continue
+        c = cmap.get(str(kz))
+        if c is None:
+            return float("nan")
+        num += c * n
+        den += n
+    if den <= 0:
+        return float("nan")
+    return num / den
