@@ -131,7 +131,34 @@ sha256-verified v8.30.1) → ruff → mypy → pytest (CPU) → data-validation 
 model-eval gate vs baseline → ADR check → smoke. Optional label-gated `gpu-smoke.yml` runs a tiny
 Modal `gpu-check` (asserts GPU presence in logs) and, on demand, a short train slice.
 
-## 7. Gotchas (add here as you hit them)
+## 7. Packaged advisor: `sbdrl advise` + `sbdrl model-card` (week 8, ADR-0010)
+
+The week-8 deliverable turns a finished run into a **historic advisor sheet** + model card.
+See `docs/advisor.md` for the full schema (tiers A/B/C, provenance, honest-finding note).
+
+```bash
+# run mode — per-event advice from a finished run (local after pulling the volume, or on Modal)
+modal volume get sbdrl-runs /runs/<run_id> runs/          # pull the run from the sbdrl-runs Volume
+sbdrl advise --run-dir runs/<run_id> --out advice.parquet  # + advice.provenance.json sidecar
+sbdrl advise --run-dir runs/<run_id> --killzone SB_AM --out advice_am.parquet
+
+# bar-level historic mode — score killzone bars with a saved model bundle
+modal volume get sbdrl-models /models/<exp> models/
+sbdrl advise --features data/processed/features.parquet --model models/<exp>/model.pkl \
+    --labels data/processed/labels.parquet --out bars.parquet [--include-outside]
+
+# model card (gate verdict + metrics) rendered into the run dir
+sbdrl model-card --run-dir runs/<run_id>                   # writes runs/<run_id>/model_card.md
+```
+- `advise` prints the tier counts and the **edge-gate verdict** (PASS/FAIL from
+  `scripts/eval_gate.py` on the run's `metrics.json`) — with the current honest finding
+  (no edge on SPX CFD) the gate FAILs and the sheet is abstain-heavy (tier A only where the
+  run's act rule fired). That is the intended behavior, not a bug.
+- Model push to HF Hub `h0d4r1/sbdrl-models` stays behind the train job's `--push` flag,
+  which mounts the **`sbdrl-hf-write`** secret (`modal secret create sbdrl-hf-write
+  HF_TOKEN=<write-scoped token> --force`) — see §2 and §5. Never commit tokens.
+
+## 8. Gotchas (add here as you hit them)
 - Modal client lives in `.venv-modal`, never the project `.venv` (dependency conflicts).
 - Modal Volume: <50k files, last-write-wins, ~$0.09/GiB-mo (1 TiB free) — fine for runs/models; use HF
   Hub for shared/versioned models & datasets, S3/R2 (CloudBucketMount) only for external access.

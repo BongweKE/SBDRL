@@ -31,6 +31,22 @@ modal run modal_app/app.py --job train  --exp gbm-baseline --gpu L40S
 modal run modal_app/app.py --job eval   --run-id <run_id>
 ```
 
+Then package the finished run as the **historic advisor** (per-bar advice with abstain
+tiers + model card; see `docs/advisor.md`):
+
+```bash
+modal volume get sbdrl-runs /runs/<run_id> runs/
+sbdrl advise --run-dir runs/<run_id> --out advice.parquet            # + advice.provenance.json
+sbdrl advise --run-dir runs/<run_id> --killzone SB_AM --out advice_am.parquet
+sbdrl model-card --run-dir runs/<run_id>                              # -> runs/<run_id>/model_card.md
+```
+
+The advisor emits `{timestamp, killzone, direction, p_raw, p_cal, conformal_set, acted,
+tier}` per killzone bar — tier **A** acts (conformal singleton {win} ∧ `p_cal ≥ p_thresh`),
+**B** watch, **C** abstain — and every sheet carries the run's provenance (PR-AUC,
+coverage, ECE, PBO, DSR, **edge-gate verdict**). Current honest finding: no solid ranking
+edge on SPX CFD, gate FAIL → the advisor abstains by default and acts rarely (by design).
+
 See `docs/sops.md` (dev-vs-cloud), `docs/architecture.md`, `docs/adrs/`, `docs/research-plan.md`.
 
 ## Data
