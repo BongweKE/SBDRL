@@ -215,11 +215,11 @@ def main(
     run_id: str = "",
     gpu: str = "L40S",
     resume: bool = False,
-    years: list[int] = None,
+    years: str = "2021,2022,2023",
 ):
-    years = years or [2021, 2022, 2023]
+    yrs = [int(y) for y in years.split(",") if y.strip()]
     if job == "ingest":
-        print(ingest.remote(years))
+        print(ingest.remote(yrs))
     elif job == "eda":
         print(eda.remote())
     elif job == "train":
