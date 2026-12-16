@@ -195,7 +195,9 @@ def features(window: int = 60) -> dict:
     return summary
 
 
-@app.function(**_common(None, BASE_IMAGE, timeout=6 * 3600))  # CPU: LightGBM baseline is small
+@app.function(
+    **_common(None, TRAIN_IMAGE, timeout=6 * 3600)
+)  # CPU; heavy image has sklearn+lightgbm
 def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 

@@ -133,8 +133,7 @@ def train_advisor(
             continue
         # purged/embargoed folds inside train for a calibration slice
         folds = purged_embargoed_folds(len(Xtr), k=5, embargo=embargo_bars)
-        cal_train_idx, cal_idx = folds[-1]  # last fold's test as calibration slice
-        cal_pos = Xtr.index[cal_idx]
+        _cal_train_idx, cal_idx = folds[-1]  # last fold's test as calibration slice
         model = _fit_lgbm(Xtr, ytr)
         models.append(model)
         proba = model.predict_proba(Xte)[:, 1]
@@ -155,10 +154,9 @@ def train_advisor(
         # record OOS
         oos_proba[te_mask] = proba
         oos_true[te_mask] = yte.to_numpy()
-        # trading metrics on test events: position = +1 if p>=0.5 else -1, abstain(0) if conformal not singleton
-        pos = pd.Series(0, index=Xte.index)
-        act = sets.sum(axis=1) == 1
-        pos[act] = np.where(proba[act] >= 0.5, 1, -1)
+        # trading metrics on test events: conformal decision = direction if singleton set else 0 (abstain)
+        pos = pd.Series(decide, index=Xte.index)
+        act_rate = float((decide != 0).mean())
         # per-bar strategy return using ret_R of the event held to exit: approximate with ret_R * position
         retR = meta.loc[Xte.index, "ret_R"]
         strat = pos * retR - cost * pos.abs()
@@ -169,7 +167,7 @@ def train_advisor(
             "train": [str(w.train_start), str(w.train_end)],
             "test": [str(w.test_start), str(w.test_end)],
             "n_test": int(len(Xte)),
-            "act_rate": float(act.mean()),
+            "act_rate": act_rate,
             **cm,
             **tm,
             "cal_brier": cal_stats.get("brier"),
