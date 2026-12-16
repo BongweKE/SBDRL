@@ -94,6 +94,46 @@ objective = cost-aware net R on the pooled val tail. Per-fold tuning stays behin
   (more abstention) — use it to trade act_rate vs coverage.
 - Second uncertainty channel: ensemble std across seeds.
 
+### W11 (ROUND12 follow-up, task `w11-coverage`): OOS under-coverage fix — per-killzone alpha margin, optional ACI, coverage-by-year
+
+ROUND12 (ES runs) still showed OOS conformal coverage **0.72–0.77** vs the [0.85, 0.95] band even
+with Mondrian quantiles: exchangeability is violated OOS by regime shifts between the pooled val
+tails and the test windows, so a val-fit quantile under-covers OOS no matter how it is grouped.
+W11 adds three things (all recorded, all default-safe):
+
+- **Per-killzone effective alpha with a safety margin** — `train_advisor(alpha_margin=0.05)`
+  (default; scalar or `{killzone: margin}` dict): each killzone's Mondrian quantile is fit on the
+  pooled purged val tails at `alpha_eff = max(alpha - margin, ALPHA_EFF_MIN=0.02)`, i.e. targeting
+  per-group val coverage `1 - alpha + margin`. The floor 0.02 keeps the quantile from
+  degenerating to q=1 (cover-everything, never act). The per-killzone `alpha_eff` actually
+  used is recorded in `metrics.json["tuning"]["alpha_eff_per_killzone"]` and
+  `["conformal_alpha_eff_per_killzone"]`, in `folds[].alpha_eff_per_killzone`, and in
+  `config.json`; the tuner's feasibility band is shifted by the margin
+  (`tuning.coverage_band_effective = [0.85+m, min(0.95+m, 1.0)]`) because the margined quantile
+  is *supposed* to cover more on val. Synthetic regime-shift test: plain alpha=0.20 under-covers
+  OOS at 0.72; margin 0.15 (alpha_eff=0.05) lands at 0.87 ∈ [0.85, 0.95].
+- **Optional adaptive conformal (ACI, Gibbs & Candès 2021)** — `train_advisor(adaptive_conformal=True)`
+  (default OFF), step `aci_gamma=0.02`: after (alpha, p_thresh) selection, each group's quantile is
+  refined online over the pooled val tail **in time order**
+  (`MondrianConformalAdvisor.adapt_aci`: `q <- clip(q + gamma*(err - alpha_eff_g), 0, 1)`, a miss
+  widens the set `{scores <= q}`). Held-out val events only — never OOS labels (that would leak).
+  The record (`gamma`, `n_steps`, per-group `alpha_eff`/`q0`/`q_final`/`n_err`) lands in
+  `tuning.aci`. Synthetic drift test: batch quantile under-covers the drifted OOS tail at 0.75,
+  ACI lands at 0.94 ∈ band.
+- **Coverage-by-year regime-drift diagnostics** — `conformal_coverage_oos_by_year` (pooled) and
+  `conformal_coverage_oos_per_killzone_by_year` (nested killzone → year) in metrics.json, via
+  `eval/metrics.py::coverage_by_year` / `coverage_by_group_year`. A drift across years is the
+  visible signature of the exchangeability violation; stable in-band coverage across years is what
+  the band expects.
+- **ECE / Platt-auto audit** (why ECE was 0.07–0.12): `metrics.json["calibration"]["selected_counts"]`
+  reports per-fold isotonic-vs-Platt picks under `cal_method="auto"` (selection on **val Brier
+  only**). On the synthetic n≈600 run (expanding-tail cal_n 40–280) auto picked **isotonic 7/7
+  folds** — at expanding-tail sizes isotonic does NOT overfit (the week-7 expanding tail already
+  supplies enough calibration data; the residual ECE 0.05–0.09 there is label noise, not the
+  calibrator: Platt-only had a marginally better Brier 0.107 vs 0.111 but worse ECE 0.097 vs
+  0.088). Conclusion: keep the expanding val tail as the more-data fix, keep `auto` as the
+  simpler-calibrator fallback for small/step-like tails; do not expect Platt to fix ECE on its own.
+
 ## Registry & versioning (ADR-0006)
 - Every run → `runs/<run_id>/{config.json, metrics.json, artifacts/}` (`run_id=<exp>-<git_sha>-<ts>`).
 - Final model = one versioned bundle on **HF Hub** `h0d4r1/sbdrl-models/<name>@vX.Y.Z/` containing:

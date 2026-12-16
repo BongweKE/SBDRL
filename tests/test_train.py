@@ -17,6 +17,7 @@ import pytest
 from sbdrl.config import Config, Paths
 from sbdrl.eval.metrics import coverage_by_group
 from sbdrl.models.calibration import (
+    ALPHA_EFF_MIN,
     CAL_METHODS,
     ConformalAdvisor,
     MondrianConformalAdvisor,
@@ -1102,3 +1103,320 @@ def test_killzone_array_helper():
     )
     assert killzone_array(meta2, idx).tolist() == ["SB_AM", "SB_PM", "SB_London", "unknown"]
     assert killzone_array(pd.DataFrame(index=idx), idx).tolist() == ["unknown"] * 4
+
+
+# ---------------------------------------------------------------------------
+# W11 (ROUND12 follow-up, w11-coverage): OOS coverage 0.72-0.77 vs the
+# [0.85, 0.95] band even with Mondrian — exchangeability is still violated OOS
+# by regime shifts. Fixes: per-killzone alpha_eff margin
+# (alpha_eff = max(alpha - margin, 0.02)) recorded per killzone, optional ACI
+# refinement over the pooled val tail, and coverage-by-year drift diagnostics.
+# ---------------------------------------------------------------------------
+
+
+def _scores_to_proba3(scores: np.ndarray, y3: np.ndarray) -> np.ndarray:
+    """Inverse of the conformity score: with flat_mass=0, proba3 columns are
+    [1-p, 0, p], so score = 1 - p_true_class gives p = 1-score for y=+1 and
+    p = score for y=-1."""
+    p = np.where(y3 == 1, 1.0 - scores, scores)
+    return proba3(p, 0.0)
+
+
+def _regime_shift_frame(n_per_group=(600, 500, 400), shift: float = 0.08, seed: int = 0):
+    """Deterministic synthetic REGIME SHIFT: val (calibration) scores per killzone
+    are linspace(0.01, 0.99); the OOS scores are the same grid shifted by
+    ``shift`` (clipped) — exactly the val->OOS drift that made plain Mondrian
+    under-cover OOS at 0.72. Returns (groups, y3, proba) for val and OOS."""
+    names = ["SB_AM", "SB_London", "SB_PM"]
+    g_val, y_val, s_val, g_te, y_te, s_te = [], [], [], [], [], []
+    for gi, (g, n) in enumerate(zip(names, n_per_group, strict=True)):
+        rng = np.random.default_rng(seed + gi)
+        y = rng.integers(0, 2, n) * 2 - 1
+        s = np.linspace(0.01, 0.99, n)
+        g_val += [g] * n
+        y_val += list(y)
+        s_val += list(s)
+        y2 = rng.integers(0, 2, n) * 2 - 1
+        g_te += [g] * n
+        y_te += list(y2)
+        s_te += list(np.clip(s + shift, 0.0, 0.999))
+    return (
+        np.array(g_val),
+        np.array(y_val),
+        _scores_to_proba3(np.array(s_val), np.array(y_val)),
+        np.array(g_te),
+        np.array(y_te),
+        _scores_to_proba3(np.array(s_te), np.array(y_te)),
+    )
+
+
+def _pooled_cov(conf, p_te, y_te, g_te) -> float:
+    sets = conf.predict_set(p_te, g_te)
+    cls = {-1: 0, 0: 1, 1: 2}
+    return float(np.mean([sets[i, cls[int(v)]] for i, v in enumerate(y_te)]))
+
+
+def test_w11_per_killzone_alpha_margin_regime_shift_unit():
+    """W11: synthetic regime shift where the pooled-alpha (margin=0) Mondrian
+    under-covers OOS (0.72 < 0.85, the ROUND12 0.72-0.77 failure) but the margined
+    per-killzone alpha_eff lands in the [0.85, 0.95] band. alpha_eff is recorded
+    per killzone, the floor ALPHA_EFF_MIN=0.02 clips, and a per-group dict margin
+    gives a genuinely per-killzone selection."""
+    g_val, y_val, p_val, g_te, y_te, p_te = _regime_shift_frame(shift=0.08)
+    # plain per-killzone alpha=0.20: OOS coverage ~0.72 — UNDER the band
+    plain = MondrianConformalAdvisor(alpha=0.20, flat_mass=0.0, alpha_margin=0.0).fit(
+        p_val, y_val, g_val
+    )
+    cov_plain = _pooled_cov(plain, p_te, y_te, g_te)
+    assert cov_plain < 0.85, cov_plain
+    assert plain.alpha_eff == {"default": 0.20, "SB_AM": 0.20, "SB_London": 0.20, "SB_PM": 0.20}
+    # margin 0.15 at alpha=0.20 -> alpha_eff=0.05 -> OOS coverage lands IN the band
+    margined = MondrianConformalAdvisor(alpha=0.20, flat_mass=0.0, alpha_margin=0.15).fit(
+        p_val, y_val, g_val
+    )
+    cov_m = _pooled_cov(margined, p_te, y_te, g_te)
+    assert 0.85 <= cov_m <= 0.95, cov_m
+    assert all(abs(v - 0.05) < 1e-9 for v in margined.alpha_eff.values())
+    per_group_m = coverage_by_group(y_te, margined.predict_set(p_te, g_te), g_te)
+    assert set(per_group_m) == {"SB_AM", "SB_London", "SB_PM"}
+    # floor: alpha=0.05 with margin=0.05 -> alpha - margin = 0 -> clipped to 0.02
+    floored = MondrianConformalAdvisor(alpha=0.05, flat_mass=0.0, alpha_margin=0.05).fit(
+        p_val, y_val, g_val
+    )
+    assert all(v == ALPHA_EFF_MIN for v in floored.alpha_eff.values())
+    # dict margin: genuinely per-killzone alpha_eff
+    dmargin = MondrianConformalAdvisor(
+        alpha=0.20, flat_mass=0.0, alpha_margin={"SB_AM": 0.15, "SB_PM": 0.05, "default": 0.10}
+    ).fit(p_val, y_val, g_val)
+    assert abs(dmargin.alpha_eff["SB_AM"] - 0.05) < 1e-9
+    assert abs(dmargin.alpha_eff["SB_London"] - 0.10) < 1e-9  # falls back to "default"
+    assert abs(dmargin.alpha_eff["SB_PM"] - 0.15) < 1e-9
+    assert abs(dmargin.alpha_eff["default"] - 0.10) < 1e-9
+
+
+def test_w11_aci_adaptive_conformal_regime_shift_unit():
+    """W11: ACI (Gibbs & Candès) over the pooled val tail IN TIME ORDER — the val
+    sequence drifts mid-way (old regime then shifted regime); the plain batch
+    quantile under-covers the drifted OOS tail (< 0.85) while the ACI-adapted
+    quantile lands in the [0.85, 0.95] band. The adaptation record carries
+    gamma/n_steps/per-group q0/q_final/n_err; only val data is walked."""
+    rng = np.random.default_rng(0)
+    n1, n2 = 300, 300
+    s = np.concatenate([np.linspace(0.02, 0.30, n1), np.linspace(0.45, 0.80, n2)])
+    y = rng.integers(0, 2, n1 + n2) * 2 - 1
+    g = np.array(["SB_AM"] * (n1 + n2))
+    p = _scores_to_proba3(s, y)
+    # OOS = the drifted regime only
+    n_te = 300
+    s_te = np.linspace(0.45, 0.823, n_te)
+    y_te = rng.integers(0, 2, n_te) * 2 - 1
+    g_te = np.array(["SB_AM"] * n_te)
+    p_te = _scores_to_proba3(s_te, y_te)
+
+    conf = MondrianConformalAdvisor(alpha=0.10, flat_mass=0.0).fit(p, y, g)
+    cov_plain = _pooled_cov(conf, p_te, y_te, g_te)
+    assert cov_plain < 0.85, cov_plain  # batch quantile under-covers the drifted tail
+    rec = conf.adapt_aci(p, y, g, gamma=0.01)
+    cov_aci = _pooled_cov(conf, p_te, y_te, g_te)
+    assert 0.85 <= cov_aci <= 0.95, cov_aci  # ACI adaptation lands in band
+    assert rec["gamma"] == 0.01 and rec["n_steps"] == n1 + n2
+    g_rec = rec["groups"]["SB_AM"]
+    assert g_rec["alpha_eff"] == 0.10
+    assert g_rec["q_final"] > g_rec["q0"]  # misses in the drifted block pushed q up
+    assert 0 < g_rec["n_err"] < n1 + n2
+    # validation
+    with pytest.raises(ValueError):
+        conf.adapt_aci(p, y, g, gamma=0.0)
+    with pytest.raises(ValueError):
+        conf.adapt_aci(p, y[:-1], g)
+    # plain (non-Mondrian) advisor also supports ACI
+    single = ConformalAdvisor(alpha=0.10, flat_mass=0.0).fit(p, y)
+    rec1 = single.adapt_aci(p, y, gamma=0.01)
+    assert set(rec1) == {"gamma", "alpha_eff", "n_steps", "q0", "q_final", "n_err"}
+
+
+def test_w11_tune_act_rule_margin_and_aci_recorded():
+    """W11 unit: tune_act_rule with groups + alpha_margin records
+    alpha_eff_per_killzone (= max(tuned alpha - margin, 0.02)), the margin-shifted
+    feasibility band (coverage_band_effective), and with adaptive_conformal=True
+    the ACI record; a negative margin is rejected."""
+    rng = np.random.default_rng(11)
+    n = 900
+    groups = np.array(["SB_AM"] * 450 + ["SB_PM"] * 450)
+    y = rng.integers(0, 2, n)
+    p = np.where(y == 1, 0.75, 0.30)
+    flip = rng.random(n) < 0.10
+    p[flip] = np.where(y[flip] == 1, 0.20, 0.80)
+    ret = np.where(y == 1, 2.0, -1.0)
+    tuned = tune_act_rule(
+        p,
+        y,
+        ret,
+        cost=0.0,
+        alpha_grid=(0.05, 0.10, 0.15),
+        p_thresh_grid=(0.5, 0.6),
+        flat_mass=0.0,
+        min_act_rate=0.10,
+        coverage_band=(0.85, 0.95),
+        groups=groups,
+        min_group_cal=10,
+        alpha_margin=0.05,
+        adaptive_conformal=True,
+        aci_gamma=0.01,
+    )
+    assert tuned["alpha_margin"] == 0.05
+    assert tuned["coverage_band_effective"] == [0.90, 1.0]  # band shifted by the margin
+    assert tuned["alpha_eff_min"] == ALPHA_EFF_MIN
+    a_eff = tuned["alpha_eff_per_killzone"]
+    assert set(a_eff) == {"default", "SB_AM", "SB_PM"}
+    expect = max(tuned["alpha"] - 0.05, ALPHA_EFF_MIN)
+    assert all(abs(v - expect) < 1e-9 for v in a_eff.values())
+    assert tuned["adaptive_conformal"] is True
+    assert tuned["aci"] is not None and tuned["aci"]["n_steps"] == n
+    assert set(tuned["aci"]["groups"]) == {"SB_AM", "SB_PM"}
+    # no ACI by default
+    tuned2 = tune_act_rule(
+        p,
+        y,
+        ret,
+        cost=0.0,
+        alpha_grid=(0.10,),
+        p_thresh_grid=(0.5,),
+        flat_mass=0.0,
+        min_act_rate=0.10,
+        coverage_band=(0.85, 0.95),
+        groups=groups,
+    )
+    assert tuned2["aci"] is None and tuned2["adaptive_conformal"] is False
+    assert tuned2["alpha_margin"] == 0.0
+    with pytest.raises(ValueError):
+        tune_act_rule(
+            p,
+            y,
+            ret,
+            cost=0.0,
+            alpha_grid=(0.10,),
+            p_thresh_grid=(0.5,),
+            flat_mass=0.0,
+            min_act_rate=0.0,
+            coverage_band=(0.85, 0.95),
+            alpha_margin=-0.1,
+        )
+
+
+def test_w11_coverage_by_year_diagnostics_unit():
+    """W11 unit: coverage_by_year / coverage_by_group_year bucket the per-event
+    conformal hits by calendar year (the regime-drift diagnostic)."""
+    from sbdrl.eval.metrics import coverage_by_group_year, coverage_by_year
+
+    idx = pd.DatetimeIndex(
+        pd.to_datetime(
+            ["2021-03-01", "2021-11-15", "2022-06-01", "2023-01-10", "2023-08-20"], utc=True
+        )
+    )
+    covered = np.array([1.0, 0.0, 1.0, 0.0, np.nan])
+    by_year = coverage_by_year(idx, covered)
+    assert set(by_year) == {"2021", "2022", "2023"}
+    assert by_year["2021"] == 0.5 and by_year["2022"] == 1.0
+    assert by_year["2023"] == 0.0  # the NaN event is dropped
+    groups = np.array(["SB_AM", "SB_AM", "SB_PM", "SB_PM", "SB_PM"])
+    nested = coverage_by_group_year(idx, covered, groups)
+    assert set(nested) == {"SB_AM", "SB_PM"}
+    assert nested["SB_AM"] == {"2021": 0.5}
+    assert nested["SB_PM"]["2022"] == 1.0 and nested["SB_PM"]["2023"] == 0.0
+    with pytest.raises(ValueError):
+        coverage_by_year(idx, covered[:-1])
+
+
+def test_w11_margin_e2e_coverage_by_year_and_alpha_eff_recorded(tmp_path):
+    """W11 e2e: a synthetic run with alpha_margin (default path) records the
+    per-killzone alpha_eff in metrics + config + fold rows, the coverage-by-year
+    regime-drift diagnostics are present with year-string keys, and per-killzone
+    OOS coverage stays >= the band lower bound (the margin buys the buffer)."""
+    feats, labels = _strong_signal_frame(n=900, seed=42, noise=0.3, flip=0.08)
+    result, paths = _run_on_frame(
+        tmp_path, feats, labels, "w11-margin", alpha_grid=(0.05, 0.10, 0.15), alpha_margin=0.10
+    )
+    m = result["metrics"]
+    # per-killzone alpha_eff recorded in metrics (tuning + top level) and folds
+    a_eff = m["tuning"]["alpha_eff_per_killzone"]
+    assert set(a_eff) >= {"SB_AM", "SB_London", "SB_PM"}
+    expect = max(m["tuning"]["alpha"] - 0.10, ALPHA_EFF_MIN)
+    assert all(abs(v - expect) < 1e-9 for k, v in a_eff.items() if k != "default")
+    assert m["conformal_alpha_eff_per_killzone"] == a_eff
+    assert m["tuning"]["alpha_margin"] == 0.10
+    assert m["tuning"]["coverage_band_effective"][0] == 0.95  # 0.85 + 0.10
+    for f in m["folds"]:
+        assert f["alpha_eff_per_killzone"] is not None
+        assert set(f["alpha_eff_per_killzone"]) >= {"SB_AM", "SB_London", "SB_PM"}
+    cfg_json = json.loads((paths.runs / result["run_id"] / "config.json").read_text())
+    assert cfg_json["alpha_margin"] == 0.10 and cfg_json["alpha_eff_min"] == 0.02
+    assert cfg_json["adaptive_conformal"] is False
+    assert cfg_json["tuning"]["alpha_eff_per_killzone"] == a_eff
+    # coverage-by-year diagnostics present, keyed by year strings, values in [0, 1]
+    by_year = m["conformal_coverage_oos_by_year"]
+    assert by_year and all(y.isdigit() and len(y) == 4 for y in by_year)
+    assert {"2021", "2022", "2023"} & set(by_year)  # the frame spans 2021-2023
+    assert all(0.0 <= c <= 1.0 for c in by_year.values())
+    nested = m["conformal_coverage_oos_per_killzone_by_year"]
+    assert set(nested) == {"SB_AM", "SB_London", "SB_PM"}
+    for per_year in nested.values():
+        assert per_year and all(y.isdigit() for y in per_year)
+        assert all(0.0 <= c <= 1.0 for c in per_year.values())
+    # the margin buys coverage: per-killzone OOS coverage >= band lower bound
+    per_kz = m["conformal_coverage_oos_per_killzone"]
+    assert set(per_kz) == {"SB_AM", "SB_London", "SB_PM"}
+    for kz, c in per_kz.items():
+        assert c >= 0.85, (kz, c)
+    # adaptive conformal run: ACI record lands in metrics/config, default OFF elsewhere
+    result2, paths2 = _run_on_frame(
+        tmp_path / "aci",
+        feats,
+        labels,
+        "w11-aci",
+        alpha_grid=(0.05, 0.10, 0.15),
+        alpha_margin=0.05,
+        adaptive_conformal=True,
+        aci_gamma=0.01,
+    )
+    m2 = result2["metrics"]
+    assert m2["tuning"]["adaptive_conformal"] is True
+    aci = m2["tuning"]["aci"]
+    assert (
+        aci is not None and aci["gamma"] == 0.01 and aci["n_steps"] == m2["tuning"]["n_val_pooled"]
+    )
+    assert set(aci["groups"]) >= {"SB_AM", "SB_London", "SB_PM"}
+    for g_rec in aci["groups"].values():
+        assert {"alpha_eff", "q0", "q_final", "n_err"} <= set(g_rec)
+        assert 0.0 <= g_rec["q_final"] <= 1.0
+    cfg2 = json.loads((paths2.runs / result2["run_id"] / "config.json").read_text())
+    assert cfg2["adaptive_conformal"] is True and cfg2["aci_gamma"] == 0.01
+
+
+def test_w11_cal_method_counts_synthetic_auto_run(tmp_path):
+    """W11 (ECE attack): on a synthetic n~600 run with cal_method='auto',
+    ``calibration.selected_counts`` reports how many folds picked isotonic vs
+    platt (selection on val Brier only). Isotonic overfits small per-fold tails
+    (step-like map -> ECE up), so at n~600 we expect platt to win some folds; the
+    counts are recorded either way and sum to n_folds."""
+    feats, labels = _strong_signal_frame(n=600, seed=13, noise=0.35, flip=0.10)
+    result, _ = _run_on_frame(tmp_path, feats, labels, "w11-auto", cal_method="auto")
+    m = result["metrics"]
+    cal = m["calibration"]
+    assert cal["requested"] == "auto" and cal["tail"] == "val_expanding"
+    counts = cal["selected_counts"]
+    assert set(counts) <= set(CAL_METHODS)
+    assert sum(counts.values()) == m["n_folds"] == len(m["folds"])
+    assert counts  # at least one fold selected something
+    for f in m["folds"]:
+        assert f["cal_method"] in CAL_METHODS
+        # selection was on val Brier only: the chosen method has the min candidate Brier
+        cands = f["cal_brier_candidates"]
+        assert cands is not None and f["cal_method"] == min(cands, key=cands.get)
+    # ECE + reliability still reported on the pooled OOS calibrated proba
+    assert m["oos_classification"]["ece"] >= 0.0
+    assert m["oos_reliability"]
+    # the per-fold method choice is exactly what selected_counts aggregates
+    from collections import Counter
+
+    assert dict(Counter(f["cal_method"] for f in m["folds"])) == counts
