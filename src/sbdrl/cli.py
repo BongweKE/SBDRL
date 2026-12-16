@@ -88,12 +88,18 @@ def features(
     variants: bool = typer.Option(
         False,
         "--variants",
-        help="Also write the event-scarcity label variants in one run (ROUND7 week-6 + "
-        "ROUND8 week-7): labels_w45/w60.parquet (confluence windows 45/60), "
-        "labels_v30/v20.parquet (barrier horizon 30/20, same window-30 events), "
-        "labels_w45_v30.parquet (window 45 x horizon 30 combo) and labels_SB_{London,AM,PM}"
-        ".parquet (per-killzone events at window 45). Lists come from Config.variants; "
-        "default off",
+        help="Also write the full label-variant matrix in ONE run (ROUND7 week-6 + "
+        "ROUND8 week-7 + W9-B ROUND11 items 1-2). Files are labels_<symbol>_<suffix>.parquet "
+        "with a decodable suffix (labels.variant_spec); value lists come from "
+        "Config.variants: confluence windows 45/60/90 (labels_w*.parquet), barrier "
+        "horizons 30/20 (labels_v*.parquet), the w45_v30 combo, per-killzone "
+        "labels_SB_{London,AM,PM}.parquet (window 45), the barrier cross tp_r {1.5,3.0} x "
+        "sl_mode {sweep_extreme} x tp_mode {dol} (labels_tp15/tp30/slsweep/tpdol/...parquet), "
+        "label modes sign_ret_R/mfe_sign (labels_labret/labmfe.parquet), entry at the FVG-bar "
+        "close (labels_entrybar.parquet) and min_separation 5 (labels_sep5.parquet). The "
+        "default labels.parquet (w30 x v60, retrace entry, TP 2R / SL 1xATR, hit label) is "
+        "always written unchanged. Env SBDRL_VARIANTS can narrow the axes "
+        "(windows|verticals|barrier|entry|separation, comma-separated); default off",
     ),
 ):
     """Build features + windowed confluence labels on the cached data; cache to parquet + summary."""
@@ -103,14 +109,20 @@ def features(
 
     cfg = Config()
     if variants:
-        # event-scarcity levers (ROUND6 item 4 / ROUND7 week-6 / ROUND8 week-7): label ALL
-        # configured variants in one run — labels_w45/w60.parquet, labels_v30/v20.parquet,
-        # the w45_v30 combo and the per-killzone labels_SB_*.parquet (env SBDRL_VARIANTS
-        # can narrow this to "windows"/"verticals"; see config.apply_env_overrides)
+        # label-variant matrix (ROUND6 item 4 / ROUND7 week-6 / ROUND8 week-7 / W9-B): label
+        # ALL configured variant axes in one run — windows 45/60/90, verticals 30/20, the
+        # w45_v30 combo, per-killzone labels_SB_*.parquet, the barrier cross
+        # (tp_r x sl_mode x tp_mode), label modes, entry modes and min_separation variants
+        # (env SBDRL_VARIANTS can narrow the axes; see config.apply_env_overrides)
         cfg = replace(
             cfg,
             variants=replace(
-                cfg.variants, enable_window_variants=True, enable_vertical_variants=True
+                cfg.variants,
+                enable_window_variants=True,
+                enable_vertical_variants=True,
+                enable_barrier_variants=True,
+                enable_entry_variants=True,
+                enable_separation_variants=True,
             ),
         )
     summary = run_features_and_labels(

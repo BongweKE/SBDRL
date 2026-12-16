@@ -18,6 +18,12 @@ Run (workspace ciforicraf-ai, secret names per docs/sops.md):
       modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S [--push] [--resume --run-id <id>]
       modal run modal_app/app.py --job gpu-check --gpu T4     # tiny: assert GPU wiring
       modal run modal_app/app.py --job eval --run-id <id>     # writes metrics_summary.json
+
+Multi-symbol (ROUND11 W9): --dataset/--symbol resolve through HF_DATASETS. ES/NQ futures
+(free, pinned syncster-data/historical-market-data, parquet layout — ingest happens
+automatically via load_ohlcv on the features job):
+      modal run modal_app/app.py --job features --variants \
+          --dataset syncster-data/historical-market-data --symbol ES
 """
 
 from __future__ import annotations
@@ -48,7 +54,21 @@ HF_DATASET_REPO = "h0d4r1/SPX"
 HF_DATASET_REVISION = "283f84cfd31abd344a9899ec5efdba2f3660f902"  # evals/baseline.json
 HF_BASE_URL = f"https://huggingface.co/datasets/{HF_DATASET_REPO}/resolve/{HF_DATASET_REVISION}/"
 
+# Free ES/NQ futures 1-min source (ROUND11 W9, verified 2026-12-16 by direct download):
+# public HF dataset syncster-data/historical-market-data, config `futures`, pinned to
+# this revision. License: card "other" (no explicit license) -> internal training only.
+SYNCSTER_HF_REPO = "syncster-data/historical-market-data"
+SYNCSTER_HF_REVISION = "eff0dac55d843b3b83caec819efa213021a3e3e5"
+
 # Known HF datasets (public, pinned revisions). Add new symbols here.
+#
+# Entry schema: {"symbol": default symbol, "revision": pinned sha, "years": (y0, y1),
+#                "format": "mt4_csv" (default) | "parquet",
+#                "file": path inside the repo (parquet layout),
+#                "symbols": {symbol: file} (multi-symbol parquet dataset)}
+# "mt4_csv" entries keep working unchanged: yearly DAT_MT_<symbol>_M1_<YYYY>.csv files.
+# "parquet" entries ship ONE parquet per symbol (ts already UTC, real volume) —
+# ingest/features pick the right loader via DataConfig.source_format/source_file.
 HF_DATASETS = {
     "h0d4r1/SPX": {"symbol": "SPXUSD", "revision": HF_DATASET_REVISION, "years": (2010, 2023)},
     "h0d4r1/NSX": {
@@ -56,11 +76,54 @@ HF_DATASETS = {
         "revision": "a170f015ea01e4388a5a8b57446f4cdfbb9a7ab5",
         "years": (2010, 2024),
     },
+    # Free ES/NQ futures 1-min (ROUND11 W9; docs/research/inbox/data-options-es.md §3.1,
+    # verified by direct download 2026-12-16): config `futures`, one parquet per symbol at
+    # data/futures/1m/<SYM>.parquet, ~3.6M rows each, 2016-05-29 -> 2026-10, ~23h/day,
+    # REAL volume. Schema: ts (timestamp us UTC), symbol, open/high/low/close, volume f64.
+    # License: dataset card says "other" (no explicit license) — INTERNAL TRAINING ONLY,
+    # do not redistribute the raw files.
+    SYNCSTER_HF_REPO: {
+        "symbol": "ES",  # default --symbol
+        "revision": SYNCSTER_HF_REVISION,
+        "years": (2016, 2026),
+        "format": "parquet",
+        "symbols": {  # --symbol -> file inside the dataset repo
+            "ES": "data/futures/1m/ES.parquet",
+            "NQ": "data/futures/1m/NQ.parquet",
+        },
+    },
 }
 
 
 def _hf_base(dataset: str, revision: str) -> str:
     return f"https://huggingface.co/datasets/{dataset}/resolve/{revision}/"
+
+
+def _dataset_meta(dataset: str, symbol: str = "") -> dict:
+    """Resolve a HF_DATASETS entry (+ optional --symbol) to concrete ingest metadata.
+
+    Returns a dict with keys symbol / revision / years / format / file. For multi-symbol
+    parquet entries ("symbols" map) the per-symbol file lands in "file"; for plain mt4_csv
+    entries "file" stays "" and the yearly DAT_MT_<symbol>_M1_<year>.csv naming applies.
+    Fails loudly on unknown dataset/symbol (never silently falls back to SPX).
+    """
+    if dataset not in HF_DATASETS:
+        raise SystemExit(f"unknown --dataset {dataset!r}; known: {sorted(HF_DATASETS)}")
+    meta = dict(HF_DATASETS[dataset])
+    sym = symbol or meta.get("symbol", "SPXUSD")
+    symbols = meta.get("symbols") or {}
+    if symbols:
+        if sym not in symbols:
+            raise SystemExit(
+                f"unknown --symbol {sym!r} for dataset {dataset!r}; choose one of {sorted(symbols)}"
+            )
+        meta["file"] = symbols[sym]
+    meta["symbol"] = sym
+    meta.setdefault("format", "mt4_csv")
+    meta.setdefault("file", "")
+    meta.setdefault("revision", HF_DATASET_REVISION)
+    meta.setdefault("years", (2010, 2023))
+    return meta
 
 
 # ---- GPU + cost (ROUND5 CRITICAL-1 / LOW-11) ---------------------------------
@@ -296,17 +359,28 @@ def ingest(
         models=Path("/models"),
     )
     # Pin the dataset revision for all cloud pulls (ROUND5 HIGH-4; contract in docs/sops.md).
-    meta = HF_DATASETS.get(dataset, {})
-    revision = revision or meta.get("revision", HF_DATASET_REVISION)
-    symbol = symbol or meta.get("symbol", "SPXUSD")
+    # _dataset_meta resolves --dataset/--symbol through HF_DATASETS incl. parquet entries
+    # ("symbols" map -> per-symbol "file", "format": "parquet" -> the parquet ingest path).
+    meta = _dataset_meta(dataset, symbol or "")
+    revision = revision or meta["revision"]
+    symbol = meta["symbol"]
+    years_t = tuple(years) or tuple(meta["years"])
     data_cfg = replace(
-        DataConfig(), hf_base_url=_hf_base(dataset, revision), symbol=symbol, years=tuple(years)
+        DataConfig(),
+        hf_base_url=_hf_base(dataset, revision),
+        symbol=symbol,
+        years=years_t,
+        source_format=meta["format"],
+        source_file=meta.get("file", ""),
     )
-    df = ingest_symbol(data_cfg, paths, years=tuple(years))
+    df = ingest_symbol(data_cfg, paths, years=years_t)
     modal.Volume.from_name("sbdrl-data").commit()
     return {
         "rows": int(len(df)),
         "symbol": symbol,
+        "dataset": dataset,
+        "file": meta.get("file", ""),
+        "format": meta["format"],
         "dataset_revision": f"{dataset}@{revision}",
     }
 
@@ -360,16 +434,19 @@ def eda() -> dict:
 def features(
     window: int = 60,
     variants: bool = False,
-    symbol: str = "SPXUSD",
+    symbol: str = "",
     dataset: str = HF_DATASET_REPO,
     revision: str | None = None,
 ) -> dict:
     """Build the full feature matrix + windowed confluence labels on the cached data (all years).
 
-    Writes features.parquet + labels.parquet to /data/processed and a summary to /runs.
-    With ``variants=True`` (ROUND7 week-6 event-scarcity levers) the SAME run also writes
-    labels_w45.parquet (confluence window 45) and labels_v30/v20.parquet (barrier horizon
-    30/20) with per-variant event counts in the summary.
+    ``--dataset/--symbol`` resolve through HF_DATASETS (SPX/NSX mt4_csv entries and the
+    syncster ES/NQ parquet entries); missing cache is ingested automatically via
+    load_ohlcv -> ingest_symbol (parquet layout uses the per-symbol file). Writes
+    features_<symbol>.parquet + labels_<symbol>.parquet to /data/processed and a summary to
+    /runs. With ``variants=True`` (ROUND7 week-6 event-scarcity levers) the SAME run also
+    writes labels_w45.parquet (confluence window 45) and labels_v30/v20.parquet (barrier
+    horizon 30/20) with per-variant event counts in the summary.
     """
     import sys
     from dataclasses import replace
@@ -380,8 +457,12 @@ def features(
     from sbdrl.pipeline import run_features_and_labels
 
     cfg = Config()
-    meta = HF_DATASETS.get(dataset, {})
-    revision = revision or meta.get("revision", HF_DATASET_REVISION)
+    # Resolve --dataset/--symbol through HF_DATASETS (parquet entries carry a per-symbol
+    # "file" + "format": "parquet" -> ingest_symbol picks the parquet loader; the cached
+    # frame lands at /data/processed/{SYMBOL}_M1_{y0}-{y1}_utc.parquet via load_cached).
+    meta = _dataset_meta(dataset, symbol)
+    revision = revision or meta["revision"]
+    symbol = meta["symbol"]
     cfg = replace(
         cfg,
         data=replace(
@@ -389,6 +470,8 @@ def features(
             symbol=symbol,
             hf_base_url=_hf_base(dataset, revision),
             years=meta.get("years", cfg.data.years),
+            source_format=meta["format"],
+            source_file=meta.get("file", ""),
         ),
     )
     if variants:
@@ -697,9 +780,12 @@ def main(
     timeout_s: int = TRAIN_TIMEOUT_S,
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
-    meta = HF_DATASETS.get(dataset, {})
-    revision = revision or meta.get("revision", HF_DATASET_REVISION)
-    symbol = symbol or meta.get("symbol", "SPXUSD")
+    # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
+    # e.g. --dataset syncster-data/historical-market-data --symbol ES -> file
+    # data/futures/1m/ES.parquet, format parquet, revision pinned in the registry).
+    meta = _dataset_meta(dataset, symbol)
+    revision = revision or meta["revision"]
+    symbol = meta["symbol"]
     features_file = features_file or (
         f"features_{symbol}.parquet" if symbol != "SPXUSD" else "features.parquet"
     )

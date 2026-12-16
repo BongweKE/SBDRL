@@ -256,3 +256,74 @@ unchanged (3,497,069 × 122). Window 60 adds **+10% over w45 (1,274)**; w45×v30
 densest event count (1,155) with a shorter barrier (7 flat exits at v30 vs 1 at v60).
 Gates: pytest 105 passed / 1 skipped, ruff check + format clean, mypy clean,
 `scripts/check_gates.sh` ALL GATES PASSED.
+
+---
+
+## Note 2026-12-16 — week-9 label/target variant matrix + per-killzone cost model (ROUND11 diagnosis items 1–2, branch `fix/w9-labels`)
+
+Implements the W9-B slice of `docs/council/ROUND11_next-phase.md` (E1–E5 label files + E10
+cost model) in `config.py` / `labels.py` / `pipeline.py` / `cli.py` / `eval/costs.py`. **The
+default label set is unchanged** (`labels.parquet` = window 30 × vertical 60 × entry
+`fvg_retrace` × `min_separation` 10 × barrier tp_r=2.0 / `sl_mode="atr"` / `tp_mode="2R"`
+× `label_mode="hit"` × `min_move_atr=0`), so all existing evals stay comparable; every new
+knob is a variant axis behind an `enable_*` flag (default OFF).
+
+**Decisions:**
+
+1. **Variant matrix in ONE features run** (`VariantsConfig` + `labels._variant_specs` +
+   `labels.label_variant_sets`, files `labels_<symbol>_<suffix>.parquet`):
+   - window axis `windows=(30,45,60,90)` → `labels_w{45,60,90}.parquet` (+ legacy
+     `combos` `w45_v30` + per-killzone `labels_SB_*` at `killzone_window=45`, as week-7);
+   - vertical axis `verticals=(60,30,20)` → `labels_v{30,20}.parquet`;
+   - **barrier cross** (new `enable_barrier_variants`): full `tp_rs=(2.0,1.5,3.0)` ×
+     `sl_modes=("atr","sweep_extreme")` × `tp_modes=("2R","dol")` at the default
+     window/vertical/entry/separation (default cell = `labels.parquet`) → 11 cells
+     (`tp15`, `tp30`, `slsweep`, `tpdol`, `tp15_slsweep`, …, `slsweep_tpdol`);
+   - **label target modes** (`BarrierConfig.label_mode`, axis `label_modes=(hit, sign_ret_R,
+     mfe_sign)`): `hit` = current triple-barrier outcome; `sign_ret_R` = sign of realized
+     `ret_R` — vertical-barrier (flat) events use the realized close return at the
+     horizon (`ret_R=(close[horizon]−entry)/risk·dir`) instead of 0; `mfe_sign` =
+     sign(MFE) if |MFE|>|MAE| else 0. → `labels_labret/labmfe.parquet`, per-mode counts in
+     the summary under `label_mode_counts`;
+   - entry axis `entry_modes=("fvg_retrace","fvg_bar")` → `labels_entrybar.parquet`
+     (FVG-bar close = the "next-bar-close" entry alternative);
+   - separation axis `min_separations=(10,5)` → `labels_sep5.parquet`;
+   - `extra_combos` (`VariantCombo`) for arbitrary compound cells.
+   Suffixes are **decodable**: `labels.variant_spec` / `labels.suffix_for_spec` round-trip a
+   `VariantSpec` (token grammar `w<w> v<v> tp<r*10> slsweep|slatr tpdol|tpr
+   labhit|labret|labmfe entrybar|entryretrace sep<n>`, standalone `SB_<killzone>`);
+   legacy `variant_suffix_meta` keeps returning `(window, vertical, killzone)`.
+2. **ICT min-move filter** (`ConfluenceConfig.min_move_atr`, default **0 = off**): events
+   with `|entry − sweep extreme| < min_move_atr·ATR(entry)` are dropped in
+   `find_confluence_events` (ROUND11 diagnosis item 1: ICT's minimum is 10 pts ES ≈ 4×R at
+   the AM ATR). Off by default ⇒ current event set unchanged.
+3. **Per-killzone cost model** (`eval/costs.py` + new `CostConfig` in config.py, ROUND11
+   diagnosis item 2): R size per killzone = **median ATR at event entry time**
+   (`r_size_per_killzone`); `cost_R[kz] = spread_pts(kz) / R_size_pt[kz]`
+   (`spread_cost_R_per_killzone`, `cost_model_per_killzone`) with `CostConfig.spread_pts`
+   = 0.3 pt (SPX CFD RTH) and per-killzone overrides `{"SB_London": 1.5, "SB_AM": 0.3,
+   "SB_PM": 0.3}` (03:00 widens to ~1–3 pt). `cost_sweep` / `cost_sweep_with_ci` accept
+   `killzone=` + `cost_R_by_killzone=` (grid value = **multiplier** on the per-killzone
+   base cost; `1.0` = realistic) or an explicit `cost_per_event=` vector; `apply_cost_R` /
+   `breakeven_cost_R` accept per-event costs (breakeven then = multiplier λ* on the base
+   vector); sweep rows gain a `per_killzone` breakdown. `DEFAULT_COST_GRID_R` extended to
+   0–1.0R (keeps the gate's 0.1R entry). The features-run summary gains `cost_model`
+   (per-killzone r_size_pt / spread_pts / cost_R) and `variants_config`.
+4. **CLI**: `sbdrl features --variants` now enables ALL axes (window, vertical, barrier,
+   entry, separation); env `SBDRL_VARIANTS` = `1|all` → all axes,
+   `windows|verticals|barrier|entry|separation` (comma-separated) narrows them.
+   `modal_app` untouched (the existing `--variants` passthrough picks up the new axes via
+   `apply_env_overrides`).
+
+**Causality unchanged and extended to every variant**: event detection (incl. the
+min-move filter's ATR/sweep extreme) uses only bars ≤ entry; barriers only post-entry
+bars. The future-mutation leak test over `label_variant_sets` now covers ALL 25 suffixes
+(events entering ≤ T bit-identical; labels whose whole horizon ends ≤ T bit-identical),
+plus a synthetic end-to-end leak test over `run_features_and_labels` (base vs post-T
+mutated OHLC, all 25 written files compared). Known-answer tests cover the suffix
+round-trip, min-move filter, all three label modes, the per-killzone cost model
+(known R sizes/spreads/costs) and the per-killzone cost sweep.
+
+**Gates** (branch `fix/w9-labels`): pytest green (incl. new `tests/test_costs.py`),
+ruff check + format clean, mypy clean, `scripts/check_gates.sh` ALL GATES PASSED.
+No Modal runs on this branch (coordinator runs the features/train jobs after merge).
