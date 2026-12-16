@@ -81,7 +81,7 @@ def eda(symbol: str = typer.Option("SPXUSD"), out: str = typer.Option("runs/eda"
 
 
 @app.command()
-def features(window: int = typer.Option(30)):
+def features(window: int = typer.Option(60)):
     """Build features + windowed confluence labels on the cached data; cache to parquet + summary."""
     from sbdrl.pipeline import run_features_and_labels
 

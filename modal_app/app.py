@@ -161,7 +161,7 @@ def eda() -> dict:
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=3600))  # CPU; 3.5M-bar feature+label build
-def features(window: int = 30) -> dict:
+def features(window: int = 60) -> dict:
     """Build the full feature matrix + windowed confluence labels on the cached data (all years).
 
     Writes features.parquet + labels.parquet to /data/processed and a summary to /runs.

@@ -82,11 +82,20 @@ def detect_mss(
 
 
 def liquidity_pool_levels(df: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
-    """Prior-bar running extremes as liquidity pools: sweep = wick beyond the running
-    high/low of all *previous* bars with close back inside. (Week-2 refinement: use prior
-    day/session/week H-L and equal-highs/lows as the actual DoL pools.)"""
-    pool_high = df["High"].cummax().shift(1)
-    pool_low = df["Low"].cummin().shift(1)
+    """Liquidity pools = **previous day's high/low** (NY session dates), the ICT "draw on liquidity".
+
+    A sweep fires when price wicks beyond the prior day's extreme and closes back inside. Using
+    prior-day levels (not all-time running extremes) is essential — an all-time cummin/cummax pool
+    almost never gets swept in a trend, which starves one direction of events (found in ROUND3).
+    Week-2 refinement: add prior-session and prior-week highs/lows and equal-highs/lows as pools.
+    """
+    ny = df.index.tz_convert("America/New_York")
+    date = pd.Series(ny.date, index=df.index)
+    daily = df.groupby(date).agg(dh=("High", "max"), dl=("Low", "min"))
+    daily["prev_dh"] = daily["dh"].shift(1)
+    daily["prev_dl"] = daily["dl"].shift(1)
+    pool_high = date.map(daily["prev_dh"]).astype(float)
+    pool_low = date.map(daily["prev_dl"]).astype(float)
     return pool_high, pool_low
 
 
