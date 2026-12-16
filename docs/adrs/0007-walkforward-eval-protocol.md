@@ -84,3 +84,45 @@ Decisions (implemented in `src/sbdrl/train.py`, `src/sbdrl/models/calibration.py
   `train_advisor` kwargs) instead of the silent `1e-6` in the old `_proba3`
   (`models/calibration.py::proba3`); OOS conformal coverage reported per fold and pooled
   (`conformal_coverage_oos`, gate check #11, band [0.85, 0.95]).
+
+## Amendment 2026-12-16 (ROUND7 week-6, branch `fix/w6-tune`) — fold-size-aware GBM; stop the constant-0.5 model
+
+gbm-v4 (ROUND7, `docs/council/ROUND7_WEEK5.md`) showed the GBM emitting a **constant 0.5 on every
+fold**: train folds carry only **35–56 events** (858 events / 145 anchored windows; 365-day train
+≈ 56 events), so week-5's `min_data_in_leaf=50` forbids any split. PR-AUC 0.403 ≈ base 0.402 was
+therefore "no model at all", not "no edge" (proba_raw was bit-identical across v3/v4 despite
+48→92 features). Decisions (implemented in `src/sbdrl/models/gbm.py`, `src/sbdrl/train.py`; tests in
+`tests/test_train.py`):
+
+- **Fold-size-aware GBM defaults** (`models/gbm.py::DEFAULT_LGBM_PARAMS`, re-exported from
+  `train.py`): `min_data_in_leaf=10`, `num_leaves=7`, `lambda_l1=0.1`, `lambda_l2=1.0` (plus
+  `feature_fraction=0.8`, `bagging_fraction=0.8`, `bagging_freq=1`, `class_weight="balanced"`).
+  `n_estimators=400` is a hard cap; the real iteration count comes from **early stopping on the
+  purged/embargoed val tail** of each train block (`fit_gbm(eval_X=val, eval_y=val_y,
+  callbacks=[lgb.early_stopping(early_stopping_rounds=50)])`) — the OOS test set is never used for
+  fitting, stopping, calibration, or selection. `early_stopping_rounds` is a `train_advisor`
+  kwarg (default 50), recorded in `config.json`; each fold row records `best_iteration`.
+- **Hyperparameter mini-grid, selected on pooled val tails ONLY** (never OOS):
+  `LGBM_PARAM_GRID = num_leaves {7,15} × min_data_in_leaf {10,20} × feature_fraction {0.7,1.0} ×
+  lambda_l2 {0,1}` (16 combos; each fit is milliseconds at 858 events × 33 folds). Every combo is fit
+  per fold on the purged fit part only (early stopping on that fold's val tail); the pooled val
+  predictions are concatenated and each combo is scored by **val PR-AUC** with tie-break
+  **val net R** at the reference rule `p_cal ≥ 0.5`. ONE param set per run; the chosen combo, the
+  effective params, and the full scored grid are recorded in `config.json` (`lgbm_params`,
+  `lgbm_tuning`) and `metrics.json["lgbm_tuning"]`. `train_advisor(lgbm_param_grid=...)` overrides
+  the grid, `lgbm_param_grid={}` disables tuning, and `lgbm_params={...}` pins win over the grid
+  (week-5 ablation semantics preserved). OOS proba is predicted only AFTER this selection.
+- **Constant-model detector**: after each fold, `constant_proba_flag` returns `"CONSTANT_MODEL"`
+  when the OOS proba has `nunique ≤ 1`; the fold row carries `warnings: ["CONSTANT_MODEL"]`,
+  `constant_model: true`, `proba_nunique` / `proba_cal_nunique`, and a `UserWarning` is emitted;
+  pooled `oos_proba_nunique`, `n_constant_folds`, `constant_model_folds` land in `metrics.json`
+  (contract in `docs/evaluation.md`). A run with `n_constant_folds > 0` has base-rate-only folds —
+  PR-AUC there is not edge. Tests: non-informative (all-constant) features ⇒ warning + flagged
+  folds; informative features ⇒ none; sparse ~60-events/fold strong signal ⇒
+  `oos_proba_nunique > 5` and pooled OOS PR-AUC > 0.8.
+- **`min_train_events` default 50 → 30** (`train_advisor` kwarg, recorded in `config.json`) — the
+  50 floor discarded usable folds at 858 events; event-count levers beyond that belong to
+  w6-events (`labels.py`/`pipeline.py`/`config.py`).
+- **Pooled act-rule tuning unchanged** (week-5 amendment above): with a now-non-constant model the
+  tuned `(alpha, p_thresh)` should reach `val_act_rate ≥ min_act_rate` whenever a feasible grid point
+  exists; `constraints_met` is reported either way (fallback never relaxes the coverage band).

@@ -36,12 +36,33 @@ objective = cost-aware net R on the pooled val tail. Per-fold tuning stays behin
   **purged/embargoed k-fold** (embargo ≥ label horizon) inside each training block (`eval/walkforward.py`).
 - Class imbalance: `class_weight='balanced'`, SMOTE on train folds only if needed; optimise **PR-AUC**
   + Brier (not ROC-AUC).
-- Hyperparams: Optuna (train folds only), early stopping on the purged validation slice.
-- **GBM defaults are regularized for small n** (ROUND6: at n=858 week-4 was overconfident —
-  Brier 0.264 > base-rate 0.240, ECE 0.142): `num_leaves=15` (was 31), `min_data_in_leaf=50`,
-  `feature_fraction=0.8`, `bagging_fraction=0.8`, `bagging_freq=1`, `n_estimators=400`,
-  `learning_rate=0.05` (`DEFAULT_LGBM_PARAMS` in `train.py`). Ablate per run via
-  `train_advisor(lgbm_params={...})`; the effective params land in `config.json["lgbm_params"]`.
+- Hyperparams: **fold-size-aware mini-grid** (week-6, ROUND7) — see below; early stopping on the
+  purged/embargoed val tail of each train block.
+- **GBM defaults are fold-size-aware** (ROUND7 root cause: train folds carry only 35–56 events
+  (858 events / ~33 folds), so week-5's `min_data_in_leaf=50` forbade ANY split and every fold's GBM
+  emitted a constant 0.5 — PR-AUC 0.403 = base rate is "no model at all", not "no edge";
+  `docs/council/ROUND7_WEEK5.md`): `min_data_in_leaf=10` (was 50), `num_leaves=7` (was 15/31),
+  `lambda_l1=0.1`, `lambda_l2=1.0`, `feature_fraction=0.8`, `bagging_fraction=0.8`, `bagging_freq=1`,
+  `n_estimators=400` as a **hard cap** (the real count comes from early stopping),
+  `learning_rate=0.05` (`DEFAULT_LGBM_PARAMS` in `models/gbm.py`, re-exported from `train.py`).
+  `n_estimators` + `lgb.early_stopping(early_stopping_rounds=50)` on the purged/embargoed val
+  tail (`fit_gbm(eval_set=...)`) — never on the OOS test. Ablate/pin per run via
+  `train_advisor(lgbm_params={...})` (pins override the grid); the selected params land in
+  `config.json["lgbm_params"]` + `config.json/metrics.json["lgbm_tuning"]`.
+- **Mini-grid selected on pooled val tails ONLY** (week-6): `LGBM_PARAM_GRID` =
+  `num_leaves {7,15} × min_data_in_leaf {10,20} × feature_fraction {0.7,1.0} × lambda_l2 {0,1}`
+  (16 combos, each fit is ms at 858 events × 33 folds). One param set per run, chosen by
+  **max pooled val PR-AUC** over the concatenated purged/embargoed val tails of all folds
+  (tie-break: val net R at the reference rule `p_cal ≥ 0.5`); the OOS test set is never touched
+  before selection. Disable with `lgbm_param_grid={}`; override the grid with
+  `lgbm_param_grid={...}`. Chosen combo + full scored grid recorded in `lgbm_tuning`.
+- **Constant-model detector** (week-6): after each fold, if the OOS proba is constant
+  (`nunique ≤ 1`) the fold row logs `CONSTANT_MODEL` in `warnings` + `constant_model: true`
+  and a `UserWarning` is emitted; pooled `oos_proba_nunique` / `n_constant_folds` /
+  `constant_model_folds` land in `metrics.json`. Tests assert a non-informative feature set
+  triggers it and an informative one does not, and that sparse (~60 events/fold) strong-signal
+  data yields `oos_proba_nunique > 5` with PR-AUC > 0.8.
+- `min_train_events` default **30** (was 50 — too strict for 35–56-event folds; ROUND7).
 
 ## Confidence layer (ADR-0005, week-5 honest version)
 - Per-fold **isotonic** (or Platt, `cal_method`) calibration fit on the **held-out purged val tail

@@ -1,8 +1,8 @@
-"""Week-5 training: LightGBM win-probability classifier on confluence events under
+"""Week-6 training: LightGBM win-probability classifier on confluence events under
 anchored walk-forward WITH EMBARGO + purged/embargoed folds, honest (held-out)
 calibration + conformal, ONE act rule whose (alpha, p_thresh) is tuned on the
 POOLED purged/embargoed val tails of all folds, and sign-correct cost-aware trading
-metrics. ADR-0002, ADR-0005, ADR-0007 (+2026-12-16 amendment), ADR-0009.
+metrics. ADR-0002, ADR-0005, ADR-0007 (+2026-12-16 amendments), ADR-0009.
 CPU is fine for the baseline (few thousand events).
 
 ROUND5 P0 fixes implemented here (see ADR-0009):
@@ -35,17 +35,36 @@ gbm-v3 acted on 0/858 events, ECE 0.142, Brier 0.264 > base-rate 0.240 at n=858)
   (Brier above base-rate). Ablate via ``lgbm_params={...}`` overrides.
 - OOS reliability curve + ECE on the calibrated proba, OOS conformal coverage per fold AND
   pooled, cal_brier on the held-out val tail (never ~0 in-sample).
+
+ROUND7 week-6 fixes (w6-tune; root cause in docs/council/ROUND7_WEEK5.md — train folds
+have only 35-56 events, so week-5's ``min_data_in_leaf=50`` forbade ANY split and every
+fold's GBM emitted a constant 0.5, i.e. PR-AUC = base rate is "no model at all"):
+- **fold-size-aware GBM defaults** (``models/gbm.py::DEFAULT_LGBM_PARAMS``, re-exported
+  below): ``min_data_in_leaf=10``, ``num_leaves=7``, explicit ``lambda_l1``/``lambda_l2``;
+  ``n_estimators`` is a hard cap and the real count comes from **early stopping on the
+  purged/embargoed val tail** of each train block (``fit_gbm(eval_set=val_tail)``).
+- **hyperparameter mini-grid** (``LGBM_PARAM_GRID``, 16 combos) selected ONCE per run on
+  the **pooled purged/embargoed val tails** (never the OOS test) by val PR-AUC, tie-break
+  val net R; the chosen combo + full scored grid are recorded in config.json/metrics.json
+  under ``lgbm_tuning``. ``lgbm_params`` pins override the grid (ablation).
+- **constant-model detector**: after each fold, if the OOS proba is constant
+  (``nunique <= 1``) the fold row logs ``CONSTANT_MODEL`` (``warnings`` list +
+  ``constant_model`` flag) and a ``UserWarning`` is emitted; pooled
+  ``oos_proba_nunique`` / ``n_constant_folds`` land in metrics.json.
+- ``min_train_events`` default 50 -> **30** (event scarcity; kwarg as before).
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import warnings
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import average_precision_score
 
 from sbdrl.config import Config, Paths
 from sbdrl.eval.metrics import (
@@ -63,6 +82,16 @@ from sbdrl.models.calibration import (
     set_coverage,
 )
 from sbdrl.models.checkpoint import append_metrics, save_checkpoint
+from sbdrl.models.gbm import (
+    CONSTANT_MODEL,
+    DEFAULT_EARLY_STOPPING_ROUNDS,
+    DEFAULT_LGBM_PARAMS,
+    LGBM_PARAM_GRID,
+    best_iteration_of,
+    constant_proba_flag,
+    fit_gbm,
+    grid_combos,
+)
 from sbdrl.models.registry import new_run_id, save_run_artifact
 
 # Absolute price-level / raw detector-level columns are NOT features (scale drifts
@@ -90,22 +119,14 @@ DROP_COLS = {
 }
 HTF_LEVEL_SUFFIXES = ("open", "high", "low", "close")
 
-# Week-5 (ROUND6 item 2): week-4 defaults (num_leaves=31, lgbm-default min_data_in_leaf=20,
-# no subsampling) were overconfident at n=858 (Brier 0.264 > base-rate 0.240, ECE 0.142),
-# so the DEFAULTS are strongly regularized. Ablate per run with
-# train_advisor(lgbm_params={"num_leaves": 31, "min_data_in_leaf": 20, ...}) — the
-# effective params are recorded in runs/<run_id>/config.json under "lgbm_params".
-DEFAULT_LGBM_PARAMS: dict[str, Any] = {
-    "objective": "binary",
-    "learning_rate": 0.05,
-    "n_estimators": 400,
-    "num_leaves": 15,  # was 31
-    "min_data_in_leaf": 50,  # was lgbm default 20
-    "feature_fraction": 0.8,  # column subsampling per tree
-    "bagging_fraction": 0.8,  # row subsampling ...
-    "bagging_freq": 1,  # ... every iteration
-    "class_weight": "balanced",
-}
+# Week-6 (ROUND7 root cause): the GBM defaults are FOLD-SIZE-AWARE and live in
+# models/gbm.py::DEFAULT_LGBM_PARAMS (re-exported here for backward compatibility):
+# min_data_in_leaf=10, num_leaves=7, lambda_l1=0.1, lambda_l2=1.0 — the week-5
+# min_data_in_leaf=50 forbade every split at 35-56 train events/fold and produced a
+# constant-0.5 model (gbm-v4 root cause, docs/council/ROUND7_WEEK5.md). Ablate per run
+# with train_advisor(lgbm_params={...}) — the pinned values override the mini-grid and
+# the effective (selected) params are recorded in runs/<run_id>/config.json under
+# "lgbm_params" + "lgbm_tuning".
 
 # Index of the "win" class (+1) in the 3-class conformal matrix [loss, flat, win].
 WIN_CLASS_IDX = 2
@@ -162,6 +183,16 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _update_config_json(run_dir: Path, updates: dict) -> None:
+    """Merge ``updates`` into runs/<run_id>/config.json (selection results are recorded)."""
+    import json
+
+    p = run_dir / "config.json"
+    d = json.loads(p.read_text())
+    d.update(updates)
+    p.write_text(json.dumps(d, indent=2, default=str))
+
+
 def load_event_dataset(
     features_path: Path, labels_path: Path
 ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
@@ -185,15 +216,27 @@ def load_event_dataset(
     return X, y, meta
 
 
-def _fit_lgbm(Xtr: pd.DataFrame, ytr: pd.Series, seed: int = 42, **overrides: Any):
-    """Fit the GBM with the week-5 regularized DEFAULT_LGBM_PARAMS; ``overrides``
-    (train_advisor kwarg ``lgbm_params``) ablate individual knobs (e.g. back to
-    num_leaves=31 for a week-4 comparison run)."""
-    import lightgbm as lgb
-
-    params: dict[str, Any] = {**DEFAULT_LGBM_PARAMS, "random_state": seed, "verbose": -1}
-    params.update(overrides)
-    return lgb.LGBMClassifier(**params).fit(Xtr, ytr)
+def _fit_lgbm(
+    Xtr: pd.DataFrame,
+    ytr: pd.Series,
+    seed: int = 42,
+    eval_set: tuple[pd.DataFrame, pd.Series] | None = None,
+    early_stopping_rounds: int | None = DEFAULT_EARLY_STOPPING_ROUNDS,
+    **overrides: Any,
+):
+    """Fit the GBM with the week-6 fold-size-aware DEFAULT_LGBM_PARAMS; ``overrides``
+    (train_advisor kwarg ``lgbm_params``) ablate/pin individual knobs (e.g. back to
+    num_leaves=31 for a week-4 comparison run). Week-6: early stopping on the
+    purged/embargoed ``eval_set`` (the val tail) via models/gbm.py::fit_gbm."""
+    params: dict[str, Any] = {**DEFAULT_LGBM_PARAMS, **overrides}
+    return fit_gbm(
+        Xtr,
+        ytr,
+        params,
+        seed=seed,
+        eval_set=eval_set,
+        early_stopping_rounds=early_stopping_rounds,
+    )
 
 
 def tune_act_rule(
@@ -289,9 +332,12 @@ def train_advisor(
     coverage_band: tuple[float, float] = (0.85, 0.95),  # OOS conformal coverage target
     flat_mass: float = 0.0,  # ROUND6 item 4: explicit flat-class mass (was silent 1e-6)
     cal_method: str = "isotonic",  # calibrator fit on the held-out val tail only
-    lgbm_params: dict[str, Any] | None = None,  # ablation overrides for DEFAULT_LGBM_PARAMS
+    lgbm_params: dict[str, Any] | None = None,  # ablation PIN overrides for DEFAULT_LGBM_PARAMS
+    lgbm_param_grid: dict[str, Any]
+    | None = None,  # None -> LGBM_PARAM_GRID (16 combos); {} disables tuning
+    early_stopping_rounds: int = DEFAULT_EARLY_STOPPING_ROUNDS,  # early stop on the purged val tail
     seed: int = 42,
-    min_train_events: int = 50,
+    min_train_events: int = 30,  # ROUND7 week-6: was 50 — too strict for 35-56-event folds
     resume: bool = False,
     run_id: str = "",
     dataset_revision: str | None = None,
@@ -312,6 +358,8 @@ def train_advisor(
         "labels_sha256": _sha256_file(labels_path),
     }
     lgbm_effective = {**DEFAULT_LGBM_PARAMS, **(lgbm_params or {})}
+    lgbm_grid = lgbm_param_grid if lgbm_param_grid is not None else LGBM_PARAM_GRID
+    combos = grid_combos(lgbm_grid)
 
     X, y, meta = load_event_dataset(features_path, labels_path)
     idx = X.index
@@ -347,6 +395,10 @@ def train_advisor(
             "flat_mass": flat_mass,
             "cal_method": cal_method,
             "lgbm_params": {k: v for k, v in lgbm_effective.items()},
+            # week-6 (ROUND7): GBM mini-grid + early stopping + fold-size knob recorded
+            "lgbm_param_grid": {k: list(v) for k, v in lgbm_grid.items()},
+            "early_stopping_rounds": early_stopping_rounds,
+            "min_train_events": min_train_events,
             "seed": seed,
             "act_rule": "conformal singleton {win} AND p_cal >= p_thresh; (alpha, p_thresh) "
             "tuned on the POOLED purged/embargoed val tails of all folds (tune_mode='pooled'; "
@@ -363,8 +415,9 @@ def train_advisor(
         pd.Timedelta(days=step_days),
         embargo=pd.Timedelta(minutes=embargo_bars),
     )
-    # ---- pass 1: per-window model fit on the purged fit part + held-out val tail ----
-    fold_cache: list[dict] = []
+    # ---- pass 1: per-window purged fit/val split; GBM mini-grid per fold with early
+    # stopping on the purged/embargoed val tail (ROUND7 week-6) ----
+    fold_specs: list[dict] = []
     for wi, w in enumerate(windows):
         tr_mask = (idx >= w.train_start) & (idx < w.train_end)
         te_mask = (idx >= w.test_start) & (idx < w.test_end)
@@ -381,32 +434,128 @@ def train_advisor(
         fit_idx, val_idx = folds[-1]
         if len(fit_idx) < 5 or len(val_idx) < 3:
             continue
-        # fit the model on the purged fit part ONLY (not on the val tail)
-        model = _fit_lgbm(Xtr.iloc[fit_idx], ytr.iloc[fit_idx], seed=seed, **(lgbm_params or {}))
-        proba_val = model.predict_proba(Xtr.iloc[val_idx])[:, 1]
-        y_val = ytr.iloc[val_idx].to_numpy()
-        ret_val = meta.loc[Xtr.iloc[val_idx].index, "ret_R"].to_numpy()
-        # honest calibration: calibrator fit on the HELD-OUT val tail (never on fit data)
-        calibrator = fit_calibrator(y_val, proba_val, method=cal_method)
-        p_cal_val = apply_calibrator(calibrator, proba_val)
-        cal_brier = float(np.mean((p_cal_val - y_val) ** 2))  # held-out (from the model) Brier
-        proba_te = model.predict_proba(Xte)[:, 1]
-        fold_cache.append(
+        X_val, y_val = Xtr.iloc[val_idx], ytr.iloc[val_idx]
+        fold_specs.append(
             {
                 "wi": wi,
                 "w": w,
-                "model": model,
-                "calibrator": calibrator,
-                "te_pos": np.where(te_mask)[0],
-                "Xte_index": Xte.index,
-                "proba_te": proba_te,
+                "X_fit": Xtr.iloc[fit_idx],
+                "y_fit": ytr.iloc[fit_idx],
+                "X_val": X_val,
+                "y_val": y_val,
+                "ret_val": meta.loc[X_val.index, "ret_R"].to_numpy(),
+                "Xte": Xte,
                 "yte": yte.to_numpy(),
+                "te_pos": np.where(te_mask)[0],
                 "ret_te": meta.loc[Xte.index, "ret_R"].to_numpy(),
                 "dir_te": meta.loc[Xte.index, "direction"].to_numpy(),
+            }
+        )
+
+    # ---- week-6 (ROUND7): GBM mini-grid — ONE param set for the whole run, selected
+    # ONLY on the pooled purged/embargoed val tails (never the OOS test) by val PR-AUC,
+    # tie-break val net R (reference rule p_cal >= 0.5). Every combo is fit per fold on
+    # the purged fit part ONLY, with early stopping on that fold's val tail. ----
+    pin = lgbm_params or {}
+    fitted: dict[tuple[int, int], dict] = {}
+    combo_pool: list[dict[str, list]] = [{"p_cal": [], "y": [], "ret": []} for _ in combos]
+    for spec in fold_specs:
+        for ci, combo in enumerate(combos):
+            params = {**DEFAULT_LGBM_PARAMS, **combo, **pin}
+            model = fit_gbm(
+                spec["X_fit"],
+                spec["y_fit"],
+                params,
+                seed=seed,
+                eval_set=(spec["X_val"], spec["y_val"]),
+                early_stopping_rounds=early_stopping_rounds,
+            )
+            proba_val = model.predict_proba(spec["X_val"])[:, 1]
+            y_val_arr = spec["y_val"].to_numpy()
+            # honest calibration: calibrator fit on the HELD-OUT val tail (never on fit data)
+            calibrator = fit_calibrator(y_val_arr, proba_val, method=cal_method)
+            p_cal_val = apply_calibrator(calibrator, proba_val)
+            cal_brier = float(np.mean((p_cal_val - y_val_arr) ** 2))  # held-out Brier
+            fitted[(spec["wi"], ci)] = {
+                "model": model,
+                "calibrator": calibrator,
                 "p_cal_val": p_cal_val,
-                "y_val": y_val,
-                "ret_val": ret_val,
                 "cal_brier": cal_brier,
+                "best_iteration": best_iteration_of(model),
+            }
+            combo_pool[ci]["p_cal"].append(p_cal_val)
+            combo_pool[ci]["y"].append(y_val_arr)
+            combo_pool[ci]["ret"].append(np.asarray(spec["ret_val"], dtype=float))
+
+    # pooled-val scoring of every combo + selection (Python max keeps the FIRST max ->
+    # deterministic tie order); nan PR-AUC (single-class pooled val) sorts last
+    grid_rows: list[dict] = []
+    for ci, combo in enumerate(combos):
+        p_pool = (
+            np.concatenate(combo_pool[ci]["p_cal"]) if combo_pool[ci]["p_cal"] else np.array([])
+        )
+        y_pool = np.concatenate(combo_pool[ci]["y"]) if combo_pool[ci]["y"] else np.array([])
+        ret_pool = np.concatenate(combo_pool[ci]["ret"]) if combo_pool[ci]["ret"] else np.array([])
+        if y_pool.size and 0 < y_pool.sum() < y_pool.size:
+            pr_auc = float(average_precision_score(y_pool, p_pool))
+        else:
+            pr_auc = float("nan")
+        act_ref = (p_pool >= 0.5).astype(float) if p_pool.size else np.array([])
+        net = float(np.sum(strategy_pnl_R(act_ref, ret_pool, cost))) if ret_pool.size else 0.0
+        grid_rows.append(
+            {
+                **combo,
+                "val_pr_auc": pr_auc,
+                "val_net_R": net,
+                "val_act_rate_p05": float(act_ref.mean()) if act_ref.size else 0.0,
+                "n_val_pooled": int(y_pool.size),
+            }
+        )
+
+    def _sel_key(ci: int) -> tuple[float, float]:
+        row = grid_rows[ci]
+        pr = row["val_pr_auc"]
+        return (pr if pr == pr else float("-inf"), row["val_net_R"])  # nan -> -inf
+
+    best_ci = max(range(len(combos)), key=_sel_key) if combos else 0
+    selected_combo = dict(combos[best_ci]) if combos else {}
+    selected_params = {**DEFAULT_LGBM_PARAMS, **selected_combo, **pin}
+    lgbm_tuning_record = {
+        "criterion": "max pooled val PR-AUC on the POOLED purged/embargoed val tails of all "
+        "folds (never the OOS test); tie-break = val net R at the reference rule p_cal >= 0.5",
+        "selected": selected_combo,
+        "selected_params": selected_params,
+        "n_combos": len(combos),
+        "n_val_pooled": int(grid_rows[best_ci]["n_val_pooled"]) if grid_rows else 0,
+        "early_stopping_rounds": early_stopping_rounds,
+        "grid": grid_rows,
+    }
+    _update_config_json(
+        run_dir, {"lgbm_params": selected_params, "lgbm_tuning": lgbm_tuning_record}
+    )
+
+    # fold cache with the SELECTED combo only; the OOS proba is predicted here for the
+    # first time — strictly AFTER the val-only selection (no OOS leakage, ROUND7)
+    fold_cache: list[dict] = []
+    for spec in fold_specs:
+        f = fitted[(spec["wi"], best_ci)]
+        fold_cache.append(
+            {
+                "wi": spec["wi"],
+                "w": spec["w"],
+                "model": f["model"],
+                "calibrator": f["calibrator"],
+                "te_pos": spec["te_pos"],
+                "Xte_index": spec["Xte"].index,
+                "proba_te": f["model"].predict_proba(spec["Xte"])[:, 1],
+                "yte": spec["yte"],
+                "ret_te": spec["ret_te"],
+                "dir_te": spec["dir_te"],
+                "p_cal_val": f["p_cal_val"],
+                "y_val": spec["y_val"].to_numpy(),
+                "ret_val": np.asarray(spec["ret_val"], dtype=float),
+                "cal_brier": f["cal_brier"],
+                "best_iteration": f["best_iteration"],
             }
         )
 
@@ -430,17 +579,17 @@ def train_advisor(
             coverage_band=coverage_band,
         )
         # record the chosen (alpha, p_thresh) in config.json (ROUND6: one pair, recorded)
-        cfg_path = run_dir / "config.json"
-        import json
-
-        cfg_json = json.loads(cfg_path.read_text())
-        cfg_json["tuned_alpha"] = pooled_tuning["alpha"]
-        cfg_json["tuned_p_thresh"] = pooled_tuning["p_thresh"]
-        cfg_json["tuning"] = {
-            k: v for k, v in pooled_tuning.items() if k not in ("conformal", "grid")
-        }
-        cfg_json["tuning"]["grid"] = pooled_tuning["grid"]
-        cfg_path.write_text(json.dumps(cfg_json, indent=2, default=str))
+        _update_config_json(
+            run_dir,
+            {
+                "tuned_alpha": pooled_tuning["alpha"],
+                "tuned_p_thresh": pooled_tuning["p_thresh"],
+                "tuning": {
+                    **{k: v for k, v in pooled_tuning.items() if k not in ("conformal", "grid")},
+                    "grid": pooled_tuning["grid"],
+                },
+            },
+        )
 
     # ---- pass 2: apply the ONE act rule per fold, record OOS per-event flags ----
     fold_rows = []
@@ -501,6 +650,24 @@ def train_advisor(
         strat = pd.Series(strategy_pnl_R(pos, retR_te, cost), index=fc["Xte_index"])
         tm = trading_metrics_R(strat)
         cm = classification_metrics(yte_arr, p_cal_te, pos_label=1)
+        # week-6 (ROUND7) constant-model detector: a constant OOS proba (nunique <= 1)
+        # means the GBM found no admissible split (fold smaller than min_data_in_leaf)
+        # and is just the base rate — log CONSTANT_MODEL in the fold row + warn
+        proba_te = fc["proba_te"]
+        flag_raw = constant_proba_flag(proba_te)
+        flag_cal = constant_proba_flag(p_cal_te)
+        fold_warnings = [f for f in (flag_raw, flag_cal) if f]
+        # dedupe, keep order
+        fold_warnings = list(dict.fromkeys(fold_warnings))
+        if fold_warnings:
+            warnings.warn(
+                f"{CONSTANT_MODEL}: fold {wi} OOS proba is constant "
+                f"(nunique raw={np.unique(proba_te).size}, cal={np.unique(p_cal_te).size}, "
+                f"n_test={len(yte_arr)}) — the GBM found no admissible split (train fold too "
+                "small for min_data_in_leaf); check lgbm_params / min_train_events (ROUND7)",
+                UserWarning,
+                stacklevel=2,
+            )
         row = {
             "fold": wi,
             "train": [str(w.train_start), str(w.train_end)],
@@ -516,6 +683,12 @@ def train_advisor(
             **tm,
             "cal_brier": fc["cal_brier"],  # honest: computed on the held-out val tail
             "cal_brier_scope": "val_heldout",
+            # week-6 (ROUND7): constant-model detector + early-stopping audit
+            "proba_nunique": int(np.unique(proba_te).size),
+            "proba_cal_nunique": int(np.unique(p_cal_te).size),
+            "constant_model": bool(fold_warnings),
+            "warnings": fold_warnings,
+            "best_iteration": int(fc["best_iteration"]),
         }
         fold_rows.append(row)
         append_metrics(run_dir, row)
@@ -523,6 +696,18 @@ def train_advisor(
             paths.models,
             exp,
             {"exp": exp, "fold": wi, "n_folds": len(windows), "models": len(models)},
+        )
+
+    # week-6 (ROUND7): pooled constant-model summary + one loud warning if any fold
+    # collapsed to a constant predictor
+    n_constant_folds = int(sum(1 for r in fold_rows if r["constant_model"]))
+    if n_constant_folds:
+        warnings.warn(
+            f"{CONSTANT_MODEL}: {n_constant_folds}/{len(fold_rows)} folds produced a constant "
+            "OOS proba — the model is the base rate on those folds (ROUND7 root cause: train "
+            "folds of 35-56 events vs min_data_in_leaf); see folds[].constant_model",
+            UserWarning,
+            stacklevel=2,
         )
 
     # aggregate OOS metrics — the SAME act rule as per fold (per-event act flags recorded above)
@@ -580,6 +765,11 @@ def train_advisor(
         ),
         "oos_conformal_coverage": cover_agg,
         "conformal_coverage_oos": cover_agg,  # gate key (scripts/eval_gate.py #11)
+        # week-6 (ROUND7): GBM mini-grid record + constant-model detector summary
+        "lgbm_tuning": lgbm_tuning_record,
+        "oos_proba_nunique": int(np.unique(oos_proba_raw[mask]).size) if mask.any() else 0,
+        "n_constant_folds": n_constant_folds,
+        "constant_model_folds": [r["fold"] for r in fold_rows if r["constant_model"]],
         "coverage_folds_mean": (
             float(np.mean([r["coverage"] for r in fold_rows])) if fold_rows else float("nan")
         ),

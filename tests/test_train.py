@@ -7,6 +7,7 @@ calibration is not in-sample, and the flat-class mass is an explicit knob."""
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -15,6 +16,7 @@ import pytest
 
 from sbdrl.config import Config, Paths
 from sbdrl.models.calibration import ConformalAdvisor, apply_calibrator, fit_calibrator, proba3
+from sbdrl.models.gbm import CONSTANT_MODEL, LGBM_PARAM_GRID, constant_proba_flag, grid_combos
 from sbdrl.train import (
     _proba3,
     act_rule,
@@ -169,7 +171,21 @@ def test_train_advisor_runs_and_writes_artifacts(tmp_path):
     assert cfg_json["tune_mode"] == "pooled" and "tuned_alpha" in cfg_json
     assert "tuned_p_thresh" in cfg_json and "tuning" in cfg_json
     assert cfg_json["flat_mass"] == 0.0  # explicit knob (was silent 1e-6)
-    assert cfg_json["lgbm_params"]["num_leaves"] == 15  # week-5 regularized defaults
+    # week-6 (ROUND7): fold-size-aware GBM — mini-grid selected on pooled val tails only,
+    # selected params recorded, min_train_events default relaxed to 30
+    assert cfg_json["min_train_events"] == 30
+    assert cfg_json["lgbm_params"]["num_leaves"] in (7, 15)
+    assert cfg_json["lgbm_params"]["min_data_in_leaf"] in (10, 20)
+    assert cfg_json["lgbm_tuning"]["selected"] == {
+        k: cfg_json["lgbm_params"][k]
+        for k in cfg_json["lgbm_tuning"]["selected"]
+        if k in cfg_json["lgbm_params"]
+    }
+    assert len(cfg_json["lgbm_tuning"]["grid"]) == 16  # default 2x2x2x2 mini-grid
+    assert all("val_pr_auc" in g and "val_net_R" in g for g in cfg_json["lgbm_tuning"]["grid"])
+    assert m["lgbm_tuning"]["n_combos"] == 16
+    assert m["n_constant_folds"] == sum(1 for f in m["folds"] if f["constant_model"])
+    assert "oos_proba_nunique" in m and all("proba_nunique" in f for f in m["folds"])
 
 
 def _synth_day(day_start_utc: pd.Timestamp, seed: int, prev_dl: float) -> pd.DataFrame:
@@ -302,13 +318,18 @@ def test_end_to_end_synthetic_pipeline(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _strong_signal_frame(n: int = 600, seed: int = 11):
+def _strong_signal_frame(n: int = 600, seed: int = 11, noise: float = 0.4, flip: float = 0.0):
     """Synthetic event frame with a STRONG learnable signal in feature ``sig``
-    (win/loss is nearly separable), so the act rule must fire (act_rate > 0)."""
+    (win/loss is nearly separable), so the act rule must fire (act_rate > 0).
+    ``flip`` injects a fraction of label noise (sig points against y) so conformal
+    coverage is not exactly 1.0 — like the 10% miscalibrated events in the unit test."""
     rng = np.random.default_rng(seed)
     idx = pd.date_range("2021-01-04", periods=n, freq="1D", tz="UTC")
     y = rng.integers(0, 2, n)  # 1 = winning trade
-    sig = np.where(y == 1, 1.0, -1.0) + rng.normal(0, 0.4, n)
+    sig = np.where(y == 1, 1.0, -1.0) + rng.normal(0, noise, n)
+    if flip > 0:
+        bad = rng.random(n) < flip
+        sig[bad] = -sig[bad]  # label noise: model confidently wrong on these
     feats = pd.DataFrame(
         {
             "sig": sig,
@@ -562,3 +583,170 @@ def test_per_fold_tuning_flag_keeps_week4_behavior(tmp_path):
     assert "tuned_alpha" not in cfg_json  # pooled pair only written in pooled mode
     with pytest.raises(ValueError):
         _run_on_frame(tmp_path / "x", feats, labels, "w5-bad", tune_mode="bogus")
+
+
+# ---------------------------------------------------------------------------
+# Week-6 (ROUND7 root cause, docs/council/ROUND7_WEEK5.md): fold-size-aware GBM
+# (min_data_in_leaf=10, num_leaves=7, l1/l2, early stopping on the val tail),
+# mini-grid selected on pooled val tails ONLY, and the CONSTANT_MODEL detector.
+# ---------------------------------------------------------------------------
+
+# one-combo grid keeps the detector tests fast (grid behaviour is covered separately)
+_ONE_COMBO_GRID = {
+    "num_leaves": (7,),
+    "min_data_in_leaf": (10,),
+    "feature_fraction": (1.0,),
+    "lambda_l2": (1.0,),
+}
+
+
+def test_constant_proba_flag_and_grid_combos_unit():
+    """Unit: the constant-model detector flags exactly the degenerate proba vectors,
+    and the mini-grid expands to the 16 default combos ({} disables tuning)."""
+    assert constant_proba_flag(np.array([0.5, 0.5, 0.5])) == CONSTANT_MODEL
+    assert constant_proba_flag(np.array([])) == CONSTANT_MODEL
+    assert constant_proba_flag(np.array([0.5])) == CONSTANT_MODEL
+    assert constant_proba_flag(np.linspace(0.0, 1.0, 5)) is None
+    assert constant_proba_flag(np.array([0.5, 0.6])) is None
+    combos = grid_combos(LGBM_PARAM_GRID)
+    assert len(combos) == 16  # 2 x 2 x 2 x 2
+    assert combos[0] == {
+        "num_leaves": 7,
+        "min_data_in_leaf": 10,
+        "feature_fraction": 0.7,
+        "lambda_l2": 0.0,
+    }
+    assert grid_combos(None) == combos  # None -> default grid
+    assert grid_combos({}) == [{}]  # empty -> single fit, tuning disabled
+
+
+def _constant_frame(n: int = 240, seed: int = 17):
+    """NON-informative feature set: every feature column is constant, so no split is
+    admissible and the GBM can only emit the base rate (deterministic constant proba)."""
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2021-01-04", periods=n, freq="1D", tz="UTC")
+    feats = pd.DataFrame(
+        {
+            "const_1": np.ones(n),
+            "const_2": np.full(n, 3.0),
+            "SB_AM": np.ones(n),
+            "Close": np.full(n, 4000.0),  # dropped as a feature (exact name)
+        },
+        index=idx,
+    )
+    labels = pd.DataFrame(
+        {
+            "direction": rng.choice([-1, 1], n),
+            "label": rng.choice([-1, 1], n),  # random: nothing to learn
+            "ret_R": rng.normal(0, 1, n),
+            "killzone": "SB_AM",
+        },
+        index=idx,
+    )
+    return feats, labels
+
+
+def test_constant_model_detector_warns_on_noninformative_features(tmp_path):
+    """ROUND7: a non-informative feature set must yield the CONSTANT_MODEL warning and
+    the flag in every fold row (this is exactly the gbm-v4 failure mode: constant 0.5)."""
+    feats, labels = _constant_frame()
+    with pytest.warns(UserWarning, match=CONSTANT_MODEL):
+        result, _ = _run_on_frame(
+            tmp_path,
+            feats,
+            labels,
+            "w6-const",
+            train_size_days=100,
+            test_size_days=40,
+            step_days=40,
+            min_train_events=30,
+            val_folds=5,
+            lgbm_param_grid=_ONE_COMBO_GRID,
+        )
+    m = result["metrics"]
+    assert m["n_folds"] >= 1
+    assert m["n_constant_folds"] == m["n_folds"]  # EVERY fold collapsed to the base rate
+    assert m["constant_model_folds"] == [f["fold"] for f in m["folds"]]
+    # pooled nunique counts the DISTINCT per-fold constants (one base rate per fold)
+    assert m["oos_proba_nunique"] <= m["n_folds"]
+    for f in m["folds"]:
+        assert f["constant_model"] is True
+        assert CONSTANT_MODEL in f["warnings"]
+        assert f["proba_nunique"] <= 1
+
+
+def test_constant_model_detector_silent_on_informative_features(tmp_path):
+    """ROUND7 counterpart: an informative feature set must NOT trigger CONSTANT_MODEL —
+    the OOS proba varies and no fold row is flagged."""
+    feats, labels = _strong_signal_frame(seed=41)
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        result, _ = _run_on_frame(
+            tmp_path,
+            feats,
+            labels,
+            "w6-info",
+            lgbm_param_grid=_ONE_COMBO_GRID,
+        )
+    m = result["metrics"]
+    assert not any(CONSTANT_MODEL in str(w.message) for w in rec)
+    assert m["n_constant_folds"] == 0
+    assert m["constant_model_folds"] == []
+    assert m["oos_proba_nunique"] > 1
+    for f in m["folds"]:
+        assert f["constant_model"] is False
+        assert f["warnings"] == []
+        assert f["proba_nunique"] > 1
+
+
+def test_week6_sparse_folds_nonconstant_oos_high_pr_auc(tmp_path):
+    """ROUND7 week-6 e2e on REAL-SHAPED SPARSE data: ~60 train events per WFO fold (like
+    858 events / 33 folds in production) with the DEFAULT 16-combo GBM mini-grid. The
+    OOS proba must vary (nunique > 5, no CONSTANT_MODEL fold), pooled OOS PR-AUC > 0.8
+    on a strong signal, and the week-5 pooled act-rule tuning must be feasible on the
+    now-non-constant model: val_act_rate >= min_act_rate with constraints_met=True."""
+    # flip=8% label noise so val conformal coverage lands inside [0.85, 0.95]
+    # (a perfectly separable signal gives coverage 1.0 -> infeasible by design)
+    feats, labels = _strong_signal_frame(n=300, seed=5, noise=0.3, flip=0.08)
+    result, paths = _run_on_frame(
+        tmp_path,
+        feats,
+        labels,
+        "w6-sparse",
+        train_size_days=60,  # ~60 events per train window — the ROUND7 sparse shape
+        test_size_days=30,
+        step_days=30,
+        embargo_bars=60,
+        fold_embargo=2,
+        min_train_events=30,
+        val_folds=5,
+        dataset_revision="w6-synthetic",
+        # NOTE: no lgbm_param_grid override -> the full default 16-combo grid is used
+    )
+    m = result["metrics"]
+    assert m["n_folds"] >= 5
+    # non-constant OOS predictions (the week-6 headline: no more constant-0.5 model)
+    assert m["oos_proba_nunique"] > 5
+    assert m["n_constant_folds"] == 0
+    assert all(f["constant_model"] is False for f in m["folds"])
+    assert all(f["proba_nunique"] > 1 for f in m["folds"])
+    # strong signal learned despite ~44-event fit parts: PR-AUC clearly above base
+    assert m["oos_classification"]["pr_auc"] > 0.8
+    # week-5 pooled act-rule tuning kept; feasible on a non-constant model
+    assert m["tuning"]["mode"] == "pooled"
+    assert m["tuning"]["constraints_met"] is True
+    assert m["tuning"]["val_act_rate"] >= m["tuning"]["min_act_rate"] >= 0.10
+    # GBM mini-grid: 16 combos selected on the POOLED VAL TAILS ONLY, recorded everywhere
+    assert m["lgbm_tuning"]["n_combos"] == 16
+    assert len(m["lgbm_tuning"]["grid"]) == 16
+    assert m["lgbm_tuning"]["n_val_pooled"] >= 5 * m["n_folds"]
+    assert all("val_pr_auc" in g and "val_net_R" in g for g in m["lgbm_tuning"]["grid"])
+    cfg_json = json.loads((paths.runs / result["run_id"] / "config.json").read_text())
+    assert cfg_json["lgbm_tuning"]["selected"] == m["lgbm_tuning"]["selected"]
+    assert cfg_json["lgbm_params"] == m["lgbm_tuning"]["selected_params"]
+    assert cfg_json["min_train_events"] == 30 and cfg_json["early_stopping_rounds"] == 50
+    # early stopping on the purged val tail: folds record the iteration actually used
+    assert all(f["best_iteration"] >= 1 for f in m["folds"])
+    # the per-event OOS parquet carries the varying proba (audit artifact)
+    oos = pd.read_parquet(paths.runs / result["run_id"] / "artifacts" / "oos_predictions.parquet")
+    assert oos["proba_raw"].nunique() > 5

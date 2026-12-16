@@ -116,6 +116,14 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
              "val_act_rate": …, "val_coverage": …, "val_net_R": …, "constraints_met": …,
              "min_act_rate": 0.10, "coverage_band": [0.85, 0.95], "flat_mass": 0.0,
              "grid": [{alpha, p_thresh, act_rate, coverage, net_R, feasible}, …]},  // week-5 (ROUND6)
+  "lgbm_tuning": {"criterion": "max pooled val PR-AUC (pooled purged val tails only, never OOS); "
+                  "tie-break val net R @ p_cal>=0.5",
+                  "selected": {num_leaves, min_data_in_leaf, …},   // week-6 (ROUND7) mini-grid
+                  "selected_params": {…full effective LGBM params…},
+                  "n_combos": 16, "n_val_pooled": …, "early_stopping_rounds": 50,
+                  "grid": [{num_leaves, …, val_pr_auc, val_net_R, val_act_rate_p05, n_val_pooled}, …]},
+  "oos_proba_nunique": …,        // week-6 (ROUND7) constant-model detector, pooled
+  "n_constant_folds": …, "constant_model_folds": [fold, …],
   "cost_sweep": [{"cost_R": 0.1, "n_trades": …, "cum_R": …, "expectancy_R": …,
                   "expectancy_ci": [lo, hi], "expectancy_ci_lower": lo, …}, …],
   "breakeven_cost_R": …,
@@ -125,7 +133,11 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
   "oos_reliability": [{"bin": …, "lo": …, "hi": …, "n": …, "mean_p": …, "frac_pos": …}, …],
   "folds": [{"fold": 0, "train": […], "test": […], "n_test": …, "alpha": …, "p_thresh": …,
              "act_rate": …, "n_act": …, "coverage": …, "cal_brier": …,
-             "cal_brier_scope": "val_heldout", …}]
+             "cal_brier_scope": "val_heldout",
+             "proba_nunique": …, "proba_cal_nunique": …,     // week-6 (ROUND7) detector
+             "constant_model": false, "warnings": [],          // ["CONSTANT_MODEL"] when constant
+             "best_iteration": …,                               // trees used after early stopping
+             …}]
 }
 ```
 
@@ -150,8 +162,23 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
   `cal_brier` on that same tail (`cal_brier_scope: "val_heldout"`) — not the in-sample 0.0 fingerprint;
   OOS reliability curve (`oos_reliability`) + ECE + Brier vs base-rate on the pooled OOS calibrated
   proba. At n=858 week-4 was overconfident (Brier 0.264 > base 0.240), so GBM defaults are
-  regularized (`num_leaves=15`, `min_data_in_leaf=50`, `feature_fraction=0.8`, `bagging 0.8/1` —
-  `DEFAULT_LGBM_PARAMS`, ablatable via `lgbm_params`).
+  regularized — and **fold-size-aware since week-6 (ROUND7)**: train folds carry only 35–56 events,
+  so `min_data_in_leaf=50` forbade every split (constant-0.5 model, gbm-v4 root cause). Defaults
+  are now `min_data_in_leaf=10`, `num_leaves=7`, `lambda_l1=0.1`, `lambda_l2=1.0`,
+  `feature_fraction=0.8`, `bagging 0.8/1`, `n_estimators=400` as a cap with **early stopping
+  (50 rounds) on the purged/embargoed val tail** (`DEFAULT_LGBM_PARAMS` in `models/gbm.py`).
+  A 16-combo mini-grid (`LGBM_PARAM_GRID`) is selected once per run on the **pooled val tails only**
+  by val PR-AUC (tie-break val net R) — never on OOS; chosen combo + grid recorded under
+  `lgbm_tuning` in config.json/metrics.json; `lgbm_params` pins override the grid. With a
+  non-constant model the tuned `(alpha, p_thresh)` should satisfy `val_act_rate ≥ min_act_rate`
+  whenever a feasible grid point exists (`constraints_met: true`); otherwise the fallback records
+  `constraints_met: false` (never silently relaxing the coverage band).
+- **Constant-model detector (week-6, ROUND7):** after each fold, a constant OOS proba
+  (`nunique ≤ 1`) logs `CONSTANT_MODEL` in the fold row (`warnings`, `constant_model: true`) and
+  warns; pooled `oos_proba_nunique` / `n_constant_folds` / `constant_model_folds` are reported in
+  metrics.json. A run with `n_constant_folds > 0` has folds where the "model" is just the base rate —
+  do not read PR-AUC there as edge. Tests: non-informative features → warning; informative → none;
+  sparse (~60 events/fold) strong signal → `oos_proba_nunique > 5`, PR-AUC > 0.8.
 - **Conformal:** 3-class sets over `{loss, flat, win}` with an explicit `flat_mass` knob (default 0.0,
   recorded in `config.json`; the silent `1e-6` is gone). OOS coverage is reported per fold and pooled
   and must stay in [0.85, 0.95] (gate check #11).
