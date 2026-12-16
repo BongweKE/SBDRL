@@ -110,16 +110,51 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
               "dsr_naive_artifact": …},    // legacy formula, artifact only (F6)
   "oos_trading": {"n": …, "n_trades": …, "cum_R": …, "expectancy_R": …, "hit_rate": …,
                   "payoff_ratio": …, "sharpe_per_trade": …, "max_drawdown_R": …},
-  "acted_rule": {"n_trades": …, "act_rate": …},   // conformal singleton ∧ p̂ ≥ tuned threshold
+  "acted_rule": {"n_trades": …, "act_rate": …, "n_events_oos": …, "sum_fold_n_act": …,
+                 "aggregate_equals_sum_folds": true},  // conformal singleton {win} ∧ p̂_cal ≥ tuned p_thresh
+  "tuning": {"mode": "pooled", "alpha": …, "p_thresh": …, "n_val_pooled": …,
+             "val_act_rate": …, "val_coverage": …, "val_net_R": …, "constraints_met": …,
+             "min_act_rate": 0.10, "coverage_band": [0.85, 0.95], "flat_mass": 0.0,
+             "grid": [{alpha, p_thresh, act_rate, coverage, net_R, feasible}, …]},  // week-5 (ROUND6)
   "cost_sweep": [{"cost_R": 0.1, "n_trades": …, "cum_R": …, "expectancy_R": …,
                   "expectancy_ci": [lo, hi], "expectancy_ci_lower": lo, …}, …],
   "breakeven_cost_R": …,
   "per_year": {"2012": {"n_trades": …, "cum_R": …, "expectancy_R": …}, …},
   "positive_year_fraction": …,                    // fraction of years with expectancy_R > 0
-  "conformal_coverage_oos": …,                    // empirical OOS coverage at alpha=0.10
-  "folds": [{"fold": 0, "train": […], "test": […], "n_test": …, "coverage": …, …}]
+  "conformal_coverage_oos": …,                    // pooled OOS coverage (gate key; per-fold in folds[].coverage)
+  "oos_reliability": [{"bin": …, "lo": …, "hi": …, "n": …, "mean_p": …, "frac_pos": …}, …],
+  "folds": [{"fold": 0, "train": […], "test": […], "n_test": …, "alpha": …, "p_thresh": …,
+             "act_rate": …, "n_act": …, "coverage": …, "cal_brier": …,
+             "cal_brier_scope": "val_heldout", …}]
 }
 ```
+
+## Act rule (week-5, ROUND6 diagnosis items 1+2)
+
+- **One rule, identical per fold and in the aggregate:** act iff the conformal set is the singleton
+  `{win}` **and** `p̂_cal ≥ p_thresh` (`train.py::act_rule`). The aggregate metrics reuse the per-event
+  act flags, so with **disjoint test windows** (`step == test_size`) `oos_trading.n_trades ==
+  n_acted_trades == Σ folds[].n_act` exactly — asserted by `tests/test_train.py`
+  (`aggregate_equals_sum_folds`). With overlapping windows (step < test) the aggregate counts each
+  event once (last writer wins) while folds double-count it; both numbers are reported.
+- **(α, p_thresh) tuned ONCE on the POOLED purged/embargoed val tails of all folds**
+  (`tune_mode="pooled"`, default). Per-fold tuning on a ~20–40-event tail picks extremes and the
+  singleton rule never fires (gbm-v3: **0/858 events acted**). Feasibility filter on the pooled val:
+  `val act_rate ≥ min_act_rate` (default **0.10** — aim ≥ 10% of events acted) **and** `val coverage ∈
+  coverage_band` (default **[0.85, 0.95]**); objective = cost-aware net R on the pooled val tail;
+  tie-break = fewer trades. If no grid point is feasible, fall back to max net R and record
+  `constraints_met: false` (never silently relax the coverage band). `tune_mode="per_fold"` keeps the
+  week-4 behavior. The chosen pair + full grid are recorded in `config.json` (`tuned_alpha`,
+  `tuned_p_thresh`, `tuning`) and `metrics.json["tuning"]`.
+- **Calibration honesty:** isotonic/Platt fit on the held-out val tail of each train block only;
+  `cal_brier` on that same tail (`cal_brier_scope: "val_heldout"`) — not the in-sample 0.0 fingerprint;
+  OOS reliability curve (`oos_reliability`) + ECE + Brier vs base-rate on the pooled OOS calibrated
+  proba. At n=858 week-4 was overconfident (Brier 0.264 > base 0.240), so GBM defaults are
+  regularized (`num_leaves=15`, `min_data_in_leaf=50`, `feature_fraction=0.8`, `bagging 0.8/1` —
+  `DEFAULT_LGBM_PARAMS`, ablatable via `lgbm_params`).
+- **Conformal:** 3-class sets over `{loss, flat, win}` with an explicit `flat_mass` knob (default 0.0,
+  recorded in `config.json`; the silent `1e-6` is gone). OOS coverage is reported per fold and pooled
+  and must stay in [0.85, 0.95] (gate check #11).
 
 `evals/baseline.json` wraps the same object under `"metrics"` plus an `"unavailable"` map
 (`{"<dotted.path or glob>": "reason"}`) for fields a run could not produce — the gate prints the
