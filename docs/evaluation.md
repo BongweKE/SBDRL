@@ -6,20 +6,152 @@ in-sample split (the legacy runs all evaluated in-sample — see prior-experimen
 
 ## Splits
 - **Anchored walk-forward** (`eval/walkforward.py`): expanding train (≥1–2y) → test (1–3 months),
-  step 1 month. Primary protocol.
+  step 1 month. Primary protocol. Train/test are disjoint **plus an embargo ≥ the label horizon**
+  (vertical barrier, default 60 bars) — ROUND5 P0.
 - **Purged/embargoed k-fold** inside each training block: embargo ≥ label horizon (triple-barrier
   vertical barrier, default 60 bars) so overlapping labels don't leak across folds.
-- **Combinatorial purged CV (CPCV)** on the full sample → **PBO** (probability of backtest
-  overfitting) and **deflated Sharpe (DSR)** on the equity curve.
+- **Combinatorial purged CV (CPCV)** on the WFO blocks → **PBO** (probability of backtest
+  overfitting) and **deflated Sharpe (DSR)** — see below.
 
 ## Metrics
 Classification (per killzone and overall), `eval/metrics.py`:
-- **PR-AUC** (not ROC-AUC, under imbalance), **Brier**, **ECE** + reliability diagram, MCC.
-Trading (cost-aware backtest, `eval/backtest.py` — executes at t+1, cost per |Δposition|):
-- **Expectancy** = hit_rate·avg_win − loss_rate·avg_loss; hit rate; payoff ratio; max drawdown;
-  Sharpe/Sortino (annualised at 390 min/day); per-killzone and per-year breakdowns; trade count.
-Overfitting:
-- **PBO** via CPCV; **DSR**; cost-sensitivity sweep; drop features that only help in-sample.
+- **PR-AUC** (not ROC-AUC, under imbalance) with **by-day block-bootstrap CI** (fixed seed),
+  **Brier** vs the base-rate constant predictor (`brier_base_rate = base·(1−base)`, useful only if
+  `brier < brier_base_rate`), **ECE** + reliability diagram, **MCC** — computed as
+  `matthews_corrcoef(y_bin, (p>0.5).astype(int))`, both sides in {0,1} (ROUND5 F4 fix).
+Trading (cost-aware, `eval/costs.py` + `eval/backtest.py` — bar-level backtest executes at t+1,
+cost per |Δposition|):
+- **Expectancy** = hit_rate·avg_win − loss_rate·avg_loss (in R, per trade, **after** cost),
+  hit rate, payoff ratio, max drawdown, Sharpe/Sortino; per-killzone and per-year breakdowns;
+  trade count. `ret_R` is trade-signed — never multiply by position again (ROUND5 F1).
+Overfitting (`eval/overfit.py`):
+- **PBO via real CPCV** and **corrected DSR** — definitions and formulas below.
+- Cost-sensitivity sweep; drop features that only help in-sample.
+
+## PBO (probability of backtest overfitting) — `eval/overfit.py::pbo_from_returns`
+
+Given the time-ordered WFO **block** return series (one series per fold), draw `n_configs` random
+CPCV configurations: choose `n_test_blocks` of `n_blocks` blocks as OOS, purge from IS every block
+within `embargo_blocks` (block-index distance ≈ time adjacency) of an OOS block
+(`cpcv_partitions`, seeded + deduplicated, capped at C(n_blocks, k)). Per configuration compute
+per-observation Sharpe `sr = mean(r)/std(r)` on the pooled IS and OOS returns (no √n scaling) for
+each strategy; the **IS-best** strategy is the one with max IS Sharpe.
+
+**PBO = fraction of configurations where the IS-best strategy's OOS Sharpe < reference**
+(standard reference = 0, Bailey et al.: "the best in-sample performer fails out-of-sample").
+Also reported: `n_configs` actually used, median OOS Sharpe, and the per-config arrays. A mapping
+`{name: [block series, …]}` evaluates several strategy configurations at once. Pure noise gives
+PBO ≈ 0.5; a real persistent edge gives PBO ≈ 0. Target: **PBO ≤ 0.10**.
+
+## Corrected DSR (deflated Sharpe) — `eval/overfit.py::deflated_sharpe_corrected`
+
+Per-observation Sharpe `SR = mean(r)/std(r)` — **no √n pre-scaling** (the variance formula already
+carries 1/n; pre-scaling and then dividing by n again is the week-3 double-count artifact, F6).
+With empirical skew γ₃ and Pearson kurtosis γ₄ of the pooled OOS return series (n = number of
+return observations):
+
+```
+Var[SR] = var_sr · (1 − γ₃·SR + (γ₄−1)/4 · SR²) / n
+SR*     = √Var[SR] · [ (1−γ)·Φ⁻¹(1−1/N) + γ·Φ⁻¹(1−1/(N·e)) ]     (γ = Euler–Mascheroni 0.5772…)
+DSR     = Φ( (SR − SR*) / √Var[SR] )        = P(true SR > 0 | N trials searched)
+```
+
+`N` (`n_trials`) = number of strategy configurations actually searched (logged in the run
+artifact) — **not** the number of overlapping WFO folds. Compute DSR on the **single pooled OOS
+return series** and per killzone (`dsr_per_group`), and also at N=1 for reference. The legacy
+`metrics.deflated_sharpe` (no benchmark term, √n double-count) is retained **only** behind the
+explicit `artifact=True` flag, warns otherwise, and its value may be reported only under the key
+`dsr_naive_artifact`. Week-3 recomputed honestly: DSR ≈ 0.76 at N=1, ≈ 0.03 at N=131 → no edge.
+Target: **corrected DSR ≥ 0.95**.
+
+## Cost model & sweep — `eval/costs.py`
+
+Per-trade cost in R (spread + commission + slippage), applied as `cost_R · |Δpos|` exactly like
+`eval/backtest.py:23` (at event level pass `dpos=pos.abs()` to charge once per round trip).
+`ret_R` is trade-signed (`labels.py`: +2 TP / −1 SL) — the strategy P&L is
+`ret_R.where(acted) − cost_R·|Δpos|`, never `pos·ret_R` (F1 sign bug).
+
+```python
+from sbdrl.eval.costs import cost_sweep_with_ci, DEFAULT_COST_GRID_R  # (0, 0.02, 0.05, 0.1, 0.2) R
+rows = cost_sweep_with_ci(ret_R=oos_ret_R, pos=acted_pos, dpos=acted_pos.abs(), n_boot=2000, seed=42)
+# rows[i] = {"cost_R", n_trades, cum_R, expectancy_R, expectancy_ci, expectancy_ci_lower, …, breakeven_cost_R}
+```
+
+**Call contract for `train.py`**: after the WFO loop, build the pooled OOS acted-rule series
+(`oos_ret_R`, `acted_pos`, indexed by event timestamps), persist the per-event frame to
+`runs/<run_id>/artifacts/oos_predictions.parquet`, and store `cost_sweep_with_ci(...)` as
+`cost_sweep` plus `breakeven_cost_R` (= gross_R / Σ|Δpos|, the cost at which cum_R = 0) in
+`metrics.json`. The default grid is `{0, 0.02, 0.05, 0.1, 0.2}` R; **breakeven must be shown,
+not hidden** (week-3 breakeven was ≈ 0.033R/trade → realistic costs flip cum_R negative).
+
+## Bootstrap CIs — `eval/metrics.py`
+
+`block_bootstrap_ci` / `block_bootstrap_stat_ci` / `expectancy_ci_by_day` resample **whole days**
+(not events — intraday events are correlated), `n_boot=2000`, fixed `seed=42`, 95% percentile CI.
+`classification_metrics_with_ci` adds `pr_auc_ci` / `pr_auc_ci_lower` to the pooled and
+per-killzone classification metrics. Decisions use CI **lower bounds** only.
+
+## metrics.json key contract (produced by `train.py`, consumed by `scripts/eval_gate.py`)
+
+```jsonc
+{
+  "run_id": "…", "dataset_revision": "h0d4r1/SPX@<sha>", "git_sha": "…",
+  "n_events": 3912, "n_folds": 131, "base_rate_win": 0.3254,
+  "oos_classification": {"pr_auc": …, "pr_auc_ci": [lo, hi], "brier": …, "brier_base_rate": …,
+                         "base_rate": …, "ece": …, "mcc": …},          // fixed MCC (F4)
+  "per_killzone": {"SB_London": {"n": …, "base_rate": …, "pr_auc": …, "pr_auc_ci": [lo, hi],
+                                 "pr_auc_ci_lower": lo, "brier": …, "ece": …, "mcc": …}, …},
+  "overfit": {"pbo": …, "n_configs": …, "n_test_blocks": …, "embargo_blocks": …,
+              "oos_sharpe_median": …,
+              "dsr_corrected": …,          // pooled OOS, N = n_trials logged below
+              "dsr_corrected_n1": …,       // same series at N=1
+              "dsr_per_killzone": {"SB_AM": {"dsr": …, "sr": …, "n_obs": …}, …},
+              "n_trials": …,               // configs actually searched — NOT the fold count
+              "dsr_naive_artifact": …},    // legacy formula, artifact only (F6)
+  "oos_trading": {"n": …, "n_trades": …, "cum_R": …, "expectancy_R": …, "hit_rate": …,
+                  "payoff_ratio": …, "sharpe_per_trade": …, "max_drawdown_R": …},
+  "acted_rule": {"n_trades": …, "act_rate": …},   // conformal singleton ∧ p̂ ≥ tuned threshold
+  "cost_sweep": [{"cost_R": 0.1, "n_trades": …, "cum_R": …, "expectancy_R": …,
+                  "expectancy_ci": [lo, hi], "expectancy_ci_lower": lo, …}, …],
+  "breakeven_cost_R": …,
+  "per_year": {"2012": {"n_trades": …, "cum_R": …, "expectancy_R": …}, …},
+  "positive_year_fraction": …,                    // fraction of years with expectancy_R > 0
+  "conformal_coverage_oos": …,                    // empirical OOS coverage at alpha=0.10
+  "folds": [{"fold": 0, "train": […], "test": […], "n_test": …, "coverage": …, …}]
+}
+```
+
+`evals/baseline.json` wraps the same object under `"metrics"` plus an `"unavailable"` map
+(`{"<dotted.path or glob>": "reason"}`) for fields a run could not produce — the gate prints the
+reason on the FAIL line. **A missing key is an explicit FAIL, never a pass.**
+
+## Edge gate (ROUND5 P1) — `scripts/eval_gate.py`
+
+```
+PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json   # default: evals/baseline.json
+```
+
+All of the following must hold on the pooled OOS set of the pinned dataset (exit 0 = PASS,
+1 = FAIL with a readable per-check report, 2 = unreadable input):
+
+| # | Check | Threshold |
+|---|---|---|
+| 1 | `overfit.pbo` (CPCV) | ≤ 0.10 |
+| 2 | `overfit.dsr_corrected` (pooled OOS, N = logged trials) | ≥ 0.95 |
+| 3 | `oos_classification.pr_auc` (pooled OOS) | ≥ 0.36 |
+| 4 | `per_killzone.<kz>.pr_auc_ci_lower` in **every** killzone | > 0.325 (base rate) |
+| 5 | `oos_classification.mcc` (fixed label) | ≥ 0.05 |
+| 6 | `cost_sweep` @ 0.1R: `expectancy_R` / `expectancy_ci_lower` | ≥ 0.05R / > 0 |
+| 7 | `n_trades` (acted rule) | ≥ 300 |
+| 8 | `positive_year_fraction` | ≥ 0.70 |
+| 9 | `oos_classification.ece` | ≤ 0.05 |
+| 10 | `oos_classification.brier` | ≤ 0.2195 (= base·(1−base) at base 0.3254) |
+| 11 | `conformal_coverage_oos` at α=0.10 | ∈ [0.85, 0.95] |
+
+Anything short = "no edge demonstrated"; the advisor abstains by default
+(`docs/council/ROUND5_COUNCIL.md` P1, REVIEW_2026-03-30_antioverfit.md §5).
+`evals/baseline.json` holds the PRE-FIX week-3 baseline and fails this gate by design until a
+fixed run passes it (see `evals/README.md`).
 
 ## Advisor-level reporting
 For each killzone bar: direction, calibrated p̂, conformal set, tier. Aggregate: abstention rate,
@@ -35,5 +167,6 @@ PR-AUC/Brier/ECE per killzone, and trading metrics of the act-rule equity curve.
 - `tests/` encode the above (DST, FVG/MSS known-answer, triple-barrier no-lookahead, backtest shift).
 
 ## Baseline for the CI model-eval gate
-`evals/baseline.json` (committed) holds the baseline model's metrics; `pr.yml` fails if a PR's model
-eval is worse than baseline on the pinned dataset (see `docs/ci-cd.md`).
+`evals/baseline.json` (committed) holds the baseline model's metrics in the contract above;
+`scripts/eval_gate.py` (wired into `pr.yml` as `model-eval-gate`) fails the build on any
+edge-gate FAIL — see `docs/ci-cd.md` and `evals/README.md`.
