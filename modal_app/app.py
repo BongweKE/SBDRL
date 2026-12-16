@@ -667,6 +667,7 @@ def main(
                 sha=sha,
                 timeout_s=timeout_s,
                 push=push,
+                labels_file=labels,
             )
         )
     elif job == "eval":
