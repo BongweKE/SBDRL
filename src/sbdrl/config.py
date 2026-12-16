@@ -174,24 +174,37 @@ class ConfluenceConfig:
 
 @dataclass(frozen=True)
 class VariantsConfig:
-    """Event-scarcity label variants (ROUND7 week-6, branch fix/w6-events).
+    """Event-scarcity label variants (ROUND7 week-6, branch fix/w6-events; extended
+    ROUND8 week-7, branch fix/w7-events).
 
     A features run ALWAYS writes the default label set ``labels.parquet`` at
     (``ConfluenceConfig.window`` = 30, ``BarrierConfig.vertical_bars`` = 60). When the
     enable flags are on, the SAME run additionally emits:
       - ``labels_w<w>.parquet`` per extra confluence window ``w`` in ``windows``
-        (labeled at the default vertical barrier), and
+        (labeled at the default vertical barrier) — week-7: windows (30, 45, 60) →
+        ``labels_w45.parquet`` + ``labels_w60.parquet``;
       - ``labels_v<v>.parquet`` per extra vertical barrier ``v`` in ``verticals``
         (the DEFAULT-window events relabeled at horizon ``v`` — same events, different
-        barrier horizon).
+        barrier horizon) — ``labels_v30/v20.parquet``;
+      - ``labels_w<w>_v<v>.parquet`` per (window, vertical) pair in ``combos`` — week-7:
+        ``labels_w45_v30.parquet`` (window-45 events at horizon 30 — the densest combo),
+        emitted when BOTH enable flags are on and both values are in ``windows`` /
+        ``verticals``;
+      - ``labels_SB_<killzone>.parquet`` per killzone (``SB_London/SB_AM/SB_PM``) — the
+        events at ``killzone_window`` (default 45) filtered to that killzone, labeled at
+        the default vertical barrier, so per-killzone models can be trained from one
+        features run (ROUND8 week-7).
     Per-variant event/label counts land in the summary under ``window_variants`` /
-    ``vertical_variants``. Defaults keep current behaviour: only window 30 + vertical 60
-    are written. Flip per run via ``sbdrl features --variants``, Modal
+    ``vertical_variants`` / ``combo_variants`` / ``killzone_variants`` plus a flat
+    ``label_files`` {file: n_events} map. Defaults keep current behaviour: only window 30
+    + vertical 60 are written. Flip per run via ``sbdrl features --variants``, Modal
     ``--job features --variants``, or env ``SBDRL_VARIANTS`` (see apply_env_overrides).
     """
 
-    windows: tuple[int, ...] = (30, 45)  # confluence windows to label (30 = default)
+    windows: tuple[int, ...] = (30, 45, 60)  # confluence windows to label (30 = default)
     verticals: tuple[int, ...] = (60, 30, 20)  # barrier horizons to label (60 = default)
+    combos: tuple[tuple[int, int], ...] = ((45, 30),)  # (window, vertical) cross combos
+    killzone_window: int = 45  # confluence window for the per-killzone label files
     enable_window_variants: bool = False  # write labels_w<w>.parquet for w != default window
     enable_vertical_variants: bool = False  # write labels_v<v>.parquet for v != default vertical
 

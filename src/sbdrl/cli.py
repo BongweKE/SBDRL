@@ -86,9 +86,12 @@ def features(
     variants: bool = typer.Option(
         False,
         "--variants",
-        help="Also write the event-scarcity label variants in one run (ROUND7 week-6): "
-        "labels_w45.parquet (confluence window 45) + labels_v30/v20.parquet (barrier "
-        "horizon 30/20, same events). Lists come from Config.variants; default off",
+        help="Also write the event-scarcity label variants in one run (ROUND7 week-6 + "
+        "ROUND8 week-7): labels_w45/w60.parquet (confluence windows 45/60), "
+        "labels_v30/v20.parquet (barrier horizon 30/20, same window-30 events), "
+        "labels_w45_v30.parquet (window 45 x horizon 30 combo) and labels_SB_{London,AM,PM}"
+        ".parquet (per-killzone events at window 45). Lists come from Config.variants; "
+        "default off",
     ),
 ):
     """Build features + windowed confluence labels on the cached data; cache to parquet + summary."""
@@ -98,8 +101,9 @@ def features(
 
     cfg = Config()
     if variants:
-        # event-scarcity levers (ROUND6 item 4 / ROUND7 week-6): label ALL configured variants
-        # in one run — labels_w45.parquet plus labels_v30/v20.parquet (env SBDRL_VARIANTS
+        # event-scarcity levers (ROUND6 item 4 / ROUND7 week-6 / ROUND8 week-7): label ALL
+        # configured variants in one run — labels_w45/w60.parquet, labels_v30/v20.parquet,
+        # the w45_v30 combo and the per-killzone labels_SB_*.parquet (env SBDRL_VARIANTS
         # can narrow this to "windows"/"verticals"; see config.apply_env_overrides)
         cfg = replace(
             cfg,

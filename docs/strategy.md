@@ -76,11 +76,13 @@ Best instruments: NQ / ES index futures, major FX (GBPUSD, EURUSD), XAUUSD. Our 
     window.
   - **HTF alignment**: 15m/1h/4h close slopes in ATR, alignment flags, `bars_since_kz_open`,
     `atr_pctile_20d` (vol regime).
-  - **Event-scarcity label variants** (ROUND7 week-6, `VariantsConfig`; off by default):
-    one features run writes the default `labels.parquet` (window 30 × vertical 60) plus
-    `labels_w45.parquet` (window 45) and `labels_v30/v20.parquet` (same window-30 events at
-    barrier horizon 30/20) when enabled via `sbdrl features --variants`, Modal
-    `--job features --variants`, or env `SBDRL_VARIANTS`. Denser per-fold event sets are the
+  - **Event-scarcity label variants** (ROUND7 week-6 + ROUND8 week-7, `VariantsConfig`; off
+    by default): one features run writes the default `labels.parquet` (window 30 × vertical
+    60) plus, when enabled via `sbdrl features --variants`, Modal `--job features --variants`,
+    or env `SBDRL_VARIANTS`: `labels_w45/w60.parquet` (windows 45/60), `labels_v30/v20.parquet`
+    (same window-30 events at barrier horizon 30/20), `labels_w45_v30.parquet` (window 45 ×
+    horizon 30 — the densest combo) and `labels_SB_{London,AM,PM}.parquet` (per-killzone
+    events at window 45 for per-killzone training). Denser per-fold event sets are the
     point: ROUND7 found only 35–56 train events per fold (858 events / 145 folds), which made
     the GBM a constant predictor.
 
