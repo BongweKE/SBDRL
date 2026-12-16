@@ -35,8 +35,8 @@ mutate all bars after `T`, every feature at bars `<= T` must be bit-identical).
    - `sweep_BSL/sweep_SSL` — wick beyond the prev-day pool, close back inside.
    - `OB_bull/OB_bear` — last opposite candle before a strong displacement, flagged causally.
    - `dol_buy/dol_sell` — opposing draw-on-liquidity levels: min/max of prev-day, prev-ISO-week
-     and current-session H/L strictly beyond price (TP-at-DoL label variant). Equal-high/low
-     clusters, NWOG/NDOG and HTF-FVG pools are week-2 refinements.
+     and current-session H/L strictly beyond price (TP-at-DoL label variant), enriched with
+     equal-H/L clusters and HTF FVG levels in §7 (`add_dol_map`).
 4. **Microstructure** (`features/microstructure.py`): `ATR`, `range`, `range_atr_ratio`, `body`,
    `body_ratio`, `upper/lower_wick`, `wick_ratio`, `ret_1/5/15/60`, `vol_20/60`, `roll_spread`.
    **Volume block gated OFF** (`FeatureConfig.enable_volume_features=False`): `illiq_amihud`,
@@ -72,6 +72,57 @@ opposing DoL, `2R_fallback` when no DoL on that side). Labels record `ret_R` (tr
 `train.select_feature_cols` drops **exact-name** price levels (`Open/High/Low/Close/Volume/ATR`,
 swing/fvg-zone/pool/DoL levels, `htf_*_open/high/low/close`) — the old substring drop `"atr"`
 also killed `range_atr_ratio`, which now survives.
+
+## 7. Week-5 ICT feature layer (`features/ict_ext.py`, ROUND6 diagnosis item 3)
+
+All groups are causal (closed bars `<= t` only) and covered by known-answer tests plus a
+future-mutation leak test over the whole `pipeline.build_features`
+(`tests/test_features.py::test_future_mutation_no_lookahead_week5_layer`: mutate all bars after
+`T`, every feature at bars `<= T` bit-identical).
+
+1. **DoL map beyond prev-day H/L** (`add_dol_map`): buy/sell-side candidates = prev-NY-day H/L,
+   prev-ISO-week H/L, current-session H/L (as before), **plus** equal-high/equal-low clusters
+   (confirmed swing pivots within `dol_equal_tol_atr * ATR` = 0.1·ATR of each other inside
+   `dol_equal_lookback` = 50 bars) and **HTF FVG levels** (FVG zones of the last
+   `htf_fvg_lookback` = 2 closed 4h/1D bars, pulled with a backward asof on the shifted HTF
+   frame). Emits the enriched `dol_buy`/`dol_sell` levels (same names → still dropped by exact-name
+   `DROP_COLS`) plus scale-free: `dist_dol_buy_R`, `dist_dol_sell_R`, `dist_dol_R` =
+   (nearest opposing DoL − close)/ATR (R = ATR under the default SL=1×ATR),
+   `has_dol_within_2R` (TP feasibility under the 2R label), `eq_high/low_count`,
+   `dist_eq_high/low_atr`, `htf_fvg_dist_buy/sell_atr`.
+2. **Premium/discount** (`add_premium_discount`): `pd_pos = (close − range_low)/(range_high −
+   range_low)` vs 0.5 over the current-session range (`pd_pos`), the NY-day range
+   (`pd_pos_day`) and a rolling 20-bar range (`pd_pos_roll`); `pd_premium`/`pd_discount` flags
+   (ICT: longs only in discount). Degenerate ranges → 0.5.
+3. **FVG metrics** (`add_fvg_metrics`): per direction and for the most recent FVG of either
+   kind — `fvg_size_atr`, `fvg_age` (bars since formation, capped at `fvg_max_age` = 200),
+   `fvg_mitigated` (wick retraced into the zone since formation), `fvg_bars_to_return` (bars from
+   formation to the first retrace — the true ICT entry). Vectorised via groupby-cummin/cummax
+   over the segment since the FVG bar.
+4. **MSS displacement** (`add_mss_features`): `mss_disp_atr` = (close_at_mss − broken_swing)/ATR
+   (broken swing = last *confirmed* swing pivot), carried forward; `bars_since_mss`,
+   `n_disp_bars_since_mss` (count of bars after the MSS with body > k·ATR — the causal
+   displacement bars), `mss_dir`. Events additionally record `bars_sweep_to_mss` /
+   `bars_mss_to_fvg` (`labels.find_confluence_events`).
+5. **Sweep quality** (`add_sweep_features`): `sweep_wick_atr` (wick beyond the pool / ATR),
+   `sweep_close_back_atr` (close-back-inside / ATR), carried `last_sweep_*`, and
+   `both_sides_swept` (BSL & SSL both swept within `sweep_window` = 30 bars).
+6. **HTF alignment + time + vol regime** (`add_htf_alignment`): `slope_<tf>_atr` = (htf close −
+   htf close k HTF-bars ago)/ATR for 15m (k=4), 1h (k=12), 4h (k=6) — the HTF columns are
+   populated ~100% after the `merge_asof` fix; `align_15m_1h`, `align_15m_1h_4h` ∈ {−1,0,+1},
+   `htf_trend_1h`; `bars_since_kz_open` (bars since the current killzone's opening bar, NaN
+   outside); `atr_pctile_20d` = percentile of the last *completed* session's mean ATR within the
+   prior 20 sessions (daily frame — no same-day lookahead).
+
+**Event-scarcity variants** (ROUND6 item 4): `ConfluenceConfig.window_variants = (45,)` with
+`enable_window_variants = False` (default keeps current behaviour: only `window` = 30 is used).
+When enabled, `pipeline.run_features_and_labels` also writes `labels_w45.parquet` and the
+summary gains `window_variants` event counts; `sbdrl features --variants` turns the flag on.
+The train-window lever (365→180d etc.) belongs to `train.py` (other workstream).
+
+**Volume block stays gated OFF** (`FeatureConfig.enable_volume_features=False`, SPX CFD
+`Volume=0`); `dol_buy/dol_sell/swing_high/swing_low` keep their exact names so
+`train.DROP_COLS` drops them as price levels.
 
 ## Engineering notes
 - Detectors are pure functions of OHLCV, unit-tested with known answers + future-mutation

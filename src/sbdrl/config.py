@@ -115,6 +115,22 @@ class FeatureConfig:
     # (illiq_amihud, ofi, vwap_dev) is NaN everywhere -> dead features. Gated OFF by
     # default (ROUND5 P0-6); flip on only if a volume-bearing source is ingested.
     enable_volume_features: bool = False
+    # ---- week-5 ICT feature layer (ROUND6 diagnosis item 3; features/ict_ext.py) ----
+    # All causal (closed bars <= t only); see docs/features.md §7.
+    dol_equal_lookback: int = 50  # bars of confirmed swing H/L scanned for equal clusters
+    dol_equal_tol_atr: float = 0.1  # equal-high/low tolerance = 0.1 * ATR
+    htf_fvg_timeframes: tuple[str, ...] = ("4h", "1D")  # HTF FVG levels as DoL candidates
+    htf_fvg_lookback: int = 2  # last N closed HTF bars whose FVG zones count as DoL
+    fvg_max_age: int = 200  # FVG age cap in bars (older -> NaN age)
+    mss_disp_k: float = 1.0  # displacement-bar threshold for n_disp_bars_since_mss (body > k*ATR)
+    sweep_window: int = 30  # bars for both_sides_swept (default = confluence window)
+    pd_roll_window: int = 20  # rolling dealing-range window for pd_pos_roll
+    atr_pctile_days: int = 20  # ATR percentile lookback in sessions (completed days only)
+    htf_slope_bars: tuple[tuple[str, int], ...] = (
+        ("15min", 4),
+        ("1h", 12),
+        ("4h", 6),
+    )  # (timeframe, HTF bars back) for slope_<tf>_atr
 
 
 @dataclass(frozen=True)
@@ -146,6 +162,11 @@ class ConfluenceConfig:
     entry_mode: str = "fvg_retrace"  # "fvg_retrace" (ICT entry on retrace into the FVG) | "fvg_bar"
     retrace_bars: int = 10  # max bars after the FVG bar to wait for the retrace entry
     require_killzone_members: bool = True  # sweep & MSS bars must also be inside the killzone
+    # Event-scarcity variants (ROUND6 diagnosis item 4): extra confluence windows to ALSO
+    # label (e.g. 45) when enable_window_variants is on. Default OFF = current behaviour
+    # (only ``window`` is used). The train-window lever belongs to train.py (other agent).
+    window_variants: tuple[int, ...] = (45,)
+    enable_window_variants: bool = False
 
 
 @dataclass(frozen=True)

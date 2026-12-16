@@ -86,3 +86,52 @@ killzone) — documented in `docs/features.md`; scheduling fix deferred.
   (held-out), and runs are pinned to a dataset revision + data hash.
 - Week-4 training runs must re-run detectors and re-baseline event counts before any edge claim
   (ROUND5 plan adjustment).
+
+---
+
+## Note 2026-12-16 — week-5 feature layer (ROUND6 diagnosis items 3+4), branch `fix/w5-features`
+
+Implements the ROUND6 week-5 feature plan in `src/sbdrl/features/ict_ext.py` (all causal — a
+feature at bar `t` uses closed bars `<= t` only; every group has a known-answer test and the
+whole layer is covered by a future-mutation leak test through `pipeline.build_features`):
+
+1. **DoL map beyond prev-day H/L** (`add_dol_map`): candidates now include prev-ISO-week H/L,
+   current-session H/L, equal-high/equal-low clusters (confirmed swing pivots within
+   `dol_equal_tol_atr*ATR` = 0.1·ATR inside `dol_equal_lookback` = 50 bars), and HTF FVG levels
+   (last `htf_fvg_lookback` = 2 closed 4h/1D FVG zones, backward-asof on the shifted HTF frame).
+   New scale-free features: `dist_dol_R` = (nearest opposing DoL − close)/ATR (R = ATR under the
+   default SL=1×ATR), `dist_dol_buy_R`/`dist_dol_sell_R`, `has_dol_within_2R`, `eq_high/low_count`,
+   `dist_eq_high/low_atr`, `htf_fvg_dist_buy/sell_atr`. The enriched levels keep the names
+   `dol_buy`/`dol_sell`, so `train.DROP_COLS` (exact names) still drops them; `tp_mode="dol"`
+   labels now use the enriched map (pipeline passes the feature-matrix columns).
+2. **Premium/discount**: `pd_pos` vs 0.5 over session / NY-day / rolling-20-bar ranges +
+   `pd_premium`/`pd_discount`.
+3. **FVG metrics**: `fvg_size_atr`, `fvg_age` (cap `fvg_max_age` = 200), `fvg_mitigated`,
+   `fvg_bars_to_return`, per direction and for the latest FVG of either kind (vectorised
+   groupby-cummin/cummax over the segment since the FVG bar).
+4. **MSS displacement**: `mss_disp_atr` = (close_at_mss − broken confirmed swing)/ATR, carried;
+   `bars_since_mss`, `n_disp_bars_since_mss` (body > k·ATR after the MSS), `mss_dir`; events carry
+   `bars_sweep_to_mss` / `bars_mss_to_fvg`.
+5. **Sweep quality**: `sweep_wick_atr`, `sweep_close_back_atr` (+ carried `last_*`),
+   `both_sides_swept` over `sweep_window` = 30 bars.
+6. **HTF alignment / time / vol regime**: `slope_15min/1h/4h_atr`, `align_15m_1h`,
+   `align_15m_1h_4h`, `htf_trend_1h`, `bars_since_kz_open`, `atr_pctile_20d` (percentile of the
+   last completed session's mean ATR over the prior 20 sessions — daily frame, causal).
+
+Causality contract unchanged and still enforced: HTF FVG levels use the same
+`resample(closed='left', label='left').shift(k)` + backward-asof pattern as the HTF context
+join, so a 1-min bar only sees HTF FVGs from HTF bars closed strictly before it.
+
+**Event-scarcity options (ROUND6 item 4)**: `ConfluenceConfig.window_variants = (45,)` +
+`enable_window_variants = False` (default keeps current behaviour — only `window` = 30 is
+labelled; `sbdrl features --variants` / the config flag additionally writes `labels_w45.parquet`
+and reports per-window event counts). The train-window lever stays with `train.py` (untouched).
+
+**Unchanged**: volume block stays gated OFF (`enable_volume_features=False`, SPX CFD
+`Volume=0`); `DROP_COLS` exact-name drops keep working (new raw levels are not introduced under
+new names — only scale-free distances are emitted; `swing_high`/`swing_low` are now concatenated
+into the feature matrix and are already in `DROP_COLS`).
+
+Gates: pytest 86 passed / 1 skipped (12 new tests: known answers + future-mutation leak tests),
+ruff check + format clean, mypy clean. Modal `features` job re-run on this branch: see the w5
+report (new event counts / label distribution / feature shape in `runs/features_label_summary.json`).

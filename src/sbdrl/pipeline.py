@@ -32,6 +32,7 @@ from sbdrl.features.ict import (
     draw_on_liquidity_levels,
     liquidity_pool_levels,
 )
+from sbdrl.features.ict_ext import add_dol_map, add_week5_layer
 from sbdrl.features.microstructure import add_microstructure_features
 from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context
 from sbdrl.labels import find_confluence_events, triple_barrier_label
@@ -68,12 +69,21 @@ def build_features(
     df = add_news_flags(df, news_events, cfg.features.news_before_min, cfg.features.news_after_min)
     df = pd.concat([df, detect_fvg(df)], axis=1)
     swings = detect_swings(df, cfg.features.swing_n)  # causal: pivots shifted by swing_n
+    df = pd.concat(
+        [df, swings], axis=1
+    )  # swing_high/swing_low (in train.DROP_COLS) feed DoL/MSS layer
     df = pd.concat([df, detect_mss(df, swings, df["ATR"])], axis=1)
     pool_high, pool_low = liquidity_pool_levels(df)
     df = pd.concat([df, detect_liquidity_sweeps(df, pool_high, pool_low)], axis=1)
     df = pd.concat([df, detect_order_blocks(df, df["ATR"])], axis=1)
-    df = pd.concat([df, draw_on_liquidity_levels(df)], axis=1)
     df = add_htf_context(df, cfg.features.htf_timeframes)
+    # Enriched DoL map (prev-day/week/session H/L + equal-H/L clusters + HTF FVG levels)
+    # replaces the plain draw_on_liquidity_levels: same dol_buy/dol_sell names (still in
+    # train.DROP_COLS) plus the week-5 scale-free distance features (ROUND6 item 3.1).
+    df = pd.concat([df, add_dol_map(df, df["ATR"], cfg.features)], axis=1)
+    # Week-5 ICT feature layer: FVG metrics, MSS displacement, sweep quality, premium/
+    # discount, HTF alignment / bars-since-killzone-open / ATR percentile (ROUND6 item 3).
+    df = pd.concat([df, add_week5_layer(df, cfg.features, pool_high, pool_low)], axis=1)
     df = add_fracdiff_returns(df, cfg.features.fracdiff_window, d=cfg.features.fracdiff_d)
     return df
 
@@ -81,9 +91,14 @@ def build_features(
 def build_labels(
     features: pd.DataFrame, cfg: Config, paths: Paths | None = None, window: int | None = None
 ) -> tuple[pd.DataFrame, dict]:
-    """Confluence events + triple-barrier labels; ``window=None`` -> cfg.confluence.window."""
+    """``window=None`` -> ``cfg.confluence.window``. Returns (labels, summary)."""
     events = find_confluence_events(features, cfg=cfg.confluence, window=window)
-    dol = draw_on_liquidity_levels(features)
+    # DoL for tp_mode="dol": use the enriched map already in the feature matrix when
+    # present (same names), else compute the base one.
+    if {"dol_buy", "dol_sell"} <= set(features.columns):
+        dol = features[["dol_buy", "dol_sell"]]
+    else:
+        dol = draw_on_liquidity_levels(features)
     labels = triple_barrier_label(features, events, features["ATR"], cfg=cfg.barrier, dol=dol)
     # per-killzone event counts
     kz = {
@@ -109,6 +124,20 @@ def build_labels(
         "tp_mode": cfg.barrier.tp_mode,
         "vertical_bars": cfg.barrier.vertical_bars,
     }
+    # Event-scarcity variants (ROUND6 diagnosis item 4): when enabled, also count events
+    # per extra confluence window (labels for the variants are written by
+    # run_features_and_labels as labels_w<w>.parquet).
+    if window is None and cfg.confluence.enable_window_variants:
+        variants: dict[str, dict] = {}
+        for w in cfg.confluence.window_variants:
+            ev_w = find_confluence_events(features, cfg=cfg.confluence, window=int(w))
+            variants[str(int(w))] = {
+                "n_events": int(len(ev_w)),
+                "direction_counts": (
+                    ev_w["direction"].value_counts().to_dict() if len(ev_w) else {}
+                ),
+            }
+        summary["window_variants"] = variants
     return labels, summary
 
 
@@ -127,6 +156,17 @@ def run_features_and_labels(
     feats.to_parquet(out_features)
     labels, summary = build_labels(feats, cfg, paths, window=window)
     labels.to_parquet(out_labels)
+    # optional event-scarcity variants: extra confluence windows -> labels_w<w>.parquet
+    if window is None and cfg.confluence.enable_window_variants:
+        dol = (
+            feats[["dol_buy", "dol_sell"]]
+            if {"dol_buy", "dol_sell"} <= set(feats.columns)
+            else None
+        )
+        for w in cfg.confluence.window_variants:
+            ev_w = find_confluence_events(feats, cfg=cfg.confluence, window=int(w))
+            lab_w = triple_barrier_label(feats, ev_w, feats["ATR"], cfg=cfg.barrier, dol=dol)
+            lab_w.to_parquet(out_labels.parent / f"labels_w{int(w)}.parquet")
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.write_text(json.dumps(summary, indent=2, default=str))
     summary["feature_shape"] = list(feats.shape)
