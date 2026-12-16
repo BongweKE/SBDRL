@@ -24,3 +24,23 @@ ledger backups, signed APKs) intentionally dropped.
 
 ## Consequences
 - PRs are gated and consistent; decisions and docs stay in sync; secrets and binaries can't leak.
+
+## Amendment 2026-03-30 (ROUND5 infra-ci review) — secrets names, gitleaks, python pin, eval-gate honesty
+- **Secrets**: GitHub CI secrets are `HF_TOKEN`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`
+  (the old `MODAL_TOKEN` name is retired). Modal runtime secrets: `sbdrl-secrets` (read) +
+  `sbdrl-hf-write` (push to `h0d4r1/sbdrl-models`); see ADR-0004 amendment and docs/sops.md §5.
+- **gitleaks**: pinned v8.30.1 in both `pr.yml` (sha256-verified download before extraction) and
+  `.pre-commit-config.yaml`. `.gitleaks.toml` has **no blanket path allowlists** (`docs/`,
+  `tests/` are scanned); only specific verified false-positive entries with comments, plus
+  rules for `ghp_`, `github_pat_`, Slack `xox…`, AWS `AKIA…`.
+- **Python**: `.python-version` = 3.12 (committed) = CI = Modal image; local `.venv` 3.14
+  tolerated, deps kept compatible with both.
+- **Eval-gate honesty**: `model-eval-gate` in `pr.yml` is `allow-failure: true` with a
+  `TODO(ROUND5 P1)` until `scripts/eval_gate.py` implements the real edge gate — it must never
+  silently pass as green. Fork PRs without `HF_TOKEN` skip with a loud `::warning::`.
+- **Local gates == CI**: `scripts/check_gates.sh` no longer swallows `ruff format --check` with
+  `|| true`; only genuinely optional steps may use `|| true`, each with a comment.
+- **Workflows**: `permissions: contents: read` on all workflows; `gpu-smoke.yml` runs only on
+  `workflow_dispatch` or PRs labeled `gpu`, asserts GPU presence in logs (`GPU OK`), and skips
+  cleanly on missing Modal secrets / GPU quota. Modal image deps locked via
+  `requirements-modal.txt`.

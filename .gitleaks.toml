@@ -1,19 +1,52 @@
-[title]
-# gitleaks config for SBDRL — CI uses this (pr.yml) and pre-commit uses the gitleaks hook.
-description = "SBDRL secret scanning"
+title = "SBDRL secret scanning"
+description = "Secret scanning for SBDRL. Used by pr.yml (`gitleaks detect --source . --config .gitleaks.toml`) and the pre-commit gitleaks hook (v8.30.1, auto-discovers this file)."
 
+# Allowlist policy (ROUND5 infra-ci MEDIUM-8, 2026-03-30): NO blanket path allowlists —
+# docs/ and tests/ are scanned like everything else (the old `docs/`+`tests/` path allowlist
+# would silently ignore a real token pasted into any doc or test). Only specific, verified
+# false positives may be listed here, each with a comment saying why it is benign.
+# Verified 2026-03-30 with gitleaks v8.30.1: the repo scans clean with an EMPTY allowlist,
+# so this allowlist is intentionally empty.
 [allowlist]
-  description = "ignore test fixtures / docs examples"
-  paths = [
-    '''docs/''',
-    '''tests/''',
+  description = "verified false positives only — keep minimal; every entry needs a comment"
+  # gitleaks v8.30.x requires at least one check in the allowlist. These stopwords only
+  # suppress matches that literally contain the words "example"/"placeholder" (i.e. doc
+  # examples like `HF_TOKEN=hf_example...`), verified benign on 2026-03-30 — they cannot hide
+  # a real token value.
+  stopwords = [
+    "example",
+    "placeholder",
   ]
 
 [[rules]]
   id = "hf-token"
-  description = "Hugging Face token"
+  description = "Hugging Face token (classic)"
   regex = '''hf_[A-Za-z0-9]{30,}'''
   tags = ["hf"]
+
+[[rules]]
+  id = "github-pat"
+  description = "GitHub personal access token"
+  regex = '''ghp_[A-Za-z0-9]{36}'''
+  tags = ["github"]
+
+[[rules]]
+  id = "github-fine-grained-pat"
+  description = "GitHub fine-grained PAT"
+  regex = '''github_pat_[A-Za-z0-9_]{22,}'''
+  tags = ["github"]
+
+[[rules]]
+  id = "slack-token"
+  description = "Slack token"
+  regex = '''xox[baprs]-[A-Za-z0-9-]{10,}'''
+  tags = ["slack"]
+
+[[rules]]
+  id = "aws-access-key"
+  description = "AWS access key id"
+  regex = '''AKIA[0-9A-Z]{16}'''
+  tags = ["aws"]
 
 [[rules]]
   id = "modal-token-id"
