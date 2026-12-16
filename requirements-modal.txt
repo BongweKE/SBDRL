@@ -30,6 +30,6 @@ matplotlib==3.11.2
 shap==0.50.0
 optuna==4.8.0
 joblib==1.6.0
-duckdb==1.5.3
+duckdb==2.0.1
 # xgboost intentionally omitted (its wheel pulls nvidia-nccl-cu13, 206 MB); LightGBM is primary
 # NOTE: no hf_transfer — HF_HUB_ENABLE_HF_TRANSFER was removed (downloads go through requests)
