@@ -135,3 +135,59 @@ into the feature matrix and are already in `DROP_COLS`).
 Gates: pytest 86 passed / 1 skipped (12 new tests: known answers + future-mutation leak tests),
 ruff check + format clean, mypy clean. Modal `features` job re-run on this branch: see the w5
 report (new event counts / label distribution / feature shape in `runs/features_label_summary.json`).
+
+---
+
+## Note 2026-12-16 — week-6 event-scarcity label variants (ROUND7, branch `fix/w6-events`)
+
+ROUND7 root cause: 858 events / 145 anchored windows ⇒ only **35–56 train events per fold**,
+so `min_data_in_leaf=50` forbade any split and the GBM was constant 0.5 on every fold. The
+week-6 event-scarcity levers (this note) multiply the label sets per features run so the
+training workstream can pick the densest variant per fold — all under WFO, no peeking at test.
+
+**Decision** (implemented in `config.py` `VariantsConfig`, `labels.py::label_variant_sets`,
+`pipeline.run_features_and_labels`, `cli.py --variants`, Modal `--job features --variants`):
+
+- Every features run still writes the default `labels.parquet`
+  (`ConfluenceConfig.window` = 30 × `BarrierConfig.vertical_bars` = 60) — unchanged contract
+  for `train.py`, which reads only `labels.parquet`.
+- `VariantsConfig` (new section of `Config`): `windows = (30, 45)`,
+  `verticals = (60, 30, 20)`, `enable_window_variants = enable_vertical_variants = False`
+  (default: only window 30 + vertical 60 written). When enabled, the SAME run also writes
+  `labels_w45.parquet` (window-45 events, default vertical) and `labels_v30/v20.parquet`
+  (the default window-30 events relabeled at horizon 30/20 — same events, shorter barrier),
+  via `labels.label_variant_sets` returning `{suffix: (events, labels)}`. The summary gains
+  `window_variants` / `vertical_variants` with per-variant `n_events`, `direction_counts`,
+  `label_distribution`, `events_per_killzone` and the output `file`.
+- Flip per run: `sbdrl features --variants` (both levers), Modal
+  `modal run modal_app/app.py --job features --variants` (entrypoint passthrough added), or
+  env `SBDRL_VARIANTS=1|all|windows|verticals` (`config.apply_env_overrides`, applied at the
+  top of `run_features_and_labels` so CLI/Modal/env funnel through one place).
+  `ConfluenceConfig.window_variants` / `enable_window_variants` stay as a legacy alias for
+  the window lever.
+- **Causality unchanged**: variant sets reuse `find_confluence_events` + `triple_barrier_label`
+  (event uses bars ≤ entry, barriers only post-entry bars). New
+  `tests/test_labels.py::test_variant_label_sets_future_mutation_no_lookahead` mutates all
+  bars after `T` and asserts every variant's events entering ≤ T — and every variant label
+  whose whole horizon ends ≤ T — are bit-identical; plus known-answer tests (w45 catches a
+  span-35 setup that w30 rejects; v-variants share the default event index with
+  `bars_held ≤ v`) and a synthetic end-to-end test of `run_features_and_labels` writing
+  `labels.parquet` + `labels_w45/v30/v20.parquet` with the summary counts.
+
+**Consequences**: `train.py`/`models`/`eval` untouched (other workstream); the coordinator
+trains gbm-v5 on the densest variant (`labels_w45.parquet` or the v-horizon sets) by pointing
+`labels_path` at the variant file. Modal features job with `--variants` (run from this
+worktree, app `ap-kdKPQqcs1pAn4dJg5FpQun`, 2026-12-16, CPU) wrote all four label files to
+`/data/processed` and the per-window / per-horizon counts to `/runs/features_label_summary.json`:
+
+| label file | window × vertical | events | direction | label dist (down/up/flat) | per killzone (L/AM/PM) |
+|---|---|---|---|---|---|
+| `labels.parquet` (default) | 30 × 60 | **858** | 451 / 407 | 536 / 321 / 1 | 220 / 395 / 243 |
+| `labels_w45.parquet` | 45 × 60 | **1,155** | 625 / 530 | 717 / 437 / 1 | 298 / 544 / 313 |
+| `labels_v30.parquet` | 30 × 30 | 858 (same events) | 451 / 407 | 533 / 319 / 6 | 220 / 395 / 243 |
+| `labels_v20.parquet` | 30 × 20 | 858 (same events) | 451 / 407 | 519 / 308 / 31 | 220 / 395 / 243 |
+
+`feature_shape` unchanged (3,497,069 × 122) and the default set reproduces the ROUND7
+858-event baseline exactly — the variants only ADD label sets. Window 45 gives **+35% events
+(858 → 1,155, ~40 train events/fold at 145 windows → ~47)**; the v-horizon sets keep the same
+858 events with more vertical (flat) exits at shorter horizons (6 at v30, 31 at v20).

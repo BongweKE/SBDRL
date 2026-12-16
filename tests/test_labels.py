@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 
-from sbdrl.config import BarrierConfig, ConfluenceConfig
-from sbdrl.labels import find_confluence_events, triple_barrier_label
+from sbdrl.config import BarrierConfig, Config, ConfluenceConfig, Paths
+from sbdrl.labels import find_confluence_events, label_variant_sets, triple_barrier_label
 
 
 def _mk(n=80):
@@ -244,3 +246,178 @@ def test_confluence_events_future_mutation_no_lookahead():
     a = mut_ev[mut_ev.index <= df.index[T]]
     assert len(b) == len(a) == 1
     pd.testing.assert_frame_equal(b, a)
+
+
+# ---- week-6 event-scarcity label variants (ROUND7, fix/w6-events) -----------------
+
+
+def _variants_cfg(**kw) -> Config:
+    """Config with all label variants enabled (windows (30,45), verticals (60,30,20))."""
+    cfg = Config()
+    v = replace(cfg.variants, enable_window_variants=True, enable_vertical_variants=True, **kw)
+    return replace(cfg, variants=v)
+
+
+def _add_bull_setup_wide(df, sweep=5, mss=10, fvg=40, retrace=50):
+    """Bull setup with sweep->fvg span 35 bars: accepted by window 45, rejected by window 30."""
+    df.loc[df.index[sweep], "sweep_SSL"] = 1
+    df.loc[df.index[mss], "MSS_up"] = 1
+    df.loc[df.index[fvg], ["fvg_bull", "fvg_bull_bot", "fvg_bull_top"]] = [1, 100.0, 101.0]
+    for j in range(fvg + 1, retrace):
+        df.loc[df.index[j], "Low"] = 101.5  # no retrace into the gap before `retrace`
+    df.loc[df.index[retrace], ["Low", "Close"]] = [100.5, 101.4]  # wick into the gap -> fill
+    return df
+
+
+def test_variant_label_sets_default_only_when_disabled():
+    df = _add_bull_setup(_mk(n=80))
+    sets = label_variant_sets(df, Config(), window=30)
+    assert set(sets) == {""}  # default flags off -> only the default set
+    events, labels = sets[""]
+    assert len(events) == 1 and len(labels) == 1
+    # identical to the direct single-window call
+    ev2 = find_confluence_events(df, window=30, min_separation=5)
+    lab2 = triple_barrier_label(df, ev2, df["ATR"], BarrierConfig())
+    pd.testing.assert_frame_equal(labels, lab2)
+
+
+def test_variant_label_sets_window_and_vertical_keys():
+    df = _add_bull_setup(_mk(n=80))
+    sets = label_variant_sets(df, _variants_cfg(), window=30)
+    assert set(sets) == {"", "w45", "v30", "v20"}
+    # vertical variants reuse the SAME events (same index) — only the horizon changes
+    assert sets["v30"][0].index.equals(sets[""][0].index)
+    assert sets["v20"][0].index.equals(sets[""][0].index)
+    assert len(sets[""][0]) == len(sets["w45"][0]) == 1  # span 10 < 30 < 45: both accept
+    assert (sets["v20"][1]["bars_held"] <= 20).all()
+    assert (sets["v30"][1]["bars_held"] <= 30).all()
+
+
+def test_variant_window_w45_catches_wider_span():
+    df = _add_bull_setup_wide(_mk(n=80))  # sweep 5 -> fvg 40: span 35
+    sets = label_variant_sets(df, _variants_cfg(), window=30)
+    assert len(sets[""][0]) == 0  # default window 30 rejects span 35 (t - s >= window)
+    assert len(sets["w45"][0]) == 1  # window 45 accepts
+    assert len(sets["w45"][1]) == 1
+    assert sets["w45"][0].iloc[0]["fvg_time"] == df.index[40]
+    # vertical variants still label the (empty) default-window event set
+    assert len(sets["v30"][0]) == 0 and len(sets["v20"][0]) == 0
+
+
+def test_variant_label_sets_future_mutation_no_lookahead():
+    # Leak test for the VARIANT label sets: mutate all OHLC bars after T; every variant's
+    # events entering <= T must be bit-identical, and every variant's LABELS whose whole
+    # barrier horizon ends at/before T (entry_pos + vertical <= T) must be bit-identical.
+    # (Labels legitimately use post-entry bars — that is the horizon, not lookahead.)
+    df = _add_bull_setup(_mk(n=80))  # event: sweep 5 < mss 10 < fvg 15, entry (retrace) at 18
+    T = 40
+    cfg = _variants_cfg()
+    base = label_variant_sets(df, cfg, window=30)
+    mutated = df.copy()
+    rng = np.random.default_rng(11)
+    for col in ["Open", "High", "Low", "Close"]:
+        mutated.loc[mutated.index[T + 1 :], col] = mutated.loc[
+            mutated.index[T + 1 :], col
+        ] + rng.normal(0, 5.0, len(mutated.index[T + 1 :]))
+    mut = label_variant_sets(mutated, cfg, window=30)
+    assert set(base) == set(mut) == {"", "w45", "v30", "v20"}
+    pos = {t: i for i, t in enumerate(df.index)}
+    n_label_cmp = 0
+    for suffix, (b_ev, b_lab) in base.items():
+        a_ev, a_lab = mut[suffix]
+        vb = int(suffix[1:]) if suffix.startswith("v") else cfg.barrier.vertical_bars
+        # events entering at/before T: bit-identical
+        b_ev_f = b_ev[[pos[t] <= T for t in b_ev.index]]
+        a_ev_f = a_ev[[pos[t] <= T for t in a_ev.index]]
+        pd.testing.assert_frame_equal(b_ev_f, a_ev_f)
+        # labels whose full horizon ends at/before T (entry_pos + vb <= T): bit-identical
+        cut = T - vb
+        if cut >= 0:
+            b_lab_f = b_lab[[pos[t] <= cut for t in b_lab.index]]
+            a_lab_f = a_lab[[pos[t] <= cut for t in a_lab.index]]
+            pd.testing.assert_frame_equal(b_lab_f, a_lab_f)
+            n_label_cmp += len(b_lab_f)
+    assert n_label_cmp >= 1  # the v20 label of the entry-at-18 event is fully pre-T
+
+
+def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
+    # End-to-end on synthetic data: one features run emits labels.parquet + labels_w45.parquet
+    # + labels_v30/v20.parquet and the summary carries per-variant counts. With the flags off
+    # (default) only labels.parquet is written.
+    import sbdrl.pipeline as pl
+
+    feats = _add_bull_setup(_mk(n=80))
+    monkeypatch.setattr(
+        pl, "load_ohlcv", lambda cfg, paths, symbol=None, years=None: feats.iloc[:, :5]
+    )
+    monkeypatch.setattr(pl, "build_features", lambda df, cfg, news_events=None: feats)
+
+    def _paths() -> Paths:
+        return Paths(
+            repo_root=tmp_path,
+            data=tmp_path / "data",
+            raw=tmp_path / "data" / "raw",
+            processed=tmp_path / "data" / "processed",
+            runs=tmp_path / "runs",
+            models=tmp_path / "models",
+        )
+
+    def _run(cfg: Config) -> dict:
+        p = _paths()
+        return pl.run_features_and_labels(
+            cfg,
+            p,
+            out_features=p.processed / "features.parquet",
+            out_labels=p.processed / "labels.parquet",
+            summary_path=p.runs / "label_summary.json",
+        )
+
+    summary = _run(_variants_cfg())
+    proc = _paths().processed
+    for name in (
+        "labels.parquet",
+        "labels_w45.parquet",
+        "labels_v30.parquet",
+        "labels_v20.parquet",
+    ):
+        assert (proc / name).exists(), name
+    assert summary["n_events"] == 1
+    assert summary["confluence_window"] == 30 and summary["vertical_bars"] == 60
+    assert summary["window_variants"]["45"]["n_events"] == 1
+    assert summary["window_variants"]["45"]["file"] == "labels_w45.parquet"
+    assert set(summary["vertical_variants"]) == {"30", "20"}
+    assert summary["vertical_variants"]["20"]["n_events"] == 1  # same events, horizon 20
+    assert summary["vertical_variants"]["20"]["vertical_bars"] == 20
+    assert summary["vertical_variants"]["20"]["file"] == "labels_v20.parquet"
+    v20 = pd.read_parquet(proc / "labels_v20.parquet")
+    assert (v20["bars_held"] <= 20).all()
+
+    # default config: variants OFF -> only labels.parquet, no variant keys in the summary
+    import shutil
+
+    shutil.rmtree(tmp_path / "data")
+    shutil.rmtree(tmp_path / "runs")
+    summary2 = _run(Config())
+    assert (proc / "labels.parquet").exists()
+    assert not (proc / "labels_w45.parquet").exists()
+    assert "window_variants" not in summary2 and "vertical_variants" not in summary2
+
+
+def test_apply_env_overrides_variants(monkeypatch):
+    from sbdrl.config import apply_env_overrides
+
+    cfg = Config()
+    monkeypatch.setenv("SBDRL_VARIANTS", "1")
+    c = apply_env_overrides(cfg)
+    assert c.variants.enable_window_variants and c.variants.enable_vertical_variants
+    monkeypatch.setenv("SBDRL_VARIANTS", "windows")
+    c = apply_env_overrides(cfg)
+    assert c.variants.enable_window_variants and not c.variants.enable_vertical_variants
+    monkeypatch.setenv("SBDRL_VARIANTS", "verticals")
+    c = apply_env_overrides(cfg)
+    assert not c.variants.enable_window_variants and c.variants.enable_vertical_variants
+    monkeypatch.setenv("SBDRL_VARIANTS", "0")
+    c = apply_env_overrides(cfg)
+    assert not c.variants.enable_window_variants and not c.variants.enable_vertical_variants
+    monkeypatch.delenv("SBDRL_VARIANTS")
+    assert apply_env_overrides(cfg) is cfg

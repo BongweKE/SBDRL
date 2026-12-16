@@ -76,8 +76,13 @@ Best instruments: NQ / ES index futures, major FX (GBPUSD, EURUSD), XAUUSD. Our 
     window.
   - **HTF alignment**: 15m/1h/4h close slopes in ATR, alignment flags, `bars_since_kz_open`,
     `atr_pctile_20d` (vol regime).
-  - Event-scarcity variants behind `ConfluenceConfig.enable_window_variants` (window 45
-    alongside the default 30; off by default).
+  - **Event-scarcity label variants** (ROUND7 week-6, `VariantsConfig`; off by default):
+    one features run writes the default `labels.parquet` (window 30 × vertical 60) plus
+    `labels_w45.parquet` (window 45) and `labels_v30/v20.parquet` (same window-30 events at
+    barrier horizon 30/20) when enabled via `sbdrl features --variants`, Modal
+    `--job features --variants`, or env `SBDRL_VARIANTS`. Denser per-fold event sets are the
+    point: ROUND7 found only 35–56 train events per fold (858 events / 145 folds), which made
+    the GBM a constant predictor.
 
 ## Caution (from research, docs/research/inbox/ml-research.md §1)
 Standalone FVG win rate on 1-min data collapses toward ~50% after costs — **the confluence

@@ -84,7 +84,11 @@ def eda(symbol: str = typer.Option("SPXUSD"), out: str = typer.Option("runs/eda"
 def features(
     window: int = typer.Option(0, help="Confluence window in bars (0 = config default)"),
     variants: bool = typer.Option(
-        False, "--variants", help="Also label confluence-window variants (config, default off)"
+        False,
+        "--variants",
+        help="Also write the event-scarcity label variants in one run (ROUND7 week-6): "
+        "labels_w45.parquet (confluence window 45) + labels_v30/v20.parquet (barrier "
+        "horizon 30/20, same events). Lists come from Config.variants; default off",
     ),
 ):
     """Build features + windowed confluence labels on the cached data; cache to parquet + summary."""
@@ -94,8 +98,15 @@ def features(
 
     cfg = Config()
     if variants:
-        # event-scarcity lever (ROUND6 item 4): label extra windows e.g. 45 alongside 30
-        cfg = replace(cfg, confluence=replace(cfg.confluence, enable_window_variants=True))
+        # event-scarcity levers (ROUND6 item 4 / ROUND7 week-6): label ALL configured variants
+        # in one run — labels_w45.parquet plus labels_v30/v20.parquet (env SBDRL_VARIANTS
+        # can narrow this to "windows"/"verticals"; see config.apply_env_overrides)
+        cfg = replace(
+            cfg,
+            variants=replace(
+                cfg.variants, enable_window_variants=True, enable_vertical_variants=True
+            ),
+        )
     summary = run_features_and_labels(
         cfg,
         cfg.paths,
