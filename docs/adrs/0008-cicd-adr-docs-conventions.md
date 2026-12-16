@@ -44,3 +44,8 @@ ledger backups, signed APKs) intentionally dropped.
   `workflow_dispatch` or PRs labeled `gpu`, asserts GPU presence in logs (`GPU OK`), and skips
   cleanly on missing Modal secrets / GPU quota. Modal image deps locked via
   `requirements-modal.txt`.
+
+## Amendment 2026-12-16 (coordinator) — public dataset, single runtime secret
+- `h0d4r1/SPX` is public at the pinned revision, so the Modal runtime secret `sbdrl-secrets`
+  (read) is retired; only `sbdrl-hf-write` remains, mounted on `--push` (see ADR-0004 amendment
+  2026-12-16 and docs/sops.md §5).

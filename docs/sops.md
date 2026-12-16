@@ -44,12 +44,14 @@ modal run modal_app/app.py --job eval  --run-id <run_id>
   train job commits the runs Volume after every fold's metrics append and the models Volume
   every N folds (see §2.3); still call `vol.commit()` after any other writes and `vol.reload()`
   before cross-container reads.
-- **Secrets** (two project-owned Modal secrets, ROUND5 HIGH-5 — names consistent everywhere):
-  - `sbdrl-secrets` — read: `HF_TOKEN` for dataset pulls (`h0d4r1/SPX`).
-    `modal secret create sbdrl-secrets HF_TOKEN=hf_... --force`
-  - `sbdrl-hf-write` — write-scoped HF token for pushes to `h0d4r1/sbdrl-models`.
+- **Secrets** (amended 2026-12-16): `h0d4r1/SPX` is **public** at the pinned revision, so
+  read jobs mount NO secret. Only model pushes need one:
+  - `sbdrl-hf-write` — write-scoped HF token for pushes to `h0d4r1/sbdrl-models`, mounted
+    (with `required_keys=["HF_TOKEN"]`, failing loudly if absent) **only** when the train
+    entrypoint is run with `--push`.
     `modal secret create sbdrl-hf-write HF_TOKEN=<write-scoped token> --force`
-  Both are mounted with `required_keys=["HF_TOKEN"]` so a missing key fails loudly at container
+  If the dataset ever becomes private/gated, re-add a read secret `sbdrl-secrets` (HF_TOKEN)
+  to `SECRETS` in `modal_app/app.py`.
   start. Never commit token values; names only in git (gitleaks). GitHub Actions CI secrets are
   `HF_TOKEN`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` (see §5).
 - **HF dataset revision pin (contract)**: all **Modal** data pulls use the full sha
@@ -119,8 +121,9 @@ modal run modal_app/app.py --job train --exp gbm-v3 --gpu L40S --resume --run-id
 - GitHub Actions (CI-only): `HF_TOKEN`, `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` — set via
   `scripts/setup_secrets.sh` (`gh secret set`). Fork PRs use mock fallbacks (CI skips the eval
   gate loudly when `HF_TOKEN` is unset).
-- Modal runtime (workspace `ciforicraf-ai`): `sbdrl-secrets` (read, `HF_TOKEN`) and
-  `sbdrl-hf-write` (write-scoped, pushes to `h0d4r1/sbdrl-models`). Local env for HF CLI if needed.
+- Modal runtime (workspace `ciforicraf-ai`): `sbdrl-hf-write` only (write-scoped, pushes to
+  `h0d4r1/sbdrl-models`, mounted on `--push`); the dataset `h0d4r1/SPX` is public at the pinned
+  revision so reads need no secret. Local env for HF CLI if needed.
 
 ## 6. CI/CD
 See `docs/ci-cd.md`. Summary: `pr.yml` on every PR — conventional-title → gitleaks (pinned,

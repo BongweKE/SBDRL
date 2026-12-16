@@ -48,9 +48,8 @@ controls dropped. Conventions locked by ADR-0008 (amended 2026-03-30, ROUND5 inf
   `scripts/setup_secrets.sh` (`gh secret set`). Never commit values (gitleaks).
 - Modal runtime (workspace `ciforicraf-ai`), two project-owned secrets mounted by
   `modal_app/app.py` with `required_keys=["HF_TOKEN"]` (loud failure if missing):
-  - `sbdrl-secrets` — read: `HF_TOKEN` for `h0d4r1/SPX` dataset pulls.
-  - `sbdrl-hf-write` — write-scoped HF token for pushes to `h0d4r1/sbdrl-models`.
-  Create: `modal secret create sbdrl-secrets HF_TOKEN=hf_... --force` and
+  - `sbdrl-hf-write` — write-scoped `HF_TOKEN` for pushes to `h0d4r1/sbdrl-models` (mounted only on `--push`; dataset `h0d4r1/SPX` is public at the pinned revision, so reads need no secret).
+    Create: `modal secret create sbdrl-hf-write HF_TOKEN=<write token> --force`
   `modal secret create sbdrl-hf-write HF_TOKEN=<write-scoped> --force`.
 - `scripts/check_gates.sh` = the local pre-push gate bundle (ruff + ruff-format + mypy + pytest
   + adr). It must match CI exactly: **no `|| true` on required steps** (ROUND5 MEDIUM-9 — only

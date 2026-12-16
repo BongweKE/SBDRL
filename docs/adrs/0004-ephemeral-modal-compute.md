@@ -47,3 +47,10 @@ Modal (workspace `ciforicraf-ai`) and want to pay only while computing.
 - **run_id**: `<exp>-<git_sha_short>-<yyyymmdd-hhmmss>` with the sha computed in the local
   entrypoint (`git rev-parse --short HEAD`) and passed as an arg; fallback is a loud
   timestamp+random suffix, never a silent `nogit`.
+
+## Amendment 2026-12-16 (coordinator) — dataset is public, read secret retired
+- Verified `huggingface.co/api/datasets/h0d4r1/SPX` returns `"private": false` at the pinned
+  revision `283f84cf…`, so read jobs mount **no** Modal secret (`SECRETS = []` in
+  `modal_app/app.py`). Only `sbdrl-hf-write` (write token for `h0d4r1/sbdrl-models`) exists now,
+  mounted via `with_options(secrets=[...])` only when the train entrypoint gets `--push`.
+  If the dataset ever becomes private/gated, re-add a read secret `sbdrl-secrets` (HF_TOKEN).

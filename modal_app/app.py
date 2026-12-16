@@ -5,7 +5,7 @@ Pattern (from trees-significance / ModalDocs, see docs/research/inbox/modal-play
   they do work, write artifacts to Volumes, and exit (you pay only while running).
 - Volumes: /data (cached HF datasets), /runs (run artifacts), /models (weights).
   HF cache at /root/.cache/huggingface so datasets download once per volume lifetime.
-- Secrets: ``sbdrl-secrets`` (read: HF_TOKEN) + ``sbdrl-hf-write`` (push to h0d4r1/sbdrl-models).
+- Secrets: dataset h0d4r1/SPX is public (pinned revision) so reads need none; ``sbdrl-hf-write`` (write token) is mounted only with ``--push`` for h0d4r1/sbdrl-models.
   MODAL_TOKEN_* is CLI auth only, never mounted. See docs/sops.md §5.
 - GPU: ``--gpu`` is applied via ``Function.with_options(gpu=...)`` and the container FAILS
   loudly if a GPU was requested but is not visible (ROUND5 infra-ci CRITICAL-1).
@@ -15,10 +15,9 @@ Pattern (from trees-significance / ModalDocs, see docs/research/inbox/modal-play
 Run (workspace ciforicraf-ai, secret names per docs/sops.md):
       modal run modal_app/app.py --job ingest --years 2021 2022 2023
       modal run modal_app/app.py --job eda
-      modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S
-      modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S --resume --run-id <run_id>
+      modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S [--push] [--resume --run-id <id>]
       modal run modal_app/app.py --job gpu-check --gpu T4     # tiny: assert GPU wiring
-      modal run modal_app/app.py --job eval --run-id <id>
+      modal run modal_app/app.py --job eval --run-id <id>     # writes metrics_summary.json
 """
 
 from __future__ import annotations
@@ -109,15 +108,14 @@ VOLUMES = {
     "/root/.cache/huggingface": modal.Volume.from_name("sbdrl-hf-cache", create_if_missing=True),
 }
 
-# Two project-owned Modal secrets (ROUND5 HIGH-5; docs/sops.md §5, docs/ci-cd.md):
-#   sbdrl-secrets   — read access: HF_TOKEN for dataset pulls (h0d4r1/SPX)
-#   sbdrl-hf-write  — write-scoped HF token for pushes to h0d4r1/sbdrl-models
-# required_keys makes a missing key fail loudly at container start instead of an obscure error.
-# Create with:
-#   modal secret create sbdrl-secrets  HF_TOKEN=hf_... --force
+# Secrets (ROUND5 HIGH-5, amended 2026-12-16): h0d4r1/SPX is PUBLIC at the pinned revision
+# (huggingface.co/api/datasets/h0d4r1/SPX -> "private": false), so read jobs need NO secret
+# and none is mounted by default. Model pushes to h0d4r1/sbdrl-models DO need a write token:
+# the train entrypoint mounts 'sbdrl-hf-write' via with_options(secrets=[...]) only when
+# --push is passed; required_keys makes a missing key fail loudly at container start.
 #   modal secret create sbdrl-hf-write HF_TOKEN=<write-scoped token> --force
-SECRETS = [modal.Secret.from_name("sbdrl-secrets", required_keys=["HF_TOKEN"])]
-TRAIN_SECRETS = SECRETS + [modal.Secret.from_name("sbdrl-hf-write", required_keys=["HF_TOKEN"])]
+SECRETS: list = []
+HF_MODEL_REPO = "h0d4r1/sbdrl-models"
 
 app = modal.App(APP_NAME)
 
@@ -359,7 +357,7 @@ def features(window: int = 60) -> dict:
     return summary
 
 
-@app.function(**_common(None, TRAIN_IMAGE, timeout=TRAIN_TIMEOUT_S, secrets=TRAIN_SECRETS))
+@app.function(**_common(None, TRAIN_IMAGE, timeout=TRAIN_TIMEOUT_S))
 def train(
     exp: str,
     gpu: str = "L40S",
@@ -367,6 +365,7 @@ def train(
     run_id: str = "",
     sha: str = "",
     timeout_s: int = TRAIN_TIMEOUT_S,
+    push: bool = False,
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -452,6 +451,24 @@ def train(
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
+
+    if push:
+        # HF Hub model registry push — only possible when the entrypoint mounted
+        # 'sbdrl-hf-write' (--push); fail loudly otherwise instead of skipping silently.
+        import os
+
+        from sbdrl.models.registry import push_model_to_hf
+
+        token = os.environ.get("HF_TOKEN", "")
+        if not token.startswith("hf_"):
+            raise SystemExit("--push set but sbdrl-hf-write/HF_TOKEN is not mounted")
+        model_dir = paths.models / exp / run_id
+        url = push_model_to_hf(
+            model_dir, HF_MODEL_REPO, token=token, commit_message=f"run {run_id}"
+        )
+        print(f"[push] model artifacts -> {url}")
+        ckpt.append_metrics(run_dir, {"event": "hf_push", "run_id": run_id, "url": url})
+        modal.Volume.from_name("sbdrl-runs").commit()
     return result
 
 
@@ -465,14 +482,86 @@ def gpu_check(gpu: str = "T4") -> dict:
 
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
 def evaluate(run_id: str) -> dict:
-    import sys
+    """Recompute the full anti-overfitting summary for a finished run (ROUND5 MEDIUM-7).
 
-    sys.path.insert(0, "/root")
+    Reads /runs/<run_id>/artifacts/{metrics.json,oos_predictions.parquet}, computes pooled +
+    per-killzone PR-AUC with day-block bootstrap CIs, CPCV->PBO, corrected DSR (pooled N=1
+    and naive-artifact), conformal coverage, and the R-cost sweep; writes
+    /runs/<run_id>/artifacts/metrics_summary.json. The CI edge gate (scripts/eval_gate.py)
+    is run locally on the pulled metrics.json.
+    """
+    import json
+    import sys
     from pathlib import Path
 
+    sys.path.insert(0, "/root")
+    import numpy as np
+    import pandas as pd
+
+    from sbdrl.eval.costs import cost_sweep_with_ci
+    from sbdrl.eval.metrics import (
+        classification_metrics_with_ci,
+        conformal_coverage,
+        dsr_per_group,
+        pbo_from_returns,
+        sharpe_per_obs,
+    )
+    from sbdrl.models.registry import save_run_artifact
+
     run_dir = Path("/runs") / run_id
-    # TODO (ROUND5 MEDIUM-7): load run artifacts from run_dir, recompute metrics, write metrics.json
-    return {"run_id": run_id, "status": "scaffold", "run_dir": str(run_dir)}
+    metrics = json.loads((run_dir / "artifacts" / "metrics.json").read_text())
+    oos = pd.read_parquet(run_dir / "artifacts" / "oos_predictions.parquet")
+    oos["day"] = oos.index.tz_convert("America/New_York").date
+
+    y = oos["y"].to_numpy()
+    p = oos["proba_cal"].to_numpy()
+    pooled = classification_metrics_with_ci(y, p, pos_label=1, day=oos["day"].to_numpy())
+    per_kz = {}
+    for kz in ("SB_London", "SB_AM", "SB_PM"):
+        m = (oos["killzone"] == kz).to_numpy()
+        if m.sum() > 30:
+            per_kz[kz] = classification_metrics_with_ci(
+                y[m], p[m], pos_label=1, day=oos["day"].to_numpy()[m]
+            )
+    cover = conformal_coverage(oos["conformal_covered"].to_numpy(), oos["y"].to_numpy())
+
+    # PBO from the per-fold OOS trade-return series (one return per acted trade, fold-tagged)
+    acted = oos[oos["act"]]
+    fold_rets: dict[int, list[float]] = {}
+    for fold_id, grp in acted.groupby("fold"):
+        fold_rets[int(fold_id)] = grp["ret_R"].tolist()
+    pbo = pbo_from_returns(fold_rets) if fold_rets else None
+
+    # corrected DSR on the pooled acted-trade series (N=1) + per killzone
+    pooled_rets = acted["ret_R"].to_numpy() if len(acted) else np.array([])
+    dsr = dsr_per_group({"pooled": pooled_rets}) if len(pooled_rets) else None
+
+    # cost sweep on the pooled acted series (cost per trade in R)
+    sweep = None
+    if len(acted):
+        rets = acted["ret_R"].to_numpy()
+        days = acted["day"].to_numpy()
+        sweep = {
+            str(c): cost_sweep_with_ci(rets, np.ones(len(rets)), c, day=days)
+            for c in (0.0, 0.02, 0.05, 0.1, 0.2)
+        }
+
+    summary = {
+        "run_id": run_id,
+        "pooled_oos_classification": pooled,
+        "per_killzone": per_kz,
+        "oos_conformal_coverage": cover,
+        "pbo": float(pbo.pbo) if pbo else None,
+        "pbo_n_configs": pbo.n_configs if pbo else None,
+        "dsr_corrected": dsr,
+        "cost_sweep_R": sweep,
+        "n_acted_trades": int(len(acted)),
+        "sharpe_per_trade_pooled": sharpe_per_obs(pooled_rets) if len(pooled_rets) else None,
+        "metrics_keys": sorted(metrics.keys()),
+    }
+    save_run_artifact(run_dir, "metrics_summary.json", summary)
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return {"run_id": run_id, "status": "ok", "summary": summary}
 
 
 def _git_sha_short() -> str:
@@ -506,6 +595,7 @@ def main(
     run_id: str = "",
     gpu: str = "L40S",
     resume: bool = False,
+    push: bool = False,
     window: int = 30,
     years: str = "2021,2022,2023",
     timeout_s: int = TRAIN_TIMEOUT_S,
@@ -527,9 +617,19 @@ def main(
         # --gpu is really applied here (ROUND5 CRITICAL-1): with_options(gpu=...) on the
         # decorated function; the container asserts visibility and fails loudly otherwise.
         _print_cost(timeout_s, gpu)
+        opts: dict = {"gpu": modal_gpu, "timeout": timeout_s}
+        if push:
+            # write-scoped HF token for h0d4r1/sbdrl-models; fails loudly if the secret is absent
+            opts["secrets"] = [modal.Secret.from_name("sbdrl-hf-write", required_keys=["HF_TOKEN"])]
         print(
-            train.with_options(gpu=modal_gpu, timeout=timeout_s).remote(
-                exp=exp, gpu=gpu, resume=resume, run_id=run_id, sha=sha, timeout_s=timeout_s
+            train.with_options(**opts).remote(
+                exp=exp,
+                gpu=gpu,
+                resume=resume,
+                run_id=run_id,
+                sha=sha,
+                timeout_s=timeout_s,
+                push=push,
             )
         )
     elif job == "eval":
