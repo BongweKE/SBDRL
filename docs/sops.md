@@ -37,6 +37,15 @@ modal run modal_app/app.py --job eval  --run-id <run_id>
 - **GPU choice**: T4 $0.60/h, A10G $1.20, **L40S $1.50 (best value)**, A100-40GB $2.40, H100 $3.60.
 - **Cost guardrails**: `timeout` on every function, early checkpointing, `max_inputs`/single-use
   containers. EDA/ingest run on CPU.
+- **Checkpoint & resume (owner rule 2026-03-30):** long runs must capture state as they go so a run
+  that overruns can be shut down and **continued from where it left off**. Convention
+  (`models/checkpoint.py` + `modal_app/app.py --job train --resume`):
+  - checkpoint → `/models/<exp>/checkpoint_latest.pkl` (atomic write) every N steps;
+  - metrics appended to `/runs/<run_id>/metrics.jsonl` (one JSON per line, with ts);
+  - artifacts to `/runs/<run_id>/`; `vol.commit()` after writes.
+  - Resume: `modal run modal_app/app.py --job train --exp <exp> --resume --run-id <run_id> [--gpu ...]`
+    reloads the latest checkpoint. Mix small (T4/L40S) and big (A100/H100) **ephemeral** GPUs across
+    attempts — never a persistent GPU app.
 
 ## 3. Run storage convention
 - `run_id = <exp>-<git_sha_short>-<yyyymmdd-hhmmss>` (UTC). Local: `runs/<run_id>/{config.json,

@@ -36,6 +36,7 @@ GPU_CHOICES = {
 # Base image with the core deps; heavy ML deps added per-job.
 BASE_IMAGE = (
     modal.Image.debian_slim(python_version="3.12")
+    .add_local_dir("./src", "/root/src")  # ship the sbdrl package into the image
     .pip_install(
         "pandas>=2.2",
         "numpy>=1.26",
@@ -52,7 +53,7 @@ BASE_IMAGE = (
         "matplotlib>=3.8",
         "scipy>=1.12",
     )
-    .env({"HF_HUB_ENABLE_HF_TRANSFER": "1"})
+    .env({"HF_HUB_ENABLE_HF_TRANSFER": "1", "PYTHONPATH": "/root/src"})
 )
 
 ML_IMAGE = BASE_IMAGE.pip_install(
@@ -139,22 +140,58 @@ def eda() -> dict:
 
 
 @app.function(**_common(GPU_CHOICES["L40S"], ML_IMAGE, timeout=6 * 3600))
-def train(exp: str, gpu: str = "L40S") -> dict:
-    """Train the GBM advisor under anchored walk-forward; artifacts to /runs/<run_id>."""
+def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -> dict:
+    """Train the GBM advisor under anchored walk-forward; artifacts to /runs/<run_id>.
+
+    Checkpoint/resume (cost guardrail): a checkpoint is written to /models/<exp>/
+    checkpoint_latest.pkl every N steps and metrics are appended to
+    /runs/<run_id>/metrics.jsonl, so a run that hits its timeout can be stopped and
+    resumed with --resume (same exp). GPU is chosen per run (T4/L40S/A100/H100) — mix
+    small and big ephemeral GPUs as needed.
+    """
     import sys
 
     sys.path.insert(0, "/root")
+    from pathlib import Path
+
     from sbdrl.config import Paths
+    from sbdrl.models.checkpoint import append_metrics, load_checkpoint, save_checkpoint
     from sbdrl.models.registry import new_run_id, save_run_artifact
 
     paths = Paths()
-    paths.runs = __import__("pathlib").Path("/runs")
-    run_id, run_dir = new_run_id(exp, paths)
+    paths.runs = Path("/runs")
+    paths.models = Path("/models")
+    if resume and run_id:
+        run_dir = paths.runs / run_id
+    else:
+        run_id, run_dir = new_run_id(exp, paths)
+    ckpt = load_checkpoint(paths.models, exp) if resume else None
+    save_run_artifact(
+        run_dir,
+        "config.json",
+        {
+            "exp": exp,
+            "gpu": gpu,
+            "resume": resume,
+            "resumed_from": bool(ckpt),
+            "status": "scaffold",
+        },
+    )
+    append_metrics(
+        run_dir, {"stage": "start", "gpu": gpu, "resume": resume, "ckpt_loaded": bool(ckpt)}
+    )
     # TODO(research-plan week 3): load features from /data/processed, run WFO, fit GBM,
-    # calibrate + conformal, compute metrics, save model to /models and artifacts to run_dir.
-    save_run_artifact(run_dir, "config.json", {"exp": exp, "gpu": gpu, "status": "scaffold"})
+    # calibrate + conformal; call save_checkpoint(paths.models, exp, state) every N steps;
+    # append_metrics(run_dir, {...}) per fold; save model to /models and artifacts to run_dir.
+    save_checkpoint(paths.models, exp, {"exp": exp, "gpu": gpu, "step": 0, "scaffold": True})
     modal.Volume.from_name("sbdrl-runs").commit()
-    return {"run_id": run_id, "status": "scaffold — wire training per docs/research-plan.md"}
+    modal.Volume.from_name("sbdrl-models").commit()
+    return {
+        "run_id": run_id,
+        "gpu": gpu,
+        "resume": resume,
+        "status": "scaffold — wire training per docs/research-plan.md",
+    }
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
@@ -175,6 +212,7 @@ def main(
     exp: str = "gbm-baseline",
     run_id: str = "",
     gpu: str = "L40S",
+    resume: bool = False,
     years: list[int] = None,
 ):
     years = years or [2021, 2022, 2023]
@@ -183,7 +221,7 @@ def main(
     elif job == "eda":
         print(eda.remote())
     elif job == "train":
-        print(train.remote(exp, gpu))
+        print(train.remote(exp, gpu, resume, run_id))
     elif job == "eval":
         print(evaluate.remote(run_id))
     else:

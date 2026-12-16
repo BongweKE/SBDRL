@@ -41,3 +41,13 @@ research. Verdict: **PROCEED to build, with a hard pivot away from end-to-end DR
 2. Target instrument: keep SPXUSD CFD, or move to ES/NQ futures? (affects data + tick value)
 3. Model registry: HF Hub `h0d4r1/sbdrl-models` OK, or prefer a private org repo / MLflow?
 4. CI: enable the optional Modal GPU smoke in CI, or keep GPU runs manual?
+
+## Owner decisions (2026-03-30, after Round 1)
+1. **Instrument/data:** SPXUSD CFD from HF `h0d4r1/SPX` first (free, wired); ES futures optional later.
+2. **Push:** approved — push `feat/groundwork-v2` to `BongweKE/SBDRL` + open PR (CI runs).
+3. **Model registry:** HF Hub **public** `h0d4r1/sbdrl-models/<name>@vX.Y.Z` + model cards.
+4. **GPU/cost guardrail:** mix small (T4/L40S) and big (A100/H100) **ephemeral** GPUs; **capture state as
+   runs go so a long run can be shut down and resumed** → checkpoint/resume convention implemented
+   (`models/checkpoint.py`, `modal_app --resume`, metrics.jsonl) and documented in `docs/sops.md`.
+5. **Deliverable scope:** historic advisor + backtest first (weeks 1–6); live killzone signal service later.
+6. **Source tz:** unknown — validate in week-1 EDA (NY-session volatility peak); `config.SOURCE_TZ` adjustable.
