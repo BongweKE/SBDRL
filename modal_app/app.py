@@ -683,8 +683,8 @@ def main(
     gpu: str = "L40S",
     resume: bool = False,
     push: bool = False,
-    labels: str = "",
-    features: str = "",
+    labels_file: str = "",
+    features_file: str = "",
     dataset: str = HF_DATASET_REPO,
     revision: str = "",
     symbol: str = "",
@@ -700,10 +700,12 @@ def main(
     meta = HF_DATASETS.get(dataset, {})
     revision = revision or meta.get("revision", HF_DATASET_REVISION)
     symbol = symbol or meta.get("symbol", "SPXUSD")
-    features_file = features or (
+    features_file = features_file or (
         f"features_{symbol}.parquet" if symbol != "SPXUSD" else "features.parquet"
     )
-    labels_file = labels or (f"labels_{symbol}.parquet" if symbol != "SPXUSD" else "labels.parquet")
+    labels_file = labels_file or (
+        f"labels_{symbol}.parquet" if symbol != "SPXUSD" else "labels.parquet"
+    )
     if gpu not in GPU_CHOICES:
         raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
     modal_gpu = GPU_CHOICES[gpu]
