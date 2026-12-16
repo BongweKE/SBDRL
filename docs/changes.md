@@ -10,6 +10,9 @@ Newest first. Code releases = SemVer tags; model versions tracked in `docs/model
   git-filter-repo (largest blob now 8 MB; current tree has no binaries).
 - **Source tz validated:** CSV `Time` is America/New_York (vol-by-NY-hour peaks 8–17, peak 17:00) —
   killzones aligned (see `docs/data.md`).
+- **Week-1 EDA on Modal OK** (`docs/council/ROUND2_EDA.md`): 3,497,069 bars 2010–2023 ingested to the
+  `sbdrl-data` volume; killzone counts SB_London 176k / SB_AM 182k / SB_PM 170k; ephemeral Modal
+  ingest+eda verified (artifacts on `sbdrl-runs`, pulled to `runs/eda/`).
 - HF `h0d4r1/SPX` is the primary data source; UTC-internal, IANA-tz NY killzones (ADR-0001, 0003).
 - Decision: supervised GBM signals, not DRL (ADR-0002); confidence via calibration + conformal
   (ADR-0005); walk-forward eval + PBO/DSR (ADR-0007).

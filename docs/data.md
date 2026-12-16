@@ -24,11 +24,11 @@ A `DataFrame` indexed by a **UTC** `DatetimeIndex` (name `"utc"`) with float col
   conversion we expect volatility/volume to peak in the NY session (esp. 09:30–16:00 NY). If the
   EDA shows the peak elsewhere, flip `SOURCE_TZ` and re-ingest. The legacy code's bug was treating
   the raw hour as NY hour with no localisation.
-- **Validated 2026-03-30 (2023 file):** 1-min return volatility grouped by NY hour under the
-  `CSV=America/New_York` hypothesis shows the expected elevated block at NY hours 8–17 (peak at
-  17:00, the settlement/close bar), and quiet overnight 18:00–07:00 — i.e. **the CSV `Time` is
-  already New York local time**, so `SOURCE_TZ="America/New_York"` is correct and the killzones
-  (03/10/14 NY) are aligned. The `CSV=UTC` hypothesis gives a flat profile (rejected).
+- **Validated 2026-03-30 (full multi-year, Modal EDA — `docs/council/ROUND2_EDA.md`):** ingested
+  **3,497,069** 1-min bars (2010-11-14 → 2023-12-29, no 2013), 0 dup/NaN, monotonic. Volatility by
+  NY hour is elevated 08:00–17:00 (peak 17:00 close / 18:00 CFD reset) and quiet overnight → **CSV
+  `Time` is America/New_York**; killzones aligned. Killzone counts: SB_London 176,057 · SB_AM 181,700 ·
+  SB_PM 170,015. `missing_1m_bars` 3.4M/6.9M = nights+weekends (CFD ~20 h/day) — reported, not filled.
 - DST edge bars: `tz_localize(..., ambiguous="NaT", nonexistent="shift_forward")` then drop NaT.
 
 ## Killzones & sessions (NY local)
