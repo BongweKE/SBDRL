@@ -1,6 +1,6 @@
 name: CI — PR gates
 
-on:
+"on":
   push:
     branches: [main, feat/*, fix/*, docs/*, ci/*, ml/*, data/*]
   pull_request:

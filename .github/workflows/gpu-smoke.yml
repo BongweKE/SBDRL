@@ -1,6 +1,6 @@
 name: GPU smoke (manual)
 
-on:
+"on":
   workflow_dispatch:
   pull_request:
     branches: [main]
