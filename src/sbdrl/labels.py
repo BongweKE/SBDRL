@@ -18,29 +18,154 @@ Label each event with the triple-barrier method (Lopez de Prado) — default TP 
 SL at 1xATR, vertical = ``BarrierConfig.vertical_bars`` bars. Variants (ROUND5 P0-5):
 ``sl_mode="sweep_extreme"`` (SL beyond the swept extreme) and
 ``tp_mode="dol"`` (TP at the opposing draw-on-liquidity, see features/ict.py
-``draw_on_liquidity_levels``). No lookahead: only bars strictly after the entry bar are
-used for the barriers.
+``draw_on_liquidity_levels``). Label target modes (W9-B): ``label_mode`` in
+``hit`` (default barrier outcome) / ``sign_ret_R`` (sign of the realized ret_R, vertical
+events use the realized close return at the horizon) / ``mfe_sign`` (sign of MFE when
+|MFE| > |MAE| else 0). The ICT min-move filter ``ConfluenceConfig.min_move_atr`` (default
+0 = off) drops events whose |entry - sweep extreme| < min_move_atr * ATR. No lookahead: only
+bars strictly after the entry bar are used for the barriers.
+
+``label_variant_sets`` emits the whole label-variant matrix in ONE features run (W9-B,
+ROUND11 diagnosis items 1-2): window / vertical / barrier (tp_r x sl_mode x tp_mode) /
+label-mode / entry / separation axes plus legacy w x v combos and per-killzone sets, each
+with a decodable file suffix (``variant_spec`` / ``suffix_for_spec``).
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
 
-from sbdrl.config import BarrierConfig, Config, ConfluenceConfig
+from sbdrl.config import BarrierConfig, Config, ConfluenceConfig, VariantsConfig
 
 __all__ = [
     "BarrierConfig",
     "ConfluenceConfig",
+    "KILLZONE_COLS",
+    "VariantSpec",
     "find_confluence_events",
     "label_variant_sets",
+    "suffix_for_spec",
     "triple_barrier_label",
+    "variant_spec",
     "variant_suffix_meta",
 ]
 
 KILLZONE_COLS = ("SB_London", "SB_AM", "SB_PM")
+
+LABEL_MODES = ("hit", "sign_ret_R", "mfe_sign")
+
+# suffix token for each label_mode ("hit" is the default -> no token)
+_LABEL_MODE_TOKEN = {"hit": "labhit", "sign_ret_R": "labret", "mfe_sign": "labmfe"}
+_LABEL_MODE_FROM_TOKEN = {v: k for k, v in _LABEL_MODE_TOKEN.items()}
+_ENTRY_MODE_TOKEN = {"fvg_retrace": "entryretrace", "fvg_bar": "entrybar"}
+_ENTRY_MODE_FROM_TOKEN = {v: k for k, v in _ENTRY_MODE_TOKEN.items()}
+
+
+@dataclass(frozen=True)
+class VariantSpec:
+    """One label-variant set (W9-B): the default values plus any overridden axes.
+
+    ``None`` fields mean "the config default". ``window`` / ``vertical_bars`` are
+    always concrete (they default to the config values when the spec is built).
+    """
+
+    window: int  # confluence window in bars
+    vertical_bars: int  # barrier horizon in bars
+    killzone: str | None = None  # per-killzone filter (standalone suffix, e.g. "SB_AM")
+    tp_r: float | None = None
+    sl_mode: str | None = None
+    tp_mode: str | None = None
+    label_mode: str | None = None
+    entry_mode: str | None = None
+    min_separation: int | None = None
+
+
+def suffix_for_spec(spec: VariantSpec, cfg: Config, base_window: int) -> str:
+    """Encode a VariantSpec as a decodable file suffix (canonical token order:
+    ``w<w> v<v> tp<r> slsweep|slatr tpdol|tpr lab* entry* sep<n>``; the all-default
+    spec encodes as ``""`` -> ``labels.parquet``)."""
+    if spec.killzone:
+        return spec.killzone  # per-killzone sets are standalone suffixes
+    tokens: list[str] = []
+    if spec.window != base_window:
+        tokens.append(f"w{spec.window}")
+    if spec.vertical_bars != cfg.barrier.vertical_bars:
+        tokens.append(f"v{spec.vertical_bars}")
+    if spec.tp_r is not None and abs(spec.tp_r - cfg.barrier.tp_r) > 1e-9:
+        tokens.append(f"tp{int(round(spec.tp_r * 10))}")
+    if spec.sl_mode is not None and spec.sl_mode != cfg.barrier.sl_mode:
+        tokens.append("slsweep" if spec.sl_mode == "sweep_extreme" else "slatr")
+    if spec.tp_mode is not None and spec.tp_mode != cfg.barrier.tp_mode:
+        tokens.append("tpdol" if spec.tp_mode == "dol" else "tpr")
+    if spec.label_mode is not None and spec.label_mode != cfg.barrier.label_mode:
+        if spec.label_mode not in _LABEL_MODE_TOKEN:
+            raise ValueError(f"unknown label_mode {spec.label_mode!r}")
+        tokens.append(_LABEL_MODE_TOKEN[spec.label_mode])
+    if spec.entry_mode is not None and spec.entry_mode != cfg.confluence.entry_mode:
+        if spec.entry_mode not in _ENTRY_MODE_TOKEN:
+            raise ValueError(f"unknown entry_mode {spec.entry_mode!r}")
+        tokens.append(_ENTRY_MODE_TOKEN[spec.entry_mode])
+    if spec.min_separation is not None and spec.min_separation != cfg.confluence.min_separation:
+        tokens.append(f"sep{spec.min_separation}")
+    return "_".join(tokens)
+
+
+def variant_spec(suffix: str, cfg: Config, base_window: int) -> VariantSpec:
+    """Decode a variant suffix -> full :class:`VariantSpec` (inverse of
+    ``suffix_for_spec``). Legacy suffixes (``""``, ``w<w>``, ``v<v>``, ``w<w>_v<v>``,
+    ``SB_<killzone>``) decode exactly as before."""
+    b = cfg.barrier
+    if suffix == "":
+        return VariantSpec(window=base_window, vertical_bars=b.vertical_bars)
+    if suffix in KILLZONE_COLS:
+        return VariantSpec(
+            window=int(cfg.variants.killzone_window),
+            vertical_bars=b.vertical_bars,
+            killzone=suffix,
+        )
+    window, vertical = base_window, b.vertical_bars
+    tp_r = sl_mode = tp_mode = label_mode = entry_mode = None
+    min_separation: int | None = None
+    for token in suffix.split("_"):
+        if token.startswith("w") and token[1:].isdigit():
+            window = int(token[1:])
+        elif token.startswith("v") and token[1:].isdigit():
+            vertical = int(token[1:])
+        elif token.startswith("tp"):
+            rest = token[2:]
+            if rest == "dol":
+                tp_mode = "dol"
+            elif rest.lower() == "r":
+                tp_mode = "2R"
+            elif rest.isdigit():
+                tp_r = int(rest) / 10.0
+            else:
+                raise ValueError(f"unknown variant suffix {suffix!r} (token {token!r})")
+        elif token == "slsweep":
+            sl_mode = "sweep_extreme"
+        elif token == "slatr":
+            sl_mode = "atr"
+        elif token in _LABEL_MODE_FROM_TOKEN:
+            label_mode = _LABEL_MODE_FROM_TOKEN[token]
+        elif token in _ENTRY_MODE_FROM_TOKEN:
+            entry_mode = _ENTRY_MODE_FROM_TOKEN[token]
+        elif token.startswith("sep") and token[3:].isdigit():
+            min_separation = int(token[3:])
+        else:
+            raise ValueError(f"unknown variant suffix {suffix!r} (token {token!r})")
+    return VariantSpec(
+        window=window,
+        vertical_bars=vertical,
+        tp_r=tp_r,
+        sl_mode=sl_mode,
+        tp_mode=tp_mode,
+        label_mode=label_mode,
+        entry_mode=entry_mode,
+        min_separation=min_separation,
+    )
 
 
 def find_confluence_events(
@@ -51,6 +176,7 @@ def find_confluence_events(
     entry_mode: str | None = None,
     retrace_bars: int | None = None,
     require_killzone_members: bool | None = None,
+    min_move_atr: float | None = None,
     cfg: ConfluenceConfig | None = None,
 ) -> pd.DataFrame:
     """Confluence events with strict causal order sweep < MSS < FVG inside the killzone.
@@ -63,13 +189,16 @@ def find_confluence_events(
     Returns a frame indexed by the ENTRY time with columns:
     direction, sweep_time, mss_time, fvg_time, entry_time, entry_price, killzone.
     ``min_separation`` suppresses events closer than that many bars (first of a cluster
-    is kept and recorded).
+    is kept and recorded). ``min_move_atr`` (default ``ConfluenceConfig.min_move_atr``,
+    0 = off) drops events whose |entry - sweep extreme| < min_move_atr * ATR(entry) — the
+    ICT minimum-move filter (ROUND11 diagnosis item 1); needs an ``ATR`` column when > 0.
     """
     cfg = cfg or ConfluenceConfig()
     window = cfg.window if window is None else int(window)
     min_separation = cfg.min_separation if min_separation is None else int(min_separation)
     entry_mode = cfg.entry_mode if entry_mode is None else entry_mode
     retrace_bars = cfg.retrace_bars if retrace_bars is None else int(retrace_bars)
+    min_move_atr = cfg.min_move_atr if min_move_atr is None else float(min_move_atr)
     if require_killzone_members is None:
         require_killzone_members = cfg.require_killzone_members
 
@@ -137,6 +266,12 @@ def find_confluence_events(
                     continue  # no retrace into the FVG within retrace_bars -> no trade
             else:  # fvg_bar: entry at the close of the FVG bar
                 entry_pos, entry_price = t, close[t]
+            if min_move_atr > 0:  # ICT min-move filter: |entry - sweep extreme| >= k * ATR
+                if "ATR" not in df.columns:
+                    raise KeyError("ATR column required when min_move_atr > 0")
+                sweep_extreme = low[s] if direction == 1 else high[s]
+                if abs(entry_price - sweep_extreme) < min_move_atr * df["ATR"].iloc[entry_pos]:
+                    continue  # move into the entry too small -> drop the event
             events.append(
                 {
                     "entry_pos": entry_pos,
@@ -197,8 +332,18 @@ def triple_barrier_label(
     Returns a frame indexed by event (entry) time with: direction, label (1 win / -1 loss /
     0 vertical), ret_R, mfe_R, mae_R, bars_held, exit_time, entry_price, killzone,
     sl_source, tp_source.
+
+    ``cfg.label_mode`` (W9-B, ROUND11 diagnosis item 1) selects the label target:
+      - ``"hit"`` (default): the triple-barrier outcome as above (label in {1, -1, 0},
+        ret_R = +tp_r / -1 / 0);
+      - ``"sign_ret_R"``: sign of the realized ret_R — barrier events keep sign(ret_R);
+        vertical-barrier (flat) events use the realized close return at the horizon,
+        ret_R = (close[horizon] - entry) / risk * direction, label = sign(ret_R);
+      - ``"mfe_sign"``: label = sign(mfe_R) if |mfe_R| > |mae_R| else 0 (ret_R unchanged).
     """
     cfg = cfg or BarrierConfig()
+    if cfg.label_mode not in LABEL_MODES:
+        raise ValueError(f"unknown label_mode {cfg.label_mode!r} (expected one of {LABEL_MODES})")
     high = df["High"].to_numpy()
     low = df["Low"].to_numpy()
     close = df["Close"].to_numpy()
@@ -273,6 +418,13 @@ def triple_barrier_label(
             if hit_tp and hit_sl:  # ambiguous same-bar: conservative SL
                 label, ret_R, held = -1, -1.0, j - i
                 break
+        # W9-B label target modes (ROUND11 diagnosis item 1)
+        if cfg.label_mode == "sign_ret_R":
+            if label == 0:  # vertical barrier: realized return at the horizon close
+                ret_R = (close[end - 1] - entry) / risk * direction
+            label = int(np.sign(ret_R)) if ret_R != 0 else 0
+        elif cfg.label_mode == "mfe_sign":
+            label = int(np.sign(mfe)) if abs(mfe) > abs(mae) else 0
         rows.append(
             {
                 "event_time": t,
@@ -310,25 +462,104 @@ def triple_barrier_label(
 def variant_suffix_meta(suffix: str, cfg: Config, base_window: int) -> tuple[int, int, str | None]:
     """Decode a variant suffix -> ``(confluence_window, vertical_bars, killzone | None)``.
 
-    - ``""``            -> (base_window, cfg.barrier.vertical_bars, None) — the default set
-    - ``"w<w>"``        -> (w, cfg.barrier.vertical_bars, None)
-    - ``"v<v>"``        -> (base_window, v, None)
-    - ``"w<w>_v<v>"``   -> (w, v, None) — a window x horizon combo
-    - ``"SB_London"`` etc. (a ``KILLZONE_COLS`` name) -> (cfg.variants.killzone_window,
-      cfg.barrier.vertical_bars, suffix) — per-killzone events at the killzone window
+    Kept for backward compatibility; the full decode (all W9-B axes) is
+    ``variant_spec``. Grammar (tokens joined by ``_``, any subset):
+    ``w<w>`` window, ``v<v>`` vertical, ``tp<r*10>`` tp_r, ``slsweep|slatr`` sl_mode,
+    ``tpdol|tpr`` tp_mode, ``labhit|labret|labmfe`` label_mode, ``entrybar|entryretrace``
+    entry_mode, ``sep<n>`` min_separation, or a standalone ``SB_<killzone>``.
     """
-    if suffix == "":
-        return base_window, cfg.barrier.vertical_bars, None
-    if suffix in KILLZONE_COLS:
-        return int(cfg.variants.killzone_window), cfg.barrier.vertical_bars, suffix
-    if "_v" in suffix:  # combo w<w>_v<v>
-        wpart, vpart = suffix.split("_v", 1)
-        return int(wpart[1:]), int(vpart), None
-    if suffix.startswith("w"):
-        return int(suffix[1:]), cfg.barrier.vertical_bars, None
-    if suffix.startswith("v"):
-        return base_window, int(suffix[1:]), None
-    raise ValueError(f"unknown variant suffix {suffix!r}")
+    spec = variant_spec(suffix, cfg, base_window)
+    return spec.window, spec.vertical_bars, spec.killzone
+
+
+def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
+    """The full variant matrix for one features run: ``{suffix: VariantSpec}``.
+
+    Always contains ``""`` (the default set). Adds, per enable flag (W9-B):
+    window axis, vertical axis, legacy (w, v) combos, per-killzone sets, the full
+    barrier cross tp_rs x sl_modes x tp_modes, label modes, entry modes, separation
+    values and ``extra_combos``.
+    """
+    v: VariantsConfig = cfg.variants
+    b, c = cfg.barrier, cfg.confluence
+    specs: dict[str, VariantSpec] = {}
+
+    def add(spec: VariantSpec) -> None:
+        specs.setdefault(suffix_for_spec(spec, cfg, base_window), spec)
+
+    add(VariantSpec(window=base_window, vertical_bars=b.vertical_bars))  # "" default
+    win_list: list[int] = []
+    if v.enable_window_variants:
+        win_list = [int(w) for w in v.windows]
+    elif c.enable_window_variants:  # legacy alias
+        win_list = [int(w) for w in c.window_variants]
+    for w in win_list:
+        if w != base_window:
+            add(VariantSpec(window=w, vertical_bars=b.vertical_bars))
+    if v.enable_window_variants:
+        if v.enable_vertical_variants:  # legacy (window, vertical) combos
+            vert_set = {int(vb) for vb in v.verticals}
+            for w, vb in v.combos:
+                w, vb = int(w), int(vb)
+                if w == base_window or vb == b.vertical_bars:
+                    continue
+                if w not in win_list or vb not in vert_set:
+                    continue
+                add(VariantSpec(window=w, vertical_bars=vb))
+        kz_w = int(v.killzone_window)  # per-killzone sets at the killzone window
+        for kz in KILLZONE_COLS:
+            add(VariantSpec(window=kz_w, vertical_bars=b.vertical_bars, killzone=kz))
+    if v.enable_vertical_variants:
+        for vb in v.verticals:
+            vb = int(vb)
+            if vb != b.vertical_bars:
+                add(VariantSpec(window=base_window, vertical_bars=vb))
+    if v.enable_barrier_variants:
+        # full TP/SL cross at the default window/vertical/entry/separation (E2 sweep)
+        for tp_r in v.tp_rs:
+            for sl in v.sl_modes:
+                for tpm in v.tp_modes:
+                    if abs(float(tp_r) - b.tp_r) < 1e-9 and sl == b.sl_mode and tpm == b.tp_mode:
+                        continue  # the default cell is labels.parquet
+                    add(
+                        VariantSpec(
+                            window=base_window,
+                            vertical_bars=b.vertical_bars,
+                            tp_r=float(tp_r),
+                            sl_mode=sl,
+                            tp_mode=tpm,
+                        )
+                    )
+        for lm in v.label_modes:  # label target modes (E3)
+            if lm != b.label_mode:
+                add(VariantSpec(window=base_window, vertical_bars=b.vertical_bars, label_mode=lm))
+    if v.enable_entry_variants:
+        for em in v.entry_modes:
+            if em != c.entry_mode:
+                add(VariantSpec(window=base_window, vertical_bars=b.vertical_bars, entry_mode=em))
+    if v.enable_separation_variants:
+        for ms in v.min_separations:
+            ms = int(ms)
+            if ms != c.min_separation:
+                add(
+                    VariantSpec(
+                        window=base_window, vertical_bars=b.vertical_bars, min_separation=ms
+                    )
+                )
+    for combo in v.extra_combos:  # arbitrary compound cells
+        add(
+            VariantSpec(
+                window=int(combo.window) if combo.window else base_window,
+                vertical_bars=int(combo.vertical_bars) if combo.vertical_bars else b.vertical_bars,
+                tp_r=combo.tp_r,
+                sl_mode=combo.sl_mode,
+                tp_mode=combo.tp_mode,
+                label_mode=combo.label_mode,
+                entry_mode=combo.entry_mode,
+                min_separation=int(combo.min_separation) if combo.min_separation else None,
+            )
+        )
+    return specs
 
 
 def label_variant_sets(
@@ -337,104 +568,70 @@ def label_variant_sets(
     window: int | None = None,
     dol: pd.DataFrame | None = None,
 ) -> dict[str, tuple[pd.DataFrame, pd.DataFrame]]:
-    """Build every enabled label set in ONE pass over the confluence events (ROUND7 week-6,
-    extended ROUND8 week-7).
+    """Build every enabled label set in ONE pass over the confluence events (ROUND7
+    week-6, ROUND8 week-7, extended W9-B — the ROUND11 diagnosis items 1-2 label/target
+    matrix, branch fix/w9-labels).
 
-    Returns ``{suffix: (events, labels)}`` (decode suffixes with ``variant_suffix_meta``):
-      - ``""``  — the default set (-> ``labels.parquet``): confluence ``window`` (param, else
-        ``cfg.confluence.window``) x ``cfg.barrier.vertical_bars``;
-      - ``"w<w>"`` — one entry per extra confluence window ``w`` in ``cfg.variants.windows``
-        (-> ``labels_w<w>.parquet``), labeled at the DEFAULT vertical barrier. Emitted when
-        ``cfg.variants.enable_window_variants`` (or legacy
-        ``cfg.confluence.enable_window_variants``, which then uses
-        ``cfg.confluence.window_variants`` as the list). Week-7 windows (30, 45, 60) emit
-        ``labels_w45.parquet`` and ``labels_w60.parquet``;
-      - ``"v<v>"`` — one entry per extra vertical barrier ``v`` in ``cfg.variants.verticals``
-        (-> ``labels_v<v>.parquet``): the DEFAULT-window events relabeled at horizon ``v``
-        (same events, different barrier horizon). Emitted when
-        ``cfg.variants.enable_vertical_variants``;
-      - ``"w<w>_v<v>"`` — one entry per (window, vertical) pair in ``cfg.variants.combos``
-        (-> ``labels_w<w>_v<v>.parquet``), e.g. ``w45_v30``: the window-``w`` events relabeled
-        at horizon ``v``. Emitted when BOTH enable flags are on and both values appear in
-        ``windows`` / ``verticals`` (week-7 default combo: (45, 30));
-      - ``"SB_London" / "SB_AM" / "SB_PM"`` — the events at ``cfg.variants.killzone_window``
-        (default 45) FILTERED to that killzone (-> ``labels_SB_<kz>.parquet``), labeled at
-        the default vertical barrier — per-killzone label files for per-killzone training
-        (ROUND8 week-7). Emitted when ``cfg.variants.enable_window_variants`` is on.
+    Returns ``{suffix: (events, labels)}`` — decode suffixes with ``variant_spec``
+    (``variant_suffix_meta`` gives the legacy 3-tuple). The matrix (all in one run):
+      - ``""`` — the default set (-> ``labels.parquet``): confluence ``window`` (param, else
+        ``cfg.confluence.window``) x ``cfg.barrier.vertical_bars`` x default barrier /
+        label / entry / separation;
+      - ``"w<w>"`` — one entry per extra confluence window in ``cfg.variants.windows``
+        (30, 45, 60, 90) when ``enable_window_variants`` (or the legacy
+        ``confluence.enable_window_variants`` alias);
+      - ``"v<v>"`` — one entry per extra horizon in ``cfg.variants.verticals`` (60, 30, 20)
+        when ``enable_vertical_variants``: the DEFAULT-window events relabeled at ``v``;
+      - ``"w<w>_v<v>"`` — legacy (window, vertical) ``combos`` when both levers are on;
+      - ``"SB_<killzone>"`` — the ``killzone_window`` events filtered to one killzone
+        (per-killzone files, ROUND8 week-7) when the window lever is on;
+      - barrier cross ``tp_rs`` x ``sl_modes`` x ``tp_modes`` (suffixes like ``tp15``,
+        ``slsweep``, ``tpdol``, ``tp15_slsweep_tpdol``) at the default window/vertical/
+        entry/separation when ``enable_barrier_variants``;
+      - label-mode sets ``labret`` / ``labmfe`` per non-default ``label_modes``;
+      - entry sets (``entrybar`` = entry at the FVG-bar close, the "next-bar-close"
+        alternative) when ``enable_entry_variants``;
+      - separation sets (``sep5``) when ``enable_separation_variants``;
+      - ``extra_combos`` compound cells.
 
-    Causality is identical to the default path — ``find_confluence_events`` +
-    ``triple_barrier_label`` use only bars at/before the entry bar for the event and only
-    post-entry bars for the barriers (no lookahead; covered by future-mutation tests incl.
-    the variant sets). With all enable flags off (default) only ``{"": ...}`` is returned.
+    Causality is identical for every set — ``find_confluence_events`` +
+    ``triple_barrier_label`` use only bars at/before the entry bar for the event (and the
+    min-move filter only ATR/extreme at bars <= entry) and only post-entry bars for the
+    barriers (no lookahead; covered by the future-mutation tests over ALL suffixes). With
+    all enable flags off (default) only ``{"": ...}`` is returned.
     """
     base_window = cfg.confluence.window if window is None else int(window)
     if dol is None and {"dol_buy", "dol_sell"} <= set(features.columns):
         dol = features[["dol_buy", "dol_sell"]]
-    events_base = find_confluence_events(features, cfg=cfg.confluence, window=base_window)
     atr = features["ATR"]
-    sets: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {
-        "": (
-            events_base,
-            triple_barrier_label(features, events_base, atr, cfg=cfg.barrier, dol=dol),
+    b, c = cfg.barrier, cfg.confluence
+    specs = _variant_specs(cfg, base_window)
+
+    events_cache: dict[tuple[int, str, int], pd.DataFrame] = {}
+
+    def events_for(spec: VariantSpec) -> pd.DataFrame:
+        entry_mode = spec.entry_mode if spec.entry_mode is not None else c.entry_mode
+        min_sep = spec.min_separation if spec.min_separation is not None else c.min_separation
+        key = (spec.window, entry_mode, min_sep)
+        if key not in events_cache:
+            events_cache[key] = find_confluence_events(
+                features, cfg=c, window=spec.window, entry_mode=entry_mode, min_separation=min_sep
+            )
+        ev = events_cache[key]
+        if spec.killzone:
+            ev = ev[ev["killzone"] == spec.killzone] if len(ev) else ev
+        return ev
+
+    sets: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
+    for suffix, spec in specs.items():
+        ev = events_for(spec)
+        bcfg = replace(
+            b,
+            vertical_bars=spec.vertical_bars,
+            tp_r=spec.tp_r if spec.tp_r is not None else b.tp_r,
+            sl_mode=spec.sl_mode if spec.sl_mode is not None else b.sl_mode,
+            tp_mode=spec.tp_mode if spec.tp_mode is not None else b.tp_mode,
+            label_mode=spec.label_mode if spec.label_mode is not None else b.label_mode,
         )
-    }
-    v = cfg.variants
-    if v.enable_window_variants:
-        win_list = [int(w) for w in v.windows]
-    elif cfg.confluence.enable_window_variants:
-        win_list = [int(w) for w in cfg.confluence.window_variants]
-    else:
-        win_list = []
-    for w in win_list:
-        if w == base_window:
-            continue  # the default set already covers the base window
-        ev_w = find_confluence_events(features, cfg=cfg.confluence, window=w)
-        sets[f"w{w}"] = (
-            ev_w,
-            triple_barrier_label(features, ev_w, atr, cfg=cfg.barrier, dol=dol),
-        )
-    if v.enable_vertical_variants:
-        for vb in v.verticals:
-            vb = int(vb)
-            if vb == cfg.barrier.vertical_bars:
-                continue  # the default set already covers the base horizon
-            bcfg = replace(cfg.barrier, vertical_bars=vb)
-            sets[f"v{vb}"] = (
-                events_base,  # same events, different barrier horizon
-                triple_barrier_label(features, events_base, atr, cfg=bcfg, dol=dol),
-            )
-    # window x horizon combos (week-7): reuse the window-variant events when present
-    if v.enable_window_variants and v.enable_vertical_variants:
-        vert_list = {int(vb) for vb in v.verticals}
-        for w, vb in v.combos:
-            w, vb = int(w), int(vb)
-            if w == base_window or vb == cfg.barrier.vertical_bars:
-                continue  # already covered by the plain w- or v-variant
-            if w not in win_list or vb not in vert_list:
-                continue  # only combos of configured windows x verticals
-            ev_w = (
-                sets[f"w{w}"][0]
-                if f"w{w}" in sets
-                else find_confluence_events(features, cfg=cfg.confluence, window=w)
-            )
-            sets[f"w{w}_v{vb}"] = (
-                ev_w,
-                triple_barrier_label(
-                    features, ev_w, atr, cfg=replace(cfg.barrier, vertical_bars=vb), dol=dol
-                ),
-            )
-    # per-killzone files at the killzone window (week-7): events filtered to one killzone
-    if v.enable_window_variants:
-        kz_w = int(v.killzone_window)
-        ev_kz = (
-            sets[f"w{kz_w}"][0]
-            if f"w{kz_w}" in sets
-            else find_confluence_events(features, cfg=cfg.confluence, window=kz_w)
-        )
-        for kz in KILLZONE_COLS:
-            ev_k = ev_kz[ev_kz["killzone"] == kz] if len(ev_kz) else ev_kz
-            sets[kz] = (
-                ev_k,
-                triple_barrier_label(features, ev_k, atr, cfg=cfg.barrier, dol=dol),
-            )
+        sets[suffix] = (ev, triple_barrier_label(features, ev, atr, cfg=bcfg, dol=dol))
     return sets

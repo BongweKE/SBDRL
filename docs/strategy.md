@@ -59,6 +59,16 @@ Best instruments: NQ / ES index futures, major FX (GBPUSD, EURUSD), XAUUSD. Our 
   **TP = 2R, SL = 1×ATR, vertical = 60 bars**; variants `sl_mode="sweep_extreme"` (SL beyond
   the swept extreme) and `tp_mode="dol"` (TP at the opposing DoL) behind config flags, with
   `sl_source`/`tp_source` recorded per label. MFE/MAE in R recorded.
+  **W9-B (ROUND11 items 1–2, `fix/w9-labels`)**: label target modes `label_mode` ∈
+  {`hit` (default barrier outcome), `sign_ret_R` (sign of realized `ret_R`; vertical events
+  use the realized close return at the horizon), `mfe_sign` (sign of MFE if |MFE| > |MAE|
+  else 0)}; the ICT **min-move filter** `min_move_atr` (default 0 = off) dropping events
+  with |entry − sweep extreme| < min_move_atr·ATR (ICT's own minimum is 10 pts ES ≈ 4×R at
+  the AM ATR); and the **per-killzone cost model** (`eval/costs.py` + `CostConfig`): R size
+  = median ATR at event time per killzone, `cost_R = spread_pts(kz) / R_size` (0.3 pt RTH,
+  1.5 pt at the 03:00 SB_London window), accepted as per-event costs by
+  `cost_sweep`/`apply_cost_R`; the features-run summary carries the per-killzone
+  `cost_model`.
 - **Walk-forward** carries an **embargo** between `train_end` and `test_start` equal to the
   label vertical horizon (`WalkForwardConfig.embargo_bars = 60` one-minute bars), so train
   events near the boundary never have outcomes computed from test bars.
@@ -76,15 +86,19 @@ Best instruments: NQ / ES index futures, major FX (GBPUSD, EURUSD), XAUUSD. Our 
     window.
   - **HTF alignment**: 15m/1h/4h close slopes in ATR, alignment flags, `bars_since_kz_open`,
     `atr_pctile_20d` (vol regime).
-  - **Event-scarcity label variants** (ROUND7 week-6 + ROUND8 week-7, `VariantsConfig`; off
-    by default): one features run writes the default `labels.parquet` (window 30 × vertical
-    60) plus, when enabled via `sbdrl features --variants`, Modal `--job features --variants`,
-    or env `SBDRL_VARIANTS`: `labels_w45/w60.parquet` (windows 45/60), `labels_v30/v20.parquet`
-    (same window-30 events at barrier horizon 30/20), `labels_w45_v30.parquet` (window 45 ×
-    horizon 30 — the densest combo) and `labels_SB_{London,AM,PM}.parquet` (per-killzone
-    events at window 45 for per-killzone training). Denser per-fold event sets are the
-    point: ROUND7 found only 35–56 train events per fold (858 events / 145 folds), which made
-    the GBM a constant predictor.
+  - **Event/label variant matrix** (ROUND7 week-6 + ROUND8 week-7 + **W9-B `fix/w9-labels`**,
+    `VariantsConfig`; off by default): one features run writes the default
+    `labels.parquet` (window 30 × vertical 60, retrace entry, hit label — unchanged) plus,
+    when enabled via `sbdrl features --variants` (all axes), Modal `--job features
+    --variants`, or env `SBDRL_VARIANTS`: `labels_w{45,60,90}.parquet` (windows),
+    `labels_v{30,20}.parquet` (horizons), `labels_w45_v30.parquet` (combo),
+    `labels_SB_{London,AM,PM}.parquet` (per-killzone, window 45), the W9-B **barrier cross**
+    `labels_tp{15,30}_slsweep_tpdol....parquet` (tp_r 1.5/3.0 × sl sweep_extreme × tp dol),
+    **label modes** `labels_labret/labmfe.parquet`, **entry** `labels_entrybar.parquet`
+    (FVG-bar/next-bar close) and **separation** `labels_sep5.parquet` — files are
+    `labels_<symbol>_<suffix>.parquet` with a decodable suffix (`labels.variant_spec`).
+    Denser per-fold event sets are the point: ROUND7 found only 35–56 train events per fold
+    (858 events / 145 folds), which made the GBM a constant predictor.
 
 ## Caution (from research, docs/research/inbox/ml-research.md §1)
 Standalone FVG win rate on 1-min data collapses toward ~50% after costs — **the confluence
