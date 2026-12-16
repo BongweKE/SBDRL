@@ -22,25 +22,47 @@ class BarrierConfig:
     vertical_bars: int = 60  # vertical barrier (max holding period in bars)
 
 
-def find_confluence_events(df: pd.DataFrame, killzone_col: str = "In_SB_Window") -> pd.DataFrame:
-    """Return event rows: direction (+1 long / -1 short) where sweep+MSS+FVG align in a killzone."""
-    has = {
-        c: c in df.columns
-        for c in ["sweep_BSL", "sweep_SSL", "MSS_up", "MSS_down", "fvg_bull", "fvg_bear"]
-    }
-    if not all(has.values()):
-        raise KeyError(f"missing detector columns: {[k for k, v in has.items() if not v]}")
+def find_confluence_events(
+    df: pd.DataFrame,
+    killzone_col: str = "In_SB_Window",
+    window: int = 30,
+    min_separation: int = 10,
+) -> pd.DataFrame:
+    """Windowed confluence events (v2).
+
+    An event fires at a **FVG bar** ``t`` inside a killzone when, within the preceding ``window``
+    bars, there is a liquidity sweep, an MSS, and an FVG all in the same direction:
+      - bull (+1): sweep_SSL & MSS_up & fvg_bull
+      - bear (-1): sweep_BSL & MSS_down & fvg_bear
+    ``min_separation`` suppresses duplicate events closer than that many bars.
+    (v1 was same-bar only and produced 0 events on real data — see council ROUND2.)
+    """
+    req = ["sweep_BSL", "sweep_SSL", "MSS_up", "MSS_down", "fvg_bull", "fvg_bear"]
+    missing = [c for c in req if c not in df.columns]
+    if missing:
+        raise KeyError(f"missing detector columns: {missing}")
     in_kz = (
         df[killzone_col].astype(bool)
         if killzone_col in df.columns
         else pd.Series(True, index=df.index)
     )
-    bull = in_kz & (df["sweep_SSL"] == 1) & (df["MSS_up"] == 1) & (df["fvg_bull"] == 1)
-    bear = in_kz & (df["sweep_BSL"] == 1) & (df["MSS_down"] == 1) & (df["fvg_bear"] == 1)
-    out = pd.DataFrame(index=df.index)
-    out["event"] = (bull | bear).astype("int8")
-    out["direction"] = np.where(bull, 1, np.where(bear, -1, 0)).astype("int8")
-    return out.loc[out["event"] == 1, ["direction"]]
+
+    def any_win(col: str) -> pd.Series:
+        return df[col].rolling(window, min_periods=1).max()
+
+    bull = in_kz & (df["fvg_bull"] == 1) & (any_win("sweep_SSL") == 1) & (any_win("MSS_up") == 1)
+    bear = in_kz & (df["fvg_bear"] == 1) & (any_win("sweep_BSL") == 1) & (any_win("MSS_down") == 1)
+    event = (bull | bear).to_numpy()
+    direction = np.where(bull.to_numpy(), 1, np.where(bear.to_numpy(), -1, 0))
+    keep = np.ones(len(df), dtype=bool)
+    last = -(10**9)
+    for i in range(len(df)):
+        if event[i] and (i - last) < min_separation:
+            keep[i] = False
+        if event[i]:
+            last = i
+    idx = np.where(event & keep)[0]
+    return pd.DataFrame({"direction": direction[idx].astype("int8")}, index=df.index[idx])
 
 
 def triple_barrier_label(

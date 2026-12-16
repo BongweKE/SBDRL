@@ -74,3 +74,19 @@ def test_find_confluence_requires_columns():
     df["fvg_bull"] = 1
     ev = find_confluence_events(df)
     assert (ev["direction"] == 1).all()
+
+
+def test_windowed_confluence_fires_across_bars():
+    n = 40
+    df = _mk(n)
+    for c in ["sweep_BSL", "sweep_SSL", "MSS_up", "MSS_down", "fvg_bull", "fvg_bear"]:
+        df[c] = 0
+    df.loc[df.index[5], "sweep_SSL"] = 1  # sweep
+    df.loc[df.index[10], "MSS_up"] = 1  # MSS
+    df.loc[df.index[15], "fvg_bull"] = 1  # FVG -> event here (window 30)
+    ev = find_confluence_events(df, window=30, min_separation=5)
+    assert len(ev) == 1
+    assert ev.index[0] == df.index[15]
+    assert ev.iloc[0]["direction"] == 1
+    # too-narrow window -> no event
+    assert len(find_confluence_events(df, window=3, min_separation=5)) == 0

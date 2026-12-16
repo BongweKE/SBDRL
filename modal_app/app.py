@@ -160,6 +160,41 @@ def eda() -> dict:
     return summary
 
 
+@app.function(**_common(None, BASE_IMAGE, timeout=3600))  # CPU; 3.5M-bar feature+label build
+def features(window: int = 30) -> dict:
+    """Build the full feature matrix + windowed confluence labels on the cached data (all years).
+
+    Writes features.parquet + labels.parquet to /data/processed and a summary to /runs.
+    """
+    import sys
+    from dataclasses import replace
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import Config, Paths
+    from sbdrl.pipeline import run_features_and_labels
+
+    cfg = Config()
+    paths = replace(
+        Paths(),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+        runs=Path("/runs"),
+        models=Path("/models"),
+    )
+    summary = run_features_and_labels(
+        cfg,
+        paths,
+        out_features=paths.processed / "features.parquet",
+        out_labels=paths.processed / "labels.parquet",
+        summary_path=paths.runs / "features_label_summary.json",
+        window=window,
+    )
+    modal.Volume.from_name("sbdrl-data").commit()
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return summary
+
+
 @app.function(**_common(GPU_CHOICES["L40S"], TRAIN_IMAGE, timeout=6 * 3600))
 def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -> dict:
     """Train the GBM advisor under anchored walk-forward; artifacts to /runs/<run_id>.
@@ -238,6 +273,7 @@ def main(
     run_id: str = "",
     gpu: str = "L40S",
     resume: bool = False,
+    window: int = 30,
     years: str = "2021,2022,2023",
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
@@ -245,9 +281,11 @@ def main(
         print(ingest.remote(yrs))
     elif job == "eda":
         print(eda.remote())
+    elif job == "features":
+        print(features.remote(window))
     elif job == "train":
         print(train.remote(exp, gpu, resume, run_id))
     elif job == "eval":
         print(evaluate.remote(run_id))
     else:
-        raise SystemExit(f"unknown job {job!r} (ingest|eda|train|eval)")
+        raise SystemExit(f"unknown job {job!r} (ingest|eda|features|train|eval)")

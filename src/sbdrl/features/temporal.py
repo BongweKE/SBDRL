@@ -74,8 +74,9 @@ def _ffd_weights(d: float, window: int) -> np.ndarray:
 
 
 def _apply_ffd(series: np.ndarray, w: np.ndarray) -> np.ndarray:
+    """Vectorised fixed-weight FFD via convolution: out[i] = sum_k w[k]*series[i-k]."""
     n = len(series)
+    conv = np.convolve(series, w[::-1], mode="full")[:n]
     out = np.full(n, np.nan)
-    for i in range(len(w), n):
-        out[i] = np.dot(w, series[i - len(w) : i][::-1])
+    out[len(w) - 1 :] = conv[len(w) - 1 :]
     return out

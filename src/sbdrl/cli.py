@@ -81,57 +81,32 @@ def eda(symbol: str = typer.Option("SPXUSD"), out: str = typer.Option("runs/eda"
 
 
 @app.command()
-def features(
-    symbol: str = typer.Option("SPXUSD"), out: str = typer.Option("data/processed/features.parquet")
-):
-    """Build the full feature set (ICT + microstructure + HTF + fracdiff) and cache to parquet."""
-    from sbdrl.data.loaders import ingest_symbol, load_cached
-    from sbdrl.data.news import add_news_flags, load_news_events
-    from sbdrl.data.sessions import add_killzone_flags, add_session_flags, add_time_features
-    from sbdrl.features.ict import (
-        detect_fvg,
-        detect_liquidity_sweeps,
-        detect_mss,
-        detect_order_blocks,
-        detect_swings,
-        liquidity_pool_levels,
-    )
-    from sbdrl.features.microstructure import add_microstructure_features
-    from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context
+def features(window: int = typer.Option(30)):
+    """Build features + windowed confluence labels on the cached data; cache to parquet + summary."""
+    from sbdrl.pipeline import run_features_and_labels
 
     cfg = Config()
-    df = load_cached(symbol, paths=cfg.paths) or ingest_symbol(cfg.data, cfg.paths)
-    df = add_time_features(add_session_flags(add_killzone_flags(df)))
-    df = add_microstructure_features(df, atr_window=cfg.features.atr_window)
-    events = load_news_events(cfg.data, cfg.paths)
-    df = add_news_flags(df, events, cfg.features.news_before_min, cfg.features.news_after_min)
-    fvg = detect_fvg(df)
-    swings = detect_swings(df, cfg.features.swing_n)
-    df = pd.concat([df, fvg], axis=1)
-    df["ATR"] = df["ATR"]  # ensure present
-    mss = detect_mss(df, swings, df["ATR"])
-    pool_high, pool_low = liquidity_pool_levels(df)
-    sweeps = detect_liquidity_sweeps(df, pool_high, pool_low)
-    ob = detect_order_blocks(df, df["ATR"])
-    df = pd.concat([df, mss, sweeps, ob], axis=1)
-    df = add_htf_context(df, cfg.features.htf_timeframes)
-    df = add_fracdiff_returns(df, cfg.features.fracdiff_window)
-    df.to_parquet(out)
-    rprint(f"[green]features -> {out}[/green] shape={df.shape}")
+    summary = run_features_and_labels(
+        cfg,
+        cfg.paths,
+        out_features=cfg.paths.processed / "features.parquet",
+        out_labels=cfg.paths.processed / "labels.parquet",
+        summary_path=cfg.paths.runs / "label_summary.json",
+        window=window,
+    )
+    rprint(f"[green]features+labels built[/green] {summary}")
 
 
 @app.command()
 def label(
-    symbol: str = typer.Option("SPXUSD"),
     features: str = typer.Option("data/processed/features.parquet"),
+    window: int = typer.Option(30),
 ):
-    """Find confluence events + triple-barrier labels."""
-    import pandas as pd
-
+    """Find windowed confluence events + triple-barrier labels from a features parquet."""
     from sbdrl.labels import find_confluence_events, triple_barrier_label
 
     df = pd.read_parquet(features)
-    events = find_confluence_events(df)
+    events = find_confluence_events(df, window=window)
     labels = triple_barrier_label(df, events, df["ATR"])
     labels.to_parquet("data/processed/labels.parquet")
     rprint(f"[green]events={len(events)} labels -> data/processed/labels.parquet[/green]")
