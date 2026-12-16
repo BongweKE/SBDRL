@@ -14,15 +14,16 @@ def _atr(df: pd.DataFrame, window: int = 14) -> pd.Series:
 
 
 def add_microstructure_features(
-    df: pd.DataFrame, atr_window: int = 14, enable_volume: bool = False
+    df: pd.DataFrame, atr_window: int = 14, enable_volume: bool | str = "auto"
 ) -> pd.DataFrame:
     """ATR, range, body/wick ratios, returns, rolling vol, Roll spread, + volume block.
 
     The volume block (``illiq_amihud``, ``ofi``, ``vwap_dev``) is only computed when
-    ``enable_volume`` is true: SPX CFD Volume is 0 on every bar of h0d4r1/SPX, so those
-    columns are NaN everywhere — dead features (ROUND5 P0-6). Gated OFF by default
-    (config ``FeatureConfig.enable_volume_features``); flip on only with a volume-bearing
-    source (e.g. ES futures).
+    ``enable_volume`` resolves to true. ``"auto"`` (config default
+    ``FeatureConfig.enable_volume_features``, ROUND11 W9) turns it ON iff the frame
+    actually has nonzero volume — ES/NQ futures yes; SPX CFD (Volume=0 on every bar
+    of h0d4r1/SPX) no, where the block would be NaN everywhere — dead features
+    (ROUND5 P0-6). Explicit True/False override "auto".
     """
     df = df.copy()
     o, h, l, c, v = df["Open"], df["High"], df["Low"], df["Close"], df["Volume"]
@@ -49,6 +50,10 @@ def add_microstructure_features(
     cov = r.rolling(20).cov(r.shift(1))
     df["roll_spread"] = 2 * np.sqrt((-cov).clip(lower=0))
 
+    if enable_volume == "auto":
+        # auto: enable iff the ingested frame carries real (nonzero) volume —
+        # ES/NQ futures yes, SPX CFD (Volume=0 everywhere) no (ROUND11 W9).
+        enable_volume = bool((df["Volume"] > 0).any())
     if enable_volume:
         # Amihud illiquidity: |ret| / (price * volume)
         dollar_vol = c * v.replace(0, np.nan)
