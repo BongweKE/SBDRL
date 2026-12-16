@@ -45,3 +45,12 @@ overnight session — the 03:00 "London" killzone is the most affected. v30 hori
 
 Recommendation: 1 if data budget allows, else 2 (targeted at AM, the only killzone with positive
 MCC), and 3 as the fallback deliverable either way.
+
+## Addendum 2026-12-16 (coordinator) — h0d4r1/NSX checked, not usable
+- `h0d4r1/NSX` (public, pinned `a170f015…`, WTFPL) is `DAT_MT_NSXUSD_M1_2010..2024.csv` in the same
+  MT4 format, but the yearly files are ~1.2 KB (headers only; 2010 is 301 B) — effectively no data.
+  The NSX features run ingested only 381,781 bars and produced 100 (w30) / 133 (w45) confluence
+  events — too sparse to train. Multi-symbol plumbing is in place (`HF_DATASETS` registry in
+  modal_app, symbol-suffixed artifacts) for when a real second dataset exists.
+- Conclusion stands: week 8 = package the honest advisor on SPX; the NSX check is documented as a
+  dead end.
