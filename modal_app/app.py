@@ -475,10 +475,17 @@ def features(
         ),
     )
     if variants:
+        # --variants turns on ALL label-variant axes (window/vertical/barrier/entry/separation,
+        # ROUND11 W9-B) so one features run emits the full experiment matrix.
         cfg = replace(
             cfg,
             variants=replace(
-                cfg.variants, enable_window_variants=True, enable_vertical_variants=True
+                cfg.variants,
+                enable_window_variants=True,
+                enable_vertical_variants=True,
+                enable_barrier_variants=True,
+                enable_entry_variants=True,
+                enable_separation_variants=True,
             ),
         )
     paths = replace(
