@@ -74,3 +74,5 @@ def test_train_advisor_runs_and_writes_artifacts(tmp_path):
     assert (paths.runs / result["run_id"] / "metrics.json").exists()
     assert (paths.models / "smoke" / "model.pkl").exists()
     assert 0.0 <= m["oos_classification"]["pr_auc"] <= 1.0
+    # target is the win/loss label (random here) -> PR-AUC must NOT be trivially 1.0 (no direction leakage)
+    assert m["oos_classification"]["pr_auc"] < 0.99

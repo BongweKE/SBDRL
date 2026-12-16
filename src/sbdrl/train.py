@@ -54,8 +54,9 @@ def load_event_dataset(
     labels = pd.read_parquet(labels_path)
     ev_idx = labels.index.intersection(feats.index)
     X = feats.loc[ev_idx, select_feature_cols(feats)]
-    y_dir = labels.loc[ev_idx, "direction"]  # +1 / -1
-    y = (y_dir == 1).astype(int)  # 1 = long, 0 = short
+    # TARGET = triple-barrier OUTCOME (win=+1 label), NOT the event direction — predicting direction
+    # is trivial (the detectors encode it) and leaks. We predict P(win | confluence event).
+    y = (labels.loc[ev_idx, "label"] == 1).astype(int)  # 1 = winning trade, 0 = losing
     meta = labels.loc[ev_idx, ["direction", "label", "ret_R", "mfe_R", "mae_R", "bars_held"]]
     # killzone of each event
     for kz in ["SB_London", "SB_AM", "SB_PM"]:
@@ -149,13 +150,15 @@ def train_advisor(
         y3_cal = np.where(cal_true == 1, 1, -1)
         conformal.fit(proba3_cal, y3_cal)
         proba3_te = np.stack([1 - proba, np.full_like(proba, 1e-6), proba], axis=1)
-        decide = conformal.decide(proba3_te)
+        sets = conformal.predict_set(proba3_te)
         # record OOS
         oos_proba[te_mask] = proba
         oos_true[te_mask] = yte.to_numpy()
-        # trading metrics on test events: conformal decision = direction if singleton set else 0 (abstain)
-        pos = pd.Series(decide, index=Xte.index)
-        act_rate = float((decide != 0).mean())
+        # ADVISOR: trade direction = event direction; act only if conformal set is singleton AND p_win >= 0.5
+        act = sets.sum(axis=1) == 1
+        dir_te = meta.loc[Xte.index, "direction"].to_numpy()
+        pos = pd.Series(np.where(act & (proba >= 0.5), dir_te, 0), index=Xte.index)
+        act_rate = float(act.mean())
         # per-bar strategy return using ret_R of the event held to exit: approximate with ret_R * position
         retR = meta.loc[Xte.index, "ret_R"]
         strat = pos * retR - cost * pos.abs()
@@ -182,11 +185,10 @@ def train_advisor(
     # aggregate OOS metrics
     mask = oos_true >= 0
     agg_cls = classification_metrics(oos_true[mask], oos_proba[mask], pos_label=1)
-    # overall trading: use all events with position from OOS proba (act = proba not nan)
-    pos_all = pd.Series(0, index=X.index)
+    # overall trading: position = event direction when OOS p_win >= 0.5 (act), else 0
     p = pd.Series(oos_proba, index=X.index)
-    act = mask
-    pos_all[act] = np.where(p[act] >= 0.5, 1, -1)
+    dir_all = meta["direction"]
+    pos_all = pd.Series(np.where(mask & (p >= 0.5), dir_all, 0), index=X.index)
     strat = pos_all * meta["ret_R"] - cost * pos_all.abs()
     agg_trade = trading_metrics(strat)
     # per-killzone PR-AUC
