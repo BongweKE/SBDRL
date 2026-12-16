@@ -15,6 +15,11 @@ ROUND5 fixes in this module (docs/council/ROUND5_COUNCIL.md P1):
   from ``deflated_sharpe_corrected`` (re-exported here from ``eval/overfit.py``).
 - Added: block-bootstrap CIs (by day, fixed seed) for PR-AUC / expectancy,
   Brier vs base-rate reference, conformal coverage from fold entries.
+
+ROUND8 week-7 (w7-confidence): ``coverage_by_group`` — per-group (per-killzone)
+empirical conformal coverage for the Mondrian sets, so coverage is audited
+WITHIN each killzone, not only pooled (gbm-v5-w45 pooled OOS coverage was 0.68,
+below the [0.85, 0.95] band).
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ __all__ = [
     "reliability_curve",
     "brier_vs_base_rate",
     "conformal_coverage",
+    "coverage_by_group",
     "mean_fold_coverage",
     "block_bootstrap_indices",
     "block_bootstrap_ci",
@@ -179,6 +185,33 @@ def mean_fold_coverage(fold_rows: list[dict]) -> float:
     """Mean OOS conformal coverage from metrics.json fold entries (key ``coverage``)."""
     vals = [float(f["coverage"]) for f in fold_rows if f.get("coverage") is not None]
     return float(np.mean(vals)) if vals else float("nan")
+
+
+def coverage_by_group(
+    y_true: np.ndarray,
+    sets: np.ndarray,
+    groups: np.ndarray,
+    classes: tuple = (-1, 0, 1),
+) -> dict:
+    """Per-group empirical conformal coverage ``{group: coverage}`` (week-7 Mondrian audit).
+
+    ``sets`` is the boolean [n, len(classes)] set matrix (pooled OR Mondrian —
+    coverage is computed per group either way); ``groups`` carries each row's
+    group label (killzone). Used for the per-killzone OOS coverage report
+    (``conformal_coverage_oos_per_killzone`` in metrics.json).
+    """
+    class_index = {c: i for i, c in enumerate(classes)}
+    y = np.asarray(y_true)
+    sets = np.asarray(sets)
+    groups = np.asarray(groups)
+    out: dict[str, float] = {}
+    for g in np.unique(groups):
+        idx = np.where(groups == g)[0]
+        if idx.size == 0:
+            continue
+        hits = [bool(sets[j, class_index[int(v)]]) for j, v in zip(idx, y[idx], strict=True)]
+        out[str(g)] = float(np.mean(hits)) if hits else float("nan")
+    return out
 
 
 # ---------------------------------------------------------------------------
