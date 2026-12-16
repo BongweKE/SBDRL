@@ -509,10 +509,8 @@ def evaluate(run_id: str) -> dict:
     from sbdrl.eval.costs import cost_sweep_with_ci
     from sbdrl.eval.metrics import (
         classification_metrics_with_ci,
-        conformal_coverage,
         dsr_per_group,
         pbo_from_returns,
-        sharpe_per_obs,
     )
     from sbdrl.models.registry import save_run_artifact
 
@@ -520,57 +518,62 @@ def evaluate(run_id: str) -> dict:
     metrics_path = run_dir / "metrics.json"
     metrics = json.loads(metrics_path.read_text())
     oos = pd.read_parquet(run_dir / "artifacts" / "oos_predictions.parquet")
-    oos["day"] = oos.index.tz_convert("America/New_York").date
 
     y = oos["y"].to_numpy()
     p = oos["proba_cal"].to_numpy()
-    pooled = classification_metrics_with_ci(y, p, pos_label=1, day=oos["day"].to_numpy())
-    metrics["pooled_oos_pr_auc_ci"] = [pooled["pr_auc_ci_lower"], pooled["pr_auc_ci_upper"]]
-    per_kz = {}
+    pooled = classification_metrics_with_ci(oos.index, y, p, pos_label=1)
+    metrics["pooled_oos_pr_auc"] = pooled["pr_auc"]
+    metrics["pooled_oos_pr_auc_ci"] = pooled["pr_auc_ci"]
     for kz in ("SB_London", "SB_AM", "SB_PM"):
         m = (oos["killzone"] == kz).to_numpy()
         if m.sum() > 30:
-            kzm = classification_metrics_with_ci(
-                y[m], p[m], pos_label=1, day=oos["day"].to_numpy()[m]
-            )
-            per_kz[kz] = kzm
-            if kz in metrics.get("per_killzone", {}):
-                metrics["per_killzone"][kz]["pr_auc_ci_lower"] = kzm["pr_auc_ci_lower"]
-                metrics["per_killzone"][kz]["pr_auc_ci_upper"] = kzm["pr_auc_ci_upper"]
-    cover = conformal_coverage(oos["conformal_covered"].to_numpy(), oos["y"].to_numpy())
-    metrics["conformal_coverage_oos"] = cover
+            kzm = classification_metrics_with_ci(oos.index[m], y[m], p[m], pos_label=1)
+            entry = metrics.setdefault("per_killzone", {}).setdefault(kz, {})
+            for k in (
+                "pr_auc",
+                "pr_auc_ci",
+                "pr_auc_ci_lower",
+                "pr_auc_ci_upper",
+                "brier",
+                "ece",
+                "mcc",
+            ):
+                entry[k] = kzm[k]
+    metrics["conformal_coverage_oos"] = float(np.nanmean(oos["conformal_covered"].to_numpy()))
 
-    # PBO from the per-fold OOS trade-return series (one return per acted trade, fold-tagged)
+    # PBO from the per-fold OOS trade-return series (one block per fold)
     acted = oos[oos["act"]]
-    fold_rets: dict[int, list[float]] = {}
-    for fold_id, grp in acted.groupby("fold"):
-        fold_rets[int(fold_id)] = grp["ret_R"].tolist()
-    pbo = pbo_from_returns(fold_rets) if fold_rets else None
+    fold_blocks = [grp["ret_R"].tolist() for _, grp in acted.groupby("fold")]
+    pbo = pbo_from_returns(fold_blocks) if fold_blocks else None
     metrics["overfit"] = {
         "pbo": float(pbo.pbo) if pbo else None,
         "pbo_n_configs": pbo.n_configs if pbo else None,
+        "pbo_n_test_blocks": pbo.n_test_blocks if pbo else None,
     }
 
     # corrected DSR on the pooled acted-trade series (N=1) + per killzone
-    pooled_rets = acted["ret_R"].to_numpy() if len(acted) else np.array([])
-    dsr = dsr_per_group({"pooled": pooled_rets}) if len(pooled_rets) else None
-    metrics["dsr_corrected"] = dsr.get("pooled") if dsr else None
-    metrics["dsr_corrected_naive_artifact"] = metrics.get("dsr")
-
-    # cost sweep on the pooled acted series (cost per trade in R) + per-year positivity
+    groups: dict[str, np.ndarray] = {}
     if len(acted):
-        rets = acted["ret_R"].to_numpy()
-        days = acted["day"].to_numpy()
-        metrics["cost_sweep"] = [
-            cost_sweep_with_ci(rets, np.ones(len(rets)), c, day=days)
-            for c in (0.0, 0.02, 0.05, 0.1, 0.2)
-        ]
-        acted_year = pd.Series(rets, index=pd.to_datetime(acted.index).year)
-        per_year = acted_year.groupby(level=0).sum()
-        metrics["per_year"] = {int(y_): float(v) for y_, v in per_year.items()}
+        groups["pooled"] = acted["ret_R"].to_numpy()
+        for kz in ("SB_London", "SB_AM", "SB_PM"):
+            r = acted.loc[acted["killzone"] == kz, "ret_R"].to_numpy()
+            if len(r) >= 2:
+                groups[f"kz_{kz}"] = r
+    dsr = dsr_per_group(groups, n_trials=max(len(fold_blocks), 1)) if groups else None
+    metrics["dsr_corrected"] = dsr["pooled"]["dsr"] if dsr else None
+    metrics["dsr_corrected_detail"] = dsr
+    metrics["dsr_naive_artifact"] = metrics.get("dsr")
+
+    # cost sweep on the pooled acted series (per-trade cost in R) + per-year positivity
+    if len(acted):
+        metrics["cost_sweep"] = cost_sweep_with_ci(
+            acted["ret_R"], acted["pos"], grid=(0.0, 0.02, 0.05, 0.1, 0.2)
+        )
+        yrs = pd.Series(acted["ret_R"].to_numpy(), index=pd.to_datetime(acted.index).year)
+        per_year = yrs.groupby(level=0).sum()
+        metrics["per_year"] = {int(a): float(b) for a, b in per_year.items()}
         metrics["positive_year_fraction"] = float((per_year > 0).mean()) if len(per_year) else None
     metrics["n_acted_trades"] = int(len(acted))
-    metrics["sharpe_per_trade_pooled"] = sharpe_per_obs(pooled_rets) if len(pooled_rets) else None
 
     # merge back into metrics.json so scripts/eval_gate.py reads one file
     metrics_path.write_text(json.dumps(metrics, indent=2, default=str))
@@ -581,6 +584,7 @@ def evaluate(run_id: str) -> dict:
         "status": "ok",
         "n_acted_trades": int(len(acted)),
         "pbo": metrics["overfit"]["pbo"],
+        "dsr_corrected": metrics["dsr_corrected"],
     }
 
 
