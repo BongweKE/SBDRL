@@ -17,6 +17,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]  # .../SBDRL (src/sbdrl/config.p
 HF_REPO_ID = "h0d4r1/SPX"  # https://huggingface.co/datasets/h0d4r1/SPX
 HF_REPO_TYPE = "dataset"
 HF_BASE_URL = f"https://huggingface.co/datasets/{HF_REPO_ID}/resolve/main/"
+# Pinned dataset revision (commit sha). Every run artifact (runs/<run_id>/config.json)
+# must record this revision + a data hash so evals are reproducible (ROUND5 P0/P1).
+# Matches evals/baseline.json. Accept override via CLI/env (SBDRL_DATASET_REVISION).
+HF_DATASET_REVISION = "283f84cfd31abd344a9899ec5efdba2f3660f902"
 # Yearly 1-minute bars, MetaTrader export, headerless: Date,Time,Open,High,Low,Close,Volume
 HF_YEARS = [y for y in range(2010, 2024) if y != 2013]  # 2013 is absent in the dataset
 HF_NEWS_FILE = "news.csv"  # Date,Time,News  (NFP/CPI/PPI ... events)
@@ -88,6 +92,7 @@ class Paths:
 class DataConfig:
     hf_repo_id: str = HF_REPO_ID
     hf_base_url: str = HF_BASE_URL
+    hf_revision: str = HF_DATASET_REVISION  # pinned dataset revision (run artifacts record this)
     years: tuple[int, ...] = tuple(HF_YEARS)
     news_file: str = HF_NEWS_FILE
     symbol: str = SYMBOL
@@ -98,11 +103,60 @@ class DataConfig:
 @dataclass(frozen=True)
 class FeatureConfig:
     atr_window: int = 14
-    swing_n: int = 5  # pivot lookback for liquidity pools
+    swing_n: int = 5  # pivot lookback for liquidity pools (pivots are causal, see features/ict.py)
     htf_timeframes: tuple[str, ...] = ("15min", "1h", "4h", "1D")
     fracdiff_window: int = 250
+    fracdiff_d: float = (
+        0.4  # pinned FFD order d (no full-sample ADF grid search -> no cross-time leak)
+    )
     news_before_min: int = NEWS_BEFORE_MIN
     news_after_min: int = NEWS_AFTER_MIN
+    # SPX CFD Volume is 0 on every bar of h0d4r1/SPX, so the volume block
+    # (illiq_amihud, ofi, vwap_dev) is NaN everywhere -> dead features. Gated OFF by
+    # default (ROUND5 P0-6); flip on only if a volume-bearing source is ingested.
+    enable_volume_features: bool = False
+
+
+@dataclass(frozen=True)
+class BarrierConfig:
+    """Triple-barrier label configuration (default = classic triple barrier)."""
+
+    tp_r: float = 2.0  # take-profit at entry + tp_r * risk (tp_mode="2R")
+    sl_atr_mult: float = (
+        1.0  # stop-loss at entry - sl_atr_mult * ATR (per direction, sl_mode="atr")
+    )
+    vertical_bars: int = 60  # vertical barrier (max holding period in bars) = label horizon
+    # Label variants (ROUND5 P0-5; keep triple-barrier as default):
+    sl_mode: str = "atr"  # "atr" (default) | "sweep_extreme" (SL beyond the swept extreme)
+    tp_mode: str = "2R"  # "2R" (default) | "dol" (TP at the opposing draw-on-liquidity)
+
+
+@dataclass(frozen=True)
+class ConfluenceConfig:
+    """Silver Bullet confluence event spec (ROUND5 P0-5, ADR-0009).
+
+    Canonical ICT sequence, strictly ordered and time-boxed inside the killzone:
+    idx_sweep < idx_mss < idx_fvg, all within ``window`` bars and inside the killzone.
+    """
+
+    window: int = (
+        30  # bars; ICT setups complete in minutes -> 15-30 (was 30-vs-60 drift cli/pipeline)
+    )
+    min_separation: int = 10  # min bars between kept events (first of a cluster is kept)
+    entry_mode: str = "fvg_retrace"  # "fvg_retrace" (ICT entry on retrace into the FVG) | "fvg_bar"
+    retrace_bars: int = 10  # max bars after the FVG bar to wait for the retrace entry
+    require_killzone_members: bool = True  # sweep & MSS bars must also be inside the killzone
+
+
+@dataclass(frozen=True)
+class WalkForwardConfig:
+    train_size_days: int = 365
+    test_size_days: int = 90
+    step_days: int = 30
+    # Embargo between train_end and test_start. Must cover the label vertical horizon,
+    # else train events near the boundary have outcomes computed from test bars.
+    # Default = BarrierConfig.vertical_bars (60 bars = 60 one-minute bars).
+    embargo_bars: int = BarrierConfig.vertical_bars
 
 
 @dataclass
@@ -110,5 +164,8 @@ class Config:
     paths: Paths = field(default_factory=Paths)
     data: DataConfig = field(default_factory=DataConfig)
     features: FeatureConfig = field(default_factory=FeatureConfig)
+    barrier: BarrierConfig = field(default_factory=BarrierConfig)
+    confluence: ConfluenceConfig = field(default_factory=ConfluenceConfig)
+    walkforward: WalkForwardConfig = field(default_factory=WalkForwardConfig)
     killzones: dict[str, tuple[int, int]] = field(default_factory=lambda: dict(KILLZONES))
     primary_killzone: str = PRIMARY_KILLZONE

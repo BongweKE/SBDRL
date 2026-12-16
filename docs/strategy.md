@@ -42,14 +42,26 @@ Best instruments: NQ / ES index futures, major FX (GBPUSD, EURUSD), XAUUSD. Our 
 - **Premium/Discount**: trade only in discount for longs, premium for shorts (PD arrays:
   breaker, mitigation block, inversion FVG).
 
-## How we operationalize it (→ features/labels)
+## How we operationalize it (→ features/labels) — see ADR-0009 for the full spec
 - **Killzones** → binary flags `SB_London/SB_AM/SB_PM`, `In_SB_Window` (NY time, DST-safe).
-- **Detectors** (`src/sbdrl/features/ict.py`): FVG, swing pivots, MSS+displacement, liquidity
-  sweeps vs pools, order blocks.
-- **Confluence event** (`src/sbdrl/labels.py`): sweep + MSS + FVG aligned in one direction inside a
-  killzone → candidate trade.
-- **Label** = triple-barrier outcome of that event (TP at DoL/2R, SL at sweep extreme / 1×ATR,
-  vertical = killzone end / 60 bars), plus MFE/MAE in R.
+- **Detectors** (`src/sbdrl/features/ict.py`, all causal — pivots confirmed only at
+  `i+swing_n`, order blocks flagged via `shift(1)`, HTF via shifted `merge_asof`):
+  FVG, swing pivots, trend-aware MSS (BOS/CHoCH state machine), liquidity sweeps vs prev-day
+  pools, order blocks, and draw-on-liquidity levels (`dol_buy/dol_sell` = min/max of
+  prev-day / prev-week / current-session H-L beyond price).
+- **Confluence event** (`src/sbdrl/labels.py`, `ConfluenceConfig` in config.py): strict
+  causal order **sweep → MSS → FVG**, all inside the killzone and within `window` bars
+  (default 30). The event is anchored at the FVG bar; the **entry is the first retrace into
+  the FVG** within `retrace_bars` bars (fill rule: `min(Close, fvg_top)` bull /
+  `max(Close, fvg_bot)` bear — zone edge when the bar closes outside the gap);
+  `entry_mode="fvg_bar"` keeps the old FVG-bar-close entry.
+- **Label** = triple-barrier outcome from the entry bar (post-entry bars only): default
+  **TP = 2R, SL = 1×ATR, vertical = 60 bars**; variants `sl_mode="sweep_extreme"` (SL beyond
+  the swept extreme) and `tp_mode="dol"` (TP at the opposing DoL) behind config flags, with
+  `sl_source`/`tp_source` recorded per label. MFE/MAE in R recorded.
+- **Walk-forward** carries an **embargo** between `train_end` and `test_start` equal to the
+  label vertical horizon (`WalkForwardConfig.embargo_bars = 60` one-minute bars), so train
+  events near the boundary never have outcomes computed from test bars.
 
 ## Caution (from research, docs/research/inbox/ml-research.md §1)
 Standalone FVG win rate on 1-min data collapses toward ~50% after costs — **the confluence

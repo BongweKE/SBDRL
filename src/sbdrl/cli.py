@@ -81,7 +81,7 @@ def eda(symbol: str = typer.Option("SPXUSD"), out: str = typer.Option("runs/eda"
 
 
 @app.command()
-def features(window: int = typer.Option(60)):
+def features(window: int = typer.Option(0, help="Confluence window in bars (0 = config default)")):
     """Build features + windowed confluence labels on the cached data; cache to parquet + summary."""
     from sbdrl.pipeline import run_features_and_labels
 
@@ -92,7 +92,9 @@ def features(window: int = typer.Option(60)):
         out_features=cfg.paths.processed / "features.parquet",
         out_labels=cfg.paths.processed / "labels.parquet",
         summary_path=cfg.paths.runs / "label_summary.json",
-        window=window,
+        window=window
+        if window > 0
+        else None,  # None -> cfg.confluence.window (single source of truth)
     )
     rprint(f"[green]features+labels built[/green] {summary}")
 
@@ -100,14 +102,15 @@ def features(window: int = typer.Option(60)):
 @app.command()
 def label(
     features: str = typer.Option("data/processed/features.parquet"),
-    window: int = typer.Option(30),
+    window: int = typer.Option(0, help="Confluence window in bars (0 = config default)"),
 ):
     """Find windowed confluence events + triple-barrier labels from a features parquet."""
     from sbdrl.labels import find_confluence_events, triple_barrier_label
 
+    cfg = Config()
     df = pd.read_parquet(features)
-    events = find_confluence_events(df, window=window)
-    labels = triple_barrier_label(df, events, df["ATR"])
+    events = find_confluence_events(df, cfg=cfg.confluence, window=window if window > 0 else None)
+    labels = triple_barrier_label(df, events, df["ATR"], cfg=cfg.barrier)
     labels.to_parquet("data/processed/labels.parquet")
     rprint(f"[green]events={len(events)} labels -> data/processed/labels.parquet[/green]")
     rprint(labels["label"].value_counts().to_dict())

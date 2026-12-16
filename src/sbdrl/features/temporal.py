@@ -9,63 +9,61 @@ import pandas as pd
 def add_htf_context(
     df: pd.DataFrame, timeframes: tuple[str, ...] = ("15min", "1h", "4h", "1D")
 ) -> pd.DataFrame:
-    """Resample to HTF and merge back with shift(1) so only CLOSED HTF bars are used.
+    """Resample to HTF and merge back with ``merge_asof`` so only CLOSED HTF bars are used.
 
-    Uses closed='left', label='left' then shift(1): the value at bar t comes from the
-    HTF bar that closed strictly before t — no lookahead.
+    Uses closed='left', label='left' then shift(1): the value at bar t comes from the HTF
+    bar that closed at or strictly before t — no lookahead. The merge is ``merge_asof``
+    (direction='backward') on the shifted HTF frame, so HTF columns are populated on ~100%
+    of 1-min bars (the old exact-index ``join`` left them NaN except on HTF boundary bars,
+    ~93-99% NaN — ROUND5 P0-1).
     """
     df = df.copy()
     close = df["Close"]
+    ts_col = "_sbdrl_ts"
+    base = df.reset_index()
+    base = base.rename(columns={base.columns[0]: ts_col})
+    base = base.sort_values(ts_col).reset_index(drop=True)
     for tf in timeframes:
         htf = close.resample(tf, closed="left", label="left").agg(["first", "max", "min", "last"])
         htf.columns = [f"htf_{tf}_open", f"htf_{tf}_high", f"htf_{tf}_low", f"htf_{tf}_close"]
         htf = htf.shift(1)  # only use fully closed HTF bars
-        htf.index = htf.index.tz_localize(df.index.tz) if htf.index.tz is None else htf.index
-        df = df.join(htf, how="left")
-        df[f"htf_{tf}_ret"] = df[f"htf_{tf}_close"].pct_change()
-    return df
+        # drop HTF bins that contain no 1-min bars (overnight/weekend gaps): they carry
+        # no information and would otherwise propagate NaN through the asof merge
+        htf = htf.dropna(subset=[f"htf_{tf}_close"])
+        if htf.index.tz is None and df.index.tz is not None:
+            htf.index = htf.index.tz_localize(df.index.tz)
+        elif htf.index.tz is not None and df.index.tz is None:
+            htf.index = htf.index.tz_localize("UTC").tz_localize(None)
+        h = htf.reset_index()
+        h_ts = f"_sbdrl_htf_ts_{tf}"
+        h = h.rename(columns={h.columns[0]: h_ts})
+        h = h.sort_values(h_ts)
+        base = pd.merge_asof(base, h, left_on=ts_col, right_on=h_ts, direction="backward")
+        base = base.drop(columns=[h_ts])
+        base[f"htf_{tf}_ret"] = base[f"htf_{tf}_close"].pct_change()
+    out = base.set_index(ts_col)
+    out.index.name = df.index.name
+    return out[list(df.columns) + [c for c in out.columns if c not in df.columns]]
 
 
-def add_fracdiff_returns(df: pd.DataFrame, window: int = 250, d_step: float = 0.05) -> pd.DataFrame:
+def add_fracdiff_returns(df: pd.DataFrame, window: int = 250, d: float = 0.4) -> pd.DataFrame:
     """Fractionally-differentiated log-price returns (memory-preserving stationarity).
 
-    Uses the ``fracdiff`` package if installed; otherwise falls back to a fixed-weight
-    FFD with d chosen by a coarse grid search on the ADF p-value, else plain log returns.
+    Fixed-weight FFD with the order ``d`` pinned by config (default 0.4). The previous
+    version grid-searched ``d`` by ADF over the FULL sample (mild cross-time leakage) and
+    the ``fracdiff`` package did the same; now ``d`` is a config constant (ROUND5 P0-1).
     """
     df = df.copy()
     logp = np.log(df["Close"]).to_numpy()
-    try:
-        from fracdiff.sklearn import FracdiffStat
-
-        f = FracdiffStat(window=window)
-        f.fit(logp.reshape(-1, 1))
-        df["frac_ret"] = f.transform(logp.reshape(-1, 1)).ravel()
-        df["frac_d"] = float(getattr(f, "d_", np.nan))
-        return df
-    except Exception:
-        pass
-    # Fallback: fixed-weight FFD with a small grid search on ADF (if statsmodels present)
-    best_d, best_p = 1.0, np.inf
-    try:
-        from statsmodels.tsa.stattools import adfuller
-
-        for d in np.arange(0.0, 1.0 + 1e-9, d_step):
-            w = _ffd_weights(d, window)
-            series = _apply_ffd(logp, w)
-            if np.isnan(series).all():
-                continue
-            p = adfuller(series[~np.isnan(series)])[1]
-            if p < best_p:
-                best_p, best_d = p, d
-    except Exception:
-        best_d = 0.0
-    w = _ffd_weights(best_d, window)
+    w = _ffd_weights(d, window)
     df["frac_ret"] = _apply_ffd(logp, w)
-    df["frac_d"] = best_d
+    df["frac_d"] = float(d)
     return df
 
 
 def _ffd_weights(d: float, window: int) -> np.ndarray:
+    """FFD weights w[0]=1, w[k] = -w[k-1]*(d-k+1)/k. w[0] loads the CURRENT bar and the
+    weights decay into the past (|w[k]| decreasing for 0 < d < 1)."""
     w = np.zeros(window)
     w[0] = 1.0
     for k in range(1, window):
@@ -74,9 +72,13 @@ def _ffd_weights(d: float, window: int) -> np.ndarray:
 
 
 def _apply_ffd(series: np.ndarray, w: np.ndarray) -> np.ndarray:
-    """Vectorised fixed-weight FFD via convolution: out[i] = sum_k w[k]*series[i-k]."""
+    """Vectorised fixed-weight FFD: out[i] = sum_k w[k]*series[i-k] (causal — past only).
+
+    np.convolve(series, w, 'full')[i] == sum_k w[k]*series[i-k]; the old code convolved
+    with w[::-1], which time-mirrored the weights (ROUND5 P0-1, review B2).
+    """
     n = len(series)
-    conv = np.convolve(series, w[::-1], mode="full")[:n]
+    conv = np.convolve(series, w, mode="full")[:n]
     out = np.full(n, np.nan)
     out[len(w) - 1 :] = conv[len(w) - 1 :]
     return out

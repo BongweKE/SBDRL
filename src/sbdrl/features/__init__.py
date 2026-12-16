@@ -6,6 +6,7 @@ from sbdrl.features.ict import (
     detect_mss,
     detect_order_blocks,
     detect_swings,
+    draw_on_liquidity_levels,
     liquidity_pool_levels,
 )
 from sbdrl.features.microstructure import add_microstructure_features
@@ -18,6 +19,7 @@ __all__ = [
     "detect_liquidity_sweeps",
     "detect_order_blocks",
     "liquidity_pool_levels",
+    "draw_on_liquidity_levels",
     "add_microstructure_features",
     "add_htf_context",
     "add_fracdiff_returns",

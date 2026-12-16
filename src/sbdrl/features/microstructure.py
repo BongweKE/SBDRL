@@ -13,8 +13,17 @@ def _atr(df: pd.DataFrame, window: int = 14) -> pd.Series:
     return tr.rolling(window).mean()
 
 
-def add_microstructure_features(df: pd.DataFrame, atr_window: int = 14) -> pd.DataFrame:
-    """ATR, range, body/wick ratios, returns, rolling vol, Amihud illiquidity, Roll spread, OFI proxy."""
+def add_microstructure_features(
+    df: pd.DataFrame, atr_window: int = 14, enable_volume: bool = False
+) -> pd.DataFrame:
+    """ATR, range, body/wick ratios, returns, rolling vol, Roll spread, + volume block.
+
+    The volume block (``illiq_amihud``, ``ofi``, ``vwap_dev``) is only computed when
+    ``enable_volume`` is true: SPX CFD Volume is 0 on every bar of h0d4r1/SPX, so those
+    columns are NaN everywhere — dead features (ROUND5 P0-6). Gated OFF by default
+    (config ``FeatureConfig.enable_volume_features``); flip on only with a volume-bearing
+    source (e.g. ES futures).
+    """
     df = df.copy()
     o, h, l, c, v = df["Open"], df["High"], df["Low"], df["Close"], df["Volume"]
 
@@ -35,20 +44,21 @@ def add_microstructure_features(df: pd.DataFrame, atr_window: int = 14) -> pd.Da
     df["vol_20"] = df["ret_1"].rolling(20).std()
     df["vol_60"] = df["ret_1"].rolling(60).std()
 
-    # Amihud illiquidity: |ret| / (price * volume)
-    dollar_vol = c * v.replace(0, np.nan)
-    df["illiq_amihud"] = df["ret_1"].abs() / dollar_vol.replace(0, np.nan)
-
-    # Roll implied spread (serial covariance of returns)
+    # Roll implied spread (serial covariance of returns) — price-based, always available
     r = df["ret_1"]
     cov = r.rolling(20).cov(r.shift(1))
     df["roll_spread"] = 2 * np.sqrt((-cov).clip(lower=0))
 
-    # Order-flow imbalance proxy: sign of close-open weighted by volume
-    sign = np.sign(c - o)
-    df["ofi"] = (sign * v).rolling(20).sum() / v.rolling(20).sum().replace(0, np.nan)
+    if enable_volume:
+        # Amihud illiquidity: |ret| / (price * volume)
+        dollar_vol = c * v.replace(0, np.nan)
+        df["illiq_amihud"] = df["ret_1"].abs() / dollar_vol.replace(0, np.nan)
 
-    # VWAP deviation (intraday)
-    tp = (h + l + c) / 3
-    df["vwap_dev"] = c - (tp * v).cumsum() / v.cumsum().replace(0, np.nan)
+        # Order-flow imbalance proxy: sign of close-open weighted by volume
+        sign = np.sign(c - o)
+        df["ofi"] = (sign * v).rolling(20).sum() / v.rolling(20).sum().replace(0, np.nan)
+
+        # VWAP deviation (intraday; resets per CFD day would be a week-2 refinement)
+        tp = (h + l + c) / 3
+        df["vwap_dev"] = c - (tp * v).cumsum() / v.cumsum().replace(0, np.nan)
     return df
