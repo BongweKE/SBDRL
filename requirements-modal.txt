@@ -19,6 +19,7 @@ PyYAML==6.0.5
 typer==0.29.3
 rich==15.0.0
 scipy==1.18.1
+scikit-learn==1.10.0  # eval/metrics.py (MCC etc.) — needed by the base image's eval job
 
 # --- image-train ---   (added on top of image-base for the train image)
 scikit-learn==1.10.0
