@@ -98,7 +98,7 @@ def _common(gpu: str | None, image: modal.Image, timeout: int):
     return kwargs
 
 
-@app.function(**_common(GPU_CHOICES["L40S"], ML_IMAGE, timeout=4 * 3600))
+@app.function(**_common(None, BASE_IMAGE, timeout=3600))  # CPU, IO-bound
 def ingest(years: list[int]) -> dict:
     """Ingest HF 1-min data into the /data volume cache (CPU-heavy IO, GPU unused but fine)."""
     import sys

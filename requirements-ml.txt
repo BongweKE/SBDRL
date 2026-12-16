@@ -5,7 +5,7 @@ shap>=0.45
 optuna>=3.6
 mlflow>=2.12          # self-hosted tracking + model registry
 mapie>=1.0            # conformal prediction (APS/RAPS)
-fracdiff>=1.0         # fractional differentiation (FFD)
+fracdiff @ git+https://github.com/fracdiff/fracdiff.git  # not on PyPI for py3.12; code has FFD fallback
 mlfinpy>=0.1          # mlfinlab OSS successor: purged CV, triple-barrier labels, DSR
 vectorbt>=0.26        # fast backtesting sweeps (free tier)
 duckdb>=1.0
