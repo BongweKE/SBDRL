@@ -7,6 +7,11 @@ killzone — ADR-0009) and triple-barrier labels. Writes:
   - <processed>/labels.parquet       (event_time, direction, label, ret_R, mfe_R, mae_R, ...)
   - <runs_dir>/label_summary.json   (event counts per killzone, label distribution)
 
+Event-scarcity variants (ROUND7 week-6, VariantsConfig — off by default): the same run
+also writes labels_w<w>.parquet (extra confluence windows, e.g. w45) and
+labels_v<v>.parquet (extra barrier horizons, e.g. v30/v20 — same events, shorter horizon),
+with per-variant counts in the summary under "window_variants" / "vertical_variants".
+
 All knobs (confluence window/entry mode, barrier SL/TP modes, swing_n, volume gate, fracdiff d)
 live in `sbdrl.config` — the old 30-vs-60 `window` drift between pipeline.py and cli.py is
 gone: both default to `Config().confluence.window` (ROUND5 P0-5).
@@ -19,7 +24,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from sbdrl.config import Config, Paths
+from sbdrl.config import Config, Paths, apply_env_overrides
 from sbdrl.data.loaders import ingest_symbol, load_cached
 from sbdrl.data.news import add_news_flags, load_news_events
 from sbdrl.data.sessions import add_killzone_flags, add_session_flags, add_time_features
@@ -35,7 +40,7 @@ from sbdrl.features.ict import (
 from sbdrl.features.ict_ext import add_dol_map, add_week5_layer
 from sbdrl.features.microstructure import add_microstructure_features
 from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context
-from sbdrl.labels import find_confluence_events, triple_barrier_label
+from sbdrl.labels import find_confluence_events, label_variant_sets, triple_barrier_label
 
 
 def load_ohlcv(cfg: Config, paths: Paths, symbol: str | None = None, years=None) -> pd.DataFrame:
@@ -88,19 +93,15 @@ def build_features(
     return df
 
 
-def build_labels(
-    features: pd.DataFrame, cfg: Config, paths: Paths | None = None, window: int | None = None
-) -> tuple[pd.DataFrame, dict]:
-    """``window=None`` -> ``cfg.confluence.window``. Returns (labels, summary)."""
-    events = find_confluence_events(features, cfg=cfg.confluence, window=window)
-    # DoL for tp_mode="dol": use the enriched map already in the feature matrix when
-    # present (same names), else compute the base one.
-    if {"dol_buy", "dol_sell"} <= set(features.columns):
-        dol = features[["dol_buy", "dol_sell"]]
-    else:
-        dol = draw_on_liquidity_levels(features)
-    labels = triple_barrier_label(features, events, features["ATR"], cfg=cfg.barrier, dol=dol)
-    # per-killzone event counts
+def _label_summary(
+    features: pd.DataFrame,
+    events: pd.DataFrame,
+    labels: pd.DataFrame,
+    cfg: Config,
+    window: int,
+    vertical_bars: int,
+) -> dict:
+    """Per-set summary: event counts (per killzone), label distribution, config echo."""
     kz = {
         c: int(features[c].sum()) for c in ["SB_London", "SB_AM", "SB_PM"] if c in features.columns
     }
@@ -111,33 +112,37 @@ def build_labels(
         for col in ev_kz:
             if col in features.columns:
                 ev_kz[col] = int(features.loc[events.index, col].sum())
-    summary = {
+    return {
         "n_events": int(len(events)),
         "direction_counts": events["direction"].value_counts().to_dict() if len(events) else {},
         "events_per_killzone": ev_kz,
         "killzone_bar_counts": kz,
         "label_distribution": labels["label"].value_counts().to_dict() if len(labels) else {},
         "mean_ret_R": float(labels["ret_R"].mean()) if len(labels) else None,
-        "confluence_window": cfg.confluence.window if window is None else window,
+        "confluence_window": int(window),
         "entry_mode": cfg.confluence.entry_mode,
         "sl_mode": cfg.barrier.sl_mode,
         "tp_mode": cfg.barrier.tp_mode,
-        "vertical_bars": cfg.barrier.vertical_bars,
+        "vertical_bars": int(vertical_bars),
     }
-    # Event-scarcity variants (ROUND6 diagnosis item 4): when enabled, also count events
-    # per extra confluence window (labels for the variants are written by
-    # run_features_and_labels as labels_w<w>.parquet).
-    if window is None and cfg.confluence.enable_window_variants:
-        variants: dict[str, dict] = {}
-        for w in cfg.confluence.window_variants:
-            ev_w = find_confluence_events(features, cfg=cfg.confluence, window=int(w))
-            variants[str(int(w))] = {
-                "n_events": int(len(ev_w)),
-                "direction_counts": (
-                    ev_w["direction"].value_counts().to_dict() if len(ev_w) else {}
-                ),
-            }
-        summary["window_variants"] = variants
+
+
+def build_labels(
+    features: pd.DataFrame, cfg: Config, paths: Paths | None = None, window: int | None = None
+) -> tuple[pd.DataFrame, dict]:
+    """``window=None`` -> ``cfg.confluence.window``. Returns (labels, summary) for the
+    DEFAULT (single-window, default-horizon) label set. The event-scarcity variant sets
+    are emitted by ``run_features_and_labels`` via ``labels.label_variant_sets``."""
+    base_window = cfg.confluence.window if window is None else int(window)
+    events = find_confluence_events(features, cfg=cfg.confluence, window=base_window)
+    # DoL for tp_mode="dol": use the enriched map already in the feature matrix when
+    # present (same names), else compute the base one.
+    if {"dol_buy", "dol_sell"} <= set(features.columns):
+        dol = features[["dol_buy", "dol_sell"]]
+    else:
+        dol = draw_on_liquidity_levels(features)
+    labels = triple_barrier_label(features, events, features["ATR"], cfg=cfg.barrier, dol=dol)
+    summary = _label_summary(features, events, labels, cfg, base_window, cfg.barrier.vertical_bars)
     return labels, summary
 
 
@@ -149,24 +154,51 @@ def run_features_and_labels(
     summary_path: Path,
     window: int | None = None,
 ) -> dict:
-    """``window=None`` -> ``cfg.confluence.window`` (single source of truth, config.py)."""
+    """``window=None`` -> ``cfg.confluence.window`` (single source of truth, config.py).
+
+    Always writes ``labels.parquet`` (default window x default vertical barrier), plus —
+    when the variant flags are on (ROUND7 week-6, ``VariantsConfig``; env ``SBDRL_VARIANTS``
+    via ``apply_env_overrides``) — ``labels_w<w>.parquet`` per extra confluence window and
+    ``labels_v<v>.parquet`` per extra barrier horizon, all in ONE features run. Per-variant
+    event/label counts land in the summary under ``window_variants`` / ``vertical_variants``.
+    """
     paths.ensure()
+    cfg = apply_env_overrides(cfg)
     df = load_ohlcv(cfg, paths)
     feats = build_features(df, cfg)
     feats.to_parquet(out_features)
-    labels, summary = build_labels(feats, cfg, paths, window=window)
+    base_window = cfg.confluence.window if window is None else int(window)
+    dol = feats[["dol_buy", "dol_sell"]] if {"dol_buy", "dol_sell"} <= set(feats.columns) else None
+    sets = label_variant_sets(feats, cfg, window=base_window, dol=dol)
+    out_labels.parent.mkdir(parents=True, exist_ok=True)
+    events, labels = sets[""]
     labels.to_parquet(out_labels)
-    # optional event-scarcity variants: extra confluence windows -> labels_w<w>.parquet
-    if window is None and cfg.confluence.enable_window_variants:
-        dol = (
-            feats[["dol_buy", "dol_sell"]]
-            if {"dol_buy", "dol_sell"} <= set(feats.columns)
-            else None
+    summary = _label_summary(feats, events, labels, cfg, base_window, cfg.barrier.vertical_bars)
+    window_variants: dict[str, dict] = {}
+    vertical_variants: dict[str, dict] = {}
+    for suffix, (ev, lab) in sets.items():
+        if suffix == "":
+            continue
+        kind, val = suffix[0], int(suffix[1:])
+        out_path = out_labels.parent / f"labels_{suffix}.parquet"
+        lab.to_parquet(out_path)
+        entry = _label_summary(
+            feats,
+            ev,
+            lab,
+            cfg,
+            base_window if kind == "v" else val,
+            val if kind == "v" else cfg.barrier.vertical_bars,
         )
-        for w in cfg.confluence.window_variants:
-            ev_w = find_confluence_events(feats, cfg=cfg.confluence, window=int(w))
-            lab_w = triple_barrier_label(feats, ev_w, feats["ATR"], cfg=cfg.barrier, dol=dol)
-            lab_w.to_parquet(out_labels.parent / f"labels_w{int(w)}.parquet")
+        entry["file"] = out_path.name
+        if kind == "w":
+            window_variants[str(val)] = entry
+        else:
+            vertical_variants[str(val)] = entry
+    if window_variants:
+        summary["window_variants"] = window_variants
+    if vertical_variants:
+        summary["vertical_variants"] = vertical_variants
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.write_text(json.dumps(summary, indent=2, default=str))
     summary["feature_shape"] = list(feats.shape)

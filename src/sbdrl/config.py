@@ -8,7 +8,8 @@ UTC offsets). See ADR-0003 (timezones) and docs/data.md.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import os
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]  # .../SBDRL (src/sbdrl/config.py -> parents[2])
@@ -162,11 +163,37 @@ class ConfluenceConfig:
     entry_mode: str = "fvg_retrace"  # "fvg_retrace" (ICT entry on retrace into the FVG) | "fvg_bar"
     retrace_bars: int = 10  # max bars after the FVG bar to wait for the retrace entry
     require_killzone_members: bool = True  # sweep & MSS bars must also be inside the killzone
-    # Event-scarcity variants (ROUND6 diagnosis item 4): extra confluence windows to ALSO
-    # label (e.g. 45) when enable_window_variants is on. Default OFF = current behaviour
-    # (only ``window`` is used). The train-window lever belongs to train.py (other agent).
+    # Event-scarcity window variants (ROUND6 item 4 / ROUND7 week-6): LEGACY alias kept for
+    # backward compatibility — the source of truth is now ``VariantsConfig`` below. When
+    # ``enable_window_variants`` is on, the pipeline also labels ``window_variants``
+    # (e.g. 45) alongside ``window``. Default OFF = only ``window`` is used.
+    # The train-window lever belongs to train.py (other agent).
     window_variants: tuple[int, ...] = (45,)
     enable_window_variants: bool = False
+
+
+@dataclass(frozen=True)
+class VariantsConfig:
+    """Event-scarcity label variants (ROUND7 week-6, branch fix/w6-events).
+
+    A features run ALWAYS writes the default label set ``labels.parquet`` at
+    (``ConfluenceConfig.window`` = 30, ``BarrierConfig.vertical_bars`` = 60). When the
+    enable flags are on, the SAME run additionally emits:
+      - ``labels_w<w>.parquet`` per extra confluence window ``w`` in ``windows``
+        (labeled at the default vertical barrier), and
+      - ``labels_v<v>.parquet`` per extra vertical barrier ``v`` in ``verticals``
+        (the DEFAULT-window events relabeled at horizon ``v`` — same events, different
+        barrier horizon).
+    Per-variant event/label counts land in the summary under ``window_variants`` /
+    ``vertical_variants``. Defaults keep current behaviour: only window 30 + vertical 60
+    are written. Flip per run via ``sbdrl features --variants``, Modal
+    ``--job features --variants``, or env ``SBDRL_VARIANTS`` (see apply_env_overrides).
+    """
+
+    windows: tuple[int, ...] = (30, 45)  # confluence windows to label (30 = default)
+    verticals: tuple[int, ...] = (60, 30, 20)  # barrier horizons to label (60 = default)
+    enable_window_variants: bool = False  # write labels_w<w>.parquet for w != default window
+    enable_vertical_variants: bool = False  # write labels_v<v>.parquet for v != default vertical
 
 
 @dataclass(frozen=True)
@@ -187,6 +214,34 @@ class Config:
     features: FeatureConfig = field(default_factory=FeatureConfig)
     barrier: BarrierConfig = field(default_factory=BarrierConfig)
     confluence: ConfluenceConfig = field(default_factory=ConfluenceConfig)
+    variants: VariantsConfig = field(default_factory=VariantsConfig)
     walkforward: WalkForwardConfig = field(default_factory=WalkForwardConfig)
     killzones: dict[str, tuple[int, int]] = field(default_factory=lambda: dict(KILLZONES))
     primary_killzone: str = PRIMARY_KILLZONE
+
+
+def apply_env_overrides(cfg: Config) -> Config:
+    """Per-run overrides from the environment — lets the coordinator flip the label
+    variants per Modal run without a code change.
+
+    ``SBDRL_VARIANTS``: unset/``0``/``off`` -> config flags unchanged; ``1``/``all``/``true``
+    -> window AND vertical variants; ``windows`` -> only confluence-window variants;
+    ``verticals`` -> only barrier-horizon variants. Applied in
+    ``pipeline.run_features_and_labels`` so CLI, Modal and env all funnel through one
+    place (the Modal container reads it like any other env var).
+    """
+    raw = os.environ.get("SBDRL_VARIANTS", "").strip().lower()
+    if raw in ("", "0", "false", "off", "none"):
+        return cfg
+    win = raw in ("1", "all", "true", "windows")
+    vert = raw in ("1", "all", "true", "verticals")
+    if not (win or vert):
+        return cfg
+    return replace(
+        cfg,
+        variants=replace(
+            cfg.variants,
+            enable_window_variants=cfg.variants.enable_window_variants or win,
+            enable_vertical_variants=cfg.variants.enable_vertical_variants or vert,
+        ),
+    )

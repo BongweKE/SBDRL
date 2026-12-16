@@ -67,6 +67,10 @@ Triple barrier from the entry bar (only bars strictly after entry): default **TP
 flags: `sl_mode="sweep_extreme"` (SL beyond the swept extreme) and `tp_mode="dol"` (TP at the
 opposing DoL, `2R_fallback` when no DoL on that side). Labels record `ret_R` (trade-signed),
 `mfe_R/mae_R`, `bars_held`, `entry_price`, `killzone`, `sl_source`, `tp_source`.
+**Event-scarcity label variants** (ROUND7 week-6): `labels.label_variant_sets` emits multiple
+label sets in one features run — the default `labels.parquet` plus `labels_w45.parquet`
+(confluence window 45) and `labels_v30/v20.parquet` (same window-30 events at vertical
+horizon 30/20) when `VariantsConfig.enable_*_variants` are on — see §7 below.
 
 ## Training features
 `train.select_feature_cols` drops **exact-name** price levels (`Open/High/Low/Close/Volume/ATR`,
@@ -114,11 +118,28 @@ future-mutation leak test over the whole `pipeline.build_features`
    outside); `atr_pctile_20d` = percentile of the last *completed* session's mean ATR within the
    prior 20 sessions (daily frame — no same-day lookahead).
 
-**Event-scarcity variants** (ROUND6 item 4): `ConfluenceConfig.window_variants = (45,)` with
-`enable_window_variants = False` (default keeps current behaviour: only `window` = 30 is used).
-When enabled, `pipeline.run_features_and_labels` also writes `labels_w45.parquet` and the
-summary gains `window_variants` event counts; `sbdrl features --variants` turns the flag on.
-The train-window lever (365→180d etc.) belongs to `train.py` (other workstream).
+**Event-scarcity variants** (ROUND6 item 4, extended ROUND7 week-6 — `VariantsConfig` in
+config.py): every features run always writes the default `labels.parquet` at
+(`ConfluenceConfig.window` = 30, `BarrierConfig.vertical_bars` = 60). When the variant flags
+are on, the SAME run additionally writes, via `labels.label_variant_sets`:
+- `labels_w<w>.parquet` per extra confluence window `w` in `VariantsConfig.windows = (30, 45)`
+  → `labels_w45.parquet` (window 45 events, labeled at the default vertical 60);
+- `labels_v<v>.parquet` per extra barrier horizon `v` in `VariantsConfig.verticals = (60, 30, 20)`
+  → `labels_v30.parquet` / `labels_v20.parquet` (the DEFAULT window-30 events relabeled at
+  horizon 30/20 — same events, shorter vertical barrier).
+
+Defaults keep current behaviour: `enable_window_variants = enable_vertical_variants = False`,
+so only window 30 + vertical 60 are written. Flip per run via `sbdrl features --variants`
+(both), Modal `modal run modal_app/app.py --job features --variants`, or env
+`SBDRL_VARIANTS=1|all|windows|verticals` (`config.apply_env_overrides`, applied inside
+`pipeline.run_features_and_labels`). The summary gains `window_variants` / `vertical_variants`
+with per-variant `n_events`, `direction_counts`, `label_distribution`, `events_per_killzone`,
+config echo (`confluence_window`, `vertical_bars`) and the output `file` name.
+(`ConfluenceConfig.window_variants` / `enable_window_variants` remain as a legacy alias for
+the window lever.) Causality is unchanged — variant sets use the same
+`find_confluence_events` + `triple_barrier_label` (post-entry bars only) and are covered by
+the future-mutation leak test over `label_variant_sets`. The train-window lever (365→180d
+etc.) belongs to `train.py` (other workstream).
 
 **Volume block stays gated OFF** (`FeatureConfig.enable_volume_features=False`, SPX CFD
 `Volume=0`); `dol_buy/dol_sell/swing_high/swing_low` keep their exact names so

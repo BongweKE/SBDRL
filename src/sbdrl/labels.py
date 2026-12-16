@@ -24,12 +24,20 @@ used for the barriers.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 
-from sbdrl.config import BarrierConfig, ConfluenceConfig
+from sbdrl.config import BarrierConfig, Config, ConfluenceConfig
 
-__all__ = ["BarrierConfig", "ConfluenceConfig", "find_confluence_events", "triple_barrier_label"]
+__all__ = [
+    "BarrierConfig",
+    "ConfluenceConfig",
+    "find_confluence_events",
+    "label_variant_sets",
+    "triple_barrier_label",
+]
 
 KILLZONE_COLS = ("SB_London", "SB_AM", "SB_PM")
 
@@ -296,3 +304,68 @@ def triple_barrier_label(
     if not rows:
         return pd.DataFrame(columns=cols, index=pd.DatetimeIndex([], name="event_time"))
     return pd.DataFrame(rows).set_index("event_time")
+
+
+def label_variant_sets(
+    features: pd.DataFrame,
+    cfg: Config,
+    window: int | None = None,
+    dol: pd.DataFrame | None = None,
+) -> dict[str, tuple[pd.DataFrame, pd.DataFrame]]:
+    """Build every enabled label set in ONE pass over the confluence events (ROUND7 week-6).
+
+    Returns ``{suffix: (events, labels)}``:
+      - ``""``  — the default set (-> ``labels.parquet``): confluence ``window`` (param, else
+        ``cfg.confluence.window``) x ``cfg.barrier.vertical_bars``;
+      - ``"w<w>"`` — one entry per extra confluence window ``w`` in ``cfg.variants.windows``
+        (-> ``labels_w<w>.parquet``), labeled at the DEFAULT vertical barrier. Emitted when
+        ``cfg.variants.enable_window_variants`` (or legacy
+        ``cfg.confluence.enable_window_variants``, which then uses
+        ``cfg.confluence.window_variants`` as the list);
+      - ``"v<v>"`` — one entry per extra vertical barrier ``v`` in ``cfg.variants.verticals``
+        (-> ``labels_v<v>.parquet``): the DEFAULT-window events relabeled at horizon ``v``
+        (same events, different barrier horizon). Emitted when
+        ``cfg.variants.enable_vertical_variants``.
+
+    Causality is identical to the default path — ``find_confluence_events`` +
+    ``triple_barrier_label`` use only bars at/before the entry bar for the event and only
+    post-entry bars for the barriers (no lookahead; covered by future-mutation tests incl.
+    the variant sets). With all enable flags off (default) only ``{"": ...}`` is returned.
+    """
+    base_window = cfg.confluence.window if window is None else int(window)
+    if dol is None and {"dol_buy", "dol_sell"} <= set(features.columns):
+        dol = features[["dol_buy", "dol_sell"]]
+    events_base = find_confluence_events(features, cfg=cfg.confluence, window=base_window)
+    atr = features["ATR"]
+    sets: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {
+        "": (
+            events_base,
+            triple_barrier_label(features, events_base, atr, cfg=cfg.barrier, dol=dol),
+        )
+    }
+    v = cfg.variants
+    if v.enable_window_variants:
+        win_list = [int(w) for w in v.windows]
+    elif cfg.confluence.enable_window_variants:
+        win_list = [int(w) for w in cfg.confluence.window_variants]
+    else:
+        win_list = []
+    for w in win_list:
+        if w == base_window:
+            continue  # the default set already covers the base window
+        ev_w = find_confluence_events(features, cfg=cfg.confluence, window=w)
+        sets[f"w{w}"] = (
+            ev_w,
+            triple_barrier_label(features, ev_w, atr, cfg=cfg.barrier, dol=dol),
+        )
+    if v.enable_vertical_variants:
+        for vb in v.verticals:
+            vb = int(vb)
+            if vb == cfg.barrier.vertical_bars:
+                continue  # the default set already covers the base horizon
+            bcfg = replace(cfg.barrier, vertical_bars=vb)
+            sets[f"v{vb}"] = (
+                events_base,  # same events, different barrier horizon
+                triple_barrier_label(features, events_base, atr, cfg=bcfg, dol=dol),
+            )
+    return sets

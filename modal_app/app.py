@@ -331,10 +331,13 @@ def eda() -> dict:
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=3600))  # CPU; 3.5M-bar feature+label build
-def features(window: int = 60) -> dict:
+def features(window: int = 60, variants: bool = False) -> dict:
     """Build the full feature matrix + windowed confluence labels on the cached data (all years).
 
     Writes features.parquet + labels.parquet to /data/processed and a summary to /runs.
+    With ``variants=True`` (ROUND7 week-6 event-scarcity levers) the SAME run also writes
+    labels_w45.parquet (confluence window 45) and labels_v30/v20.parquet (barrier horizon
+    30/20) with per-variant event counts in the summary.
     """
     import sys
     from dataclasses import replace
@@ -345,6 +348,13 @@ def features(window: int = 60) -> dict:
     from sbdrl.pipeline import run_features_and_labels
 
     cfg = Config()
+    if variants:
+        cfg = replace(
+            cfg,
+            variants=replace(
+                cfg.variants, enable_window_variants=True, enable_vertical_variants=True
+            ),
+        )
     paths = replace(
         Paths(),
         raw=Path("/data/raw"),
@@ -621,6 +631,7 @@ def main(
     resume: bool = False,
     push: bool = False,
     window: int = 30,
+    variants: bool = False,
     years: str = "2021,2022,2023",
     timeout_s: int = TRAIN_TIMEOUT_S,
 ):
@@ -634,7 +645,7 @@ def main(
     elif job == "eda":
         print(eda.remote())
     elif job == "features":
-        print(features.remote(window))
+        print(features.remote(window, variants))
     elif job == "gpu-check":
         print(gpu_check.with_options(gpu=modal_gpu).remote(gpu))
     elif job == "train":
