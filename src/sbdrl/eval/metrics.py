@@ -15,6 +15,13 @@ def classification_metrics(y_true: np.ndarray, proba: np.ndarray, pos_label: int
     else:
         p = proba
     y_bin = (y_true == pos_label).astype(int)
+    if len(y_bin) == 0 or y_bin.sum() == 0:
+        return {
+            "pr_auc": float("nan"),
+            "brier": float("nan"),
+            "ece": float("nan"),
+            "mcc": float("nan"),
+        }
     ece = _expected_calibration_error(y_bin, p)
     return {
         "pr_auc": float(average_precision_score(y_bin, p)) if y_bin.sum() > 0 else float("nan"),

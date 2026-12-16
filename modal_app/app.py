@@ -195,25 +195,23 @@ def features(window: int = 60) -> dict:
     return summary
 
 
-@app.function(**_common(GPU_CHOICES["L40S"], TRAIN_IMAGE, timeout=6 * 3600))
+@app.function(**_common(None, BASE_IMAGE, timeout=6 * 3600))  # CPU: LightGBM baseline is small
 def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -> dict:
-    """Train the GBM advisor under anchored walk-forward; artifacts to /runs/<run_id>.
+    """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
-    Checkpoint/resume (cost guardrail): a checkpoint is written to /models/<exp>/
-    checkpoint_latest.pkl every N steps and metrics are appended to
-    /runs/<run_id>/metrics.jsonl, so a run that hits its timeout can be stopped and
-    resumed with --resume (same exp). GPU is chosen per run (T4/L40S/A100/H100) — mix
-    small and big ephemeral GPUs as needed.
+    Checkpoint/resume: metrics appended to /runs/<run_id>/metrics.jsonl and a checkpoint to
+    /models/<exp>/ per fold, so an overrunning run can be stopped and resumed with --resume (same exp).
+    GBM baseline runs on CPU; gpu arg reserved for heavy TRAIN_IMAGE models.
     """
     import sys
     from dataclasses import replace
     from pathlib import Path
 
     sys.path.insert(0, "/root")
-    from sbdrl.config import Paths
-    from sbdrl.models.checkpoint import append_metrics, load_checkpoint, save_checkpoint
-    from sbdrl.models.registry import new_run_id, save_run_artifact
+    from sbdrl.config import Config, Paths
+    from sbdrl.train import train_advisor
 
+    cfg = Config()
     paths = replace(
         Paths(),
         runs=Path("/runs"),
@@ -221,37 +219,18 @@ def train(exp: str, gpu: str = "L40S", resume: bool = False, run_id: str = "") -
         raw=Path("/data/raw"),
         processed=Path("/data/processed"),
     )
-    if resume and run_id:
-        run_dir = paths.runs / run_id
-    else:
-        run_id, run_dir = new_run_id(exp, paths)
-    ckpt = load_checkpoint(paths.models, exp) if resume else None
-    save_run_artifact(
-        run_dir,
-        "config.json",
-        {
-            "exp": exp,
-            "gpu": gpu,
-            "resume": resume,
-            "resumed_from": bool(ckpt),
-            "status": "scaffold",
-        },
+    result = train_advisor(
+        features_path=paths.processed / "features.parquet",
+        labels_path=paths.processed / "labels.parquet",
+        cfg=cfg,
+        paths=paths,
+        exp=exp,
+        resume=resume,
+        run_id=run_id,
     )
-    append_metrics(
-        run_dir, {"stage": "start", "gpu": gpu, "resume": resume, "ckpt_loaded": bool(ckpt)}
-    )
-    # TODO(research-plan week 3): load features from /data/processed, run WFO, fit GBM,
-    # calibrate + conformal; call save_checkpoint(paths.models, exp, state) every N steps;
-    # append_metrics(run_dir, {...}) per fold; save model to /models and artifacts to run_dir.
-    save_checkpoint(paths.models, exp, {"exp": exp, "gpu": gpu, "step": 0, "scaffold": True})
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
-    return {
-        "run_id": run_id,
-        "gpu": gpu,
-        "resume": resume,
-        "status": "scaffold — wire training per docs/research-plan.md",
-    }
+    return result
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU

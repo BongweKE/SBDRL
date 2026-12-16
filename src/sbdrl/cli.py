@@ -115,10 +115,20 @@ def label(
 
 @app.command()
 def train(exp: str = typer.Option("gbm-baseline")):
-    """Train the GBM advisor under anchored walk-forward (heavy: run on Modal)."""
-    rprint(
-        "[yellow]train: implement per docs/research-plan.md; run via modal_app (GPU optional)[/yellow]"
+    """Train the GBM advisor under walk-forward on cached features+labels (CPU)."""
+    from sbdrl.train import train_advisor
+
+    cfg = Config()
+    result = train_advisor(
+        features_path=cfg.paths.processed / "features.parquet",
+        labels_path=cfg.paths.processed / "labels.parquet",
+        cfg=cfg,
+        paths=cfg.paths,
+        exp=exp,
     )
+    rprint(f"[green]trained[/green] run_id={result['run_id']}")
+    rprint(result["metrics"]["oos_classification"])
+    rprint(result["metrics"]["oos_trading"])
 
 
 @app.command()
