@@ -126,3 +126,51 @@ therefore "no model at all", not "no edge" (proba_raw was bit-identical across v
 - **Pooled act-rule tuning unchanged** (week-5 amendment above): with a now-non-constant model the
   tuned `(alpha, p_thresh)` should reach `val_act_rate ≥ min_act_rate` whenever a feasible grid point
   exists; `constraints_met` is reported either way (fallback never relaxes the coverage band).
+
+## Amendment 2026-12-16 (ROUND8 week-7, branch `fix/w7-confidence`) — Mondrian per-killzone conformal + expanding-val-tail calibration
+
+gbm-v5-w45 (ROUND8, `docs/council/ROUND8_WEEK6.md`) still failed the confidence checks:
+**OOS conformal coverage 0.68** (below the [0.85, 0.95] band — the abstention rule
+under-covers OOS), **ECE 0.159**, **Brier 0.265 > base 0.236**. Diagnosis: ONE pooled
+conformal quantile cannot cover heterogeneous killzones (the harder killzone's
+wrong-confident events all get large scores, and the pooled q_hat sits below them), and the
+per-window last-slice val tail (~20–40 events) is too little data for a stable isotonic map.
+Decisions (implemented in `src/sbdrl/train.py`, `src/sbdrl/models/calibration.py`,
+`src/sbdrl/eval/metrics.py`; tests in `tests/test_train.py`):
+
+- **Mondrian (per-killzone) conformal quantiles** (`models/calibration.py::MondrianConformalAdvisor`,
+  `train_advisor(mondrian=True)` default; `mondrian=False` keeps the week-5/6 pooled quantile as
+  an ablation knob). The quantiles are fit PER KILLZONE on the **pooled purged/embargoed val tails
+  of all WFO folds** (events carry `killzone`; `train.py::killzone_array` resolves the labels'
+  `killzone` column or the `SB_*` one-hot columns), so each group gets its own finite-sample
+  guarantee `coverage_g ≥ 1−α` on its own calibration points; a pooled default advisor is the
+  fallback for groups unseen at fit time. The **ONE act rule is unchanged** — singleton {win} ∧
+  `p_cal ≥ p_thresh` (`train.py::act_rule`) — only the set membership now uses the per-group
+  quantile (`predict_set(conformal, proba, groups)` dispatcher). `(alpha, p_thresh)` are still tuned
+  ONCE on the pooled val; the feasibility filter additionally requires every group with
+  ≥ `min_group_cal` (default 10) pooled val events to have per-group coverage inside the band
+  (smaller groups are recorded in `coverage_per_group` but not gated). **If the val coverage at the
+  smallest alpha in the grid is still below the band lower bound, the alpha grid is extended up to
+  0.35 and the extension is recorded** (`tuning.alpha_grid_extended` / `alpha_grid_max`,
+  `config.json["alpha_grid_extend_max"]`; constant `ALPHA_GRID_EXTEND_MAX` in train.py) — never
+  silently. OOS coverage is reported per killzone (`conformal_coverage_oos_per_killzone`), pooled
+  (`conformal_coverage_oos`, gate key #11) and per fold (`folds[].coverage`,
+  `folds[].coverage_per_killzone`) via `eval/metrics.py::coverage_by_group`.
+- **Calibration on the expanding val tail** (week-7): each WFO fold's calibrator is fit on ALL purged
+  val events up to that fold — the pooled last-slices of windows 0..wi, each held out from its own
+  window's model — instead of only the current window's last slice (`cal_scope: "val_expanding"`,
+  fold rows record `cal_n` vs `val_n`); `cal_brier` stays on the fold's held-out tail
+  (`cal_brier_scope: "val_heldout"`) — the ROUND5 F3 in-sample fingerprint stays excluded.
+  `cal_method` kwarg: `"isotonic"` (default), `"platt"` (Platt scaling on the **logit** of p,
+  `models/calibration.py::PlattCalibrator`), or `"auto"` — fits both on the expanding tail and picks
+  per fold by **val Brier only** (never OOS), recorded as `folds[].cal_method` +
+  `metrics.json["calibration"]`. OOS reliability curve (`oos_reliability`) + ECE are reported as
+  before. Rationale: more calibration data attacks ECE/Brier (0.159 / 0.265 > base 0.236);
+  if Brier is still above base, `cal_method="auto"` tries Platt, selected on val Brier only.
+- **Tests** (`tests/test_train.py`): Mondrian per-group finite-sample guarantee on controlled
+  groups + pooled quantile under-covers the wrong-confident group (unit); e2e synthetic where
+  per-killzone OOS coverage lands in [0.85, 0.95] with pooled in band and the act rule unchanged in
+  the aggregate (`n_trades == Σ folds[].n_act`); expanding-tail calibration (`cal_n ≥ val_n`, growing
+  across folds) with `cal_brier` still held-out and NOT ~0 for isotonic and Platt on random labels;
+  Platt-on-logit monotone unit test; alpha-grid extension to 0.35 recorded; `killzone_array`
+  fallback chain. No Modal run from this branch (coordinator trains gbm-v6).

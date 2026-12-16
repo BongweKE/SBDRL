@@ -64,17 +64,30 @@ objective = cost-aware net R on the pooled val tail. Per-fold tuning stays behin
   data yields `oos_proba_nunique > 5` with PR-AUC > 0.8.
 - `min_train_events` default **30** (was 50 — too strict for 35–56-event folds; ROUND7).
 
-## Confidence layer (ADR-0005, week-5 honest version)
-- Per-fold **isotonic** (or Platt, `cal_method`) calibration fit on the **held-out purged val tail
-  of each train block only** (never on the model's fit data); `cal_brier` is reported on that
-  same held-out tail (`cal_brier_scope: "val_heldout"`) — it is *not* the in-sample 0.0
-  fingerprint (ROUND5 F3). OOS reliability curve + ECE on the calibrated proba are reported
-  (`oos_reliability`, `oos_classification.ece`).
-- Conformal prediction (`models/calibration.py::ConformalAdvisor`) → sets over `{loss, flat, win}`;
-  singleton `{win}` = act. The quantile is fit on the **pooled val tails** by default
-  (see act rule above); OOS coverage is reported **per fold and pooled**
-  (`folds[].coverage`, `oos_conformal_coverage` / gate key `conformal_coverage_oos`) and must
-  stay in [0.85, 0.95].
+## Confidence layer (ADR-0005, week-5 honest version; week-7 Mondrian + expanding-tail, ROUND8)
+- Calibration: **isotonic by default**, Platt (logistic on the **logit** of p,
+  `models/calibration.py::PlattCalibrator`) via `cal_method="platt"`, or `cal_method="auto"`
+  which fits both and picks per fold by **val Brier only** (never OOS). Week-7 (ROUND8): the
+  calibrator is fit on the **EXPANDING val tail** — all purged val events up to the fold (the
+  pooled last-slices of WFO windows 0..wi, each held out from its own window's model), not just
+  the last slice of the current window — to get more calibration data; `cal_brier` stays on the
+  fold's **held-out tail** (`cal_brier_scope: "val_heldout"`, `cal_scope: "val_expanding"`,
+  fold rows record `cal_n` vs `val_n`). It is *not* the in-sample 0.0 fingerprint (ROUND5 F3).
+  OOS reliability curve + ECE on the calibrated proba are reported (`oos_reliability`,
+  `oos_classification.ece`).
+- Conformal prediction (`models/calibration.py::ConformalAdvisor`) → sets over
+  `{loss, flat, win}`; singleton `{win}` = act. Week-7 (ROUND8): **Mondrian — per-killzone
+  quantiles** (`MondrianConformalAdvisor`, `train_advisor(mondrian=True)`, default) fit on the
+  **pooled purged val tails** with the events' `killzone` as the group key, so coverage is
+  honest WITHIN each killzone (gbm-v5-w45's single pooled quantile under-covered OOS at 0.68 —
+  below the [0.85, 0.95] band); unseen groups fall back to the pooled default quantile.
+  `mondrian=False` keeps the week-5/6 single pooled quantile (ablation knob). OOS coverage is
+  reported **per killzone and pooled** (`conformal_coverage_oos_per_killzone`,
+  `conformal_coverage_oos` / gate key `conformal_coverage_oos`) and per fold
+  (`folds[].coverage`, `folds[].coverage_per_killzone`) and must stay in [0.85, 0.95].
+  If the val coverage at the smallest alpha in the grid is still below the band, the alpha
+  grid is extended up to **0.35** and the extension recorded (`tuning.alpha_grid_extended`,
+  `alpha_grid_extend_max` in `config.json`).
 - **Flat-class mass is an explicit knob** (`flat_mass`, default 0.0; recorded in `config.json`):
   the old silent `1e-6` hardcode that made the 3-class set effectively binary is gone
   (`models/calibration.py::proba3`). `flat_mass > 0` lets the flat class enter sets

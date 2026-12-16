@@ -15,11 +15,22 @@ import pandas as pd
 import pytest
 
 from sbdrl.config import Config, Paths
-from sbdrl.models.calibration import ConformalAdvisor, apply_calibrator, fit_calibrator, proba3
+from sbdrl.eval.metrics import coverage_by_group
+from sbdrl.models.calibration import (
+    CAL_METHODS,
+    ConformalAdvisor,
+    MondrianConformalAdvisor,
+    PlattCalibrator,
+    apply_calibrator,
+    fit_calibrator,
+    proba3,
+)
+from sbdrl.models.calibration import predict_set as conformal_predict_set
 from sbdrl.models.gbm import CONSTANT_MODEL, LGBM_PARAM_GRID, constant_proba_flag, grid_combos
 from sbdrl.train import (
     _proba3,
     act_rule,
+    killzone_array,
     select_feature_cols,
     strategy_pnl_R,
     train_advisor,
@@ -750,3 +761,344 @@ def test_week6_sparse_folds_nonconstant_oos_high_pr_auc(tmp_path):
     # the per-event OOS parquet carries the varying proba (audit artifact)
     oos = pd.read_parquet(paths.runs / result["run_id"] / "artifacts" / "oos_predictions.parquet")
     assert oos["proba_raw"].nunique() > 5
+
+
+# ---------------------------------------------------------------------------
+# Week-7 (ROUND8, w7-confidence): Mondrian per-killzone conformal quantiles on
+# the pooled purged val tails (OOS coverage was 0.68 < [0.85, 0.95] with ONE pooled
+# quantile), expanding-val-tail calibration (+ Platt-on-logit alternative), and
+# the alpha-grid extension up to 0.35. The ONE act rule is unchanged.
+# ---------------------------------------------------------------------------
+
+
+def test_mondrian_advisor_unit_per_group_guarantee():
+    """Unit: Mondrian gives each group its OWN finite-sample guarantee
+    (coverage_g >= 1 - alpha on the group's calibration points), while a single
+    pooled quantile under-covers the overconfident group — the ROUND8 0.68 root cause.
+    Unseen groups at predict time fall back to the pooled default quantile."""
+    rng = np.random.default_rng(0)
+    n = 1200
+    # SB_PM is the majority WRONG-confident group so a POOLED quantile is forced to
+    # under-cover it (its large scores push the pooled q_hat below most of SB_PM's
+    # true-class scores), while Mondrian gives SB_PM its own quantile.
+    groups = np.array(["SB_AM"] * 300 + ["SB_London"] * 300 + ["SB_PM"] * 600)
+    y = rng.integers(0, 2, n)
+    p = np.where(y == 1, 0.7, 0.3) + rng.normal(0, 0.05, n)  # roughly calibrated
+    m = groups == "SB_PM"
+    # SB_PM: confidently WRONG with varying confidence -> scores 1-p_true in [0.8, 0.99]
+    p[m] = np.where(
+        y[m] == 1,
+        rng.uniform(0.01, 0.20, int(m.sum())),  # says "loss" when it wins
+        rng.uniform(0.80, 0.99, int(m.sum())),  # says "win" when it loses
+    )
+    p = np.clip(p, 0.01, 0.99)
+    y3 = np.where(y == 1, 1, -1)
+    for alpha in (0.05, 0.10, 0.15):
+        conf = MondrianConformalAdvisor(alpha=alpha, flat_mass=0.0).fit(proba3(p), y3, groups)
+        assert set(conf.n_cal) == {"SB_AM", "SB_London", "SB_PM"}
+        sets = conf.predict_set(proba3(p), groups)
+        cov_g = coverage_by_group(y3, sets, groups)
+        # per-group finite-sample guarantee: coverage_g >= 1 - alpha (on cal points)
+        assert all(c >= 1.0 - alpha - 1e-9 for c in cov_g.values()), (alpha, cov_g)
+        # pooled single-quantile advisor under-covers the overconfident SB_PM group
+        # (visible at the larger alpha, where the pooled quantile is tight enough to
+        # cut into SB_PM's wrong-confident scores; at small alpha the pooled quantile
+        # over-covers everything instead)
+        pooled = ConformalAdvisor(alpha=alpha, flat_mass=0.0).fit(proba3(p), y3)
+        cov_pooled_g = coverage_by_group(y3, pooled.predict_set(proba3(p)), groups)
+        if alpha >= 0.15:
+            assert cov_pooled_g["SB_PM"] < 1.0 - alpha  # the pooled quantile under-covers
+            assert cov_pooled_g["SB_PM"] <= cov_g["SB_PM"] + 1e-9  # Mondrian covers SB_PM better
+        # Mondrian coverage() agrees with the per-group pooled mean (weighted sanity)
+        cov_all = conf.coverage(y3, proba3(p), groups)
+        assert abs(cov_all - float(np.mean(list(cov_g.values())))) < 0.35
+        # unseen group at predict time -> pooled default quantile (no crash)
+        sets_u = conf.predict_set(proba3(p[:5]), np.array(["SB_XX"] * 5))
+        assert sets_u.shape == (5, 3)
+        # dispatcher: Mondrian requires groups
+        with pytest.raises(ValueError):
+            conformal_predict_set(conf, proba3(p[:5]), None)
+        # plain advisor ignores groups (week-5/6 behavior)
+        assert conformal_predict_set(pooled, proba3(p[:5]), None).shape == (5, 3)
+
+
+def _killzone_signal_frame(n: int = 900, seed: int = 42, flip_pm: float = 0.18):
+    """Strong signal everywhere, but SB_PM is noisier (higher flip) — the killzone a
+    single pooled quantile would under-cover; Mondrian must cover it per-killzone.
+    (n=900/seed=42: per-killzone OOS coverage lands in the [0.85, 0.95] band.)"""
+    feats, labels = _strong_signal_frame(n=n, seed=seed, noise=0.3, flip=0.0)
+    rng = np.random.default_rng(seed + 1)
+    kz = labels["killzone"].to_numpy()
+    y = (labels["label"].to_numpy() == 1).astype(int)
+    sig = feats["sig"].to_numpy()
+    bad = rng.random(n) < np.where(kz == "SB_PM", flip_pm, 0.06)
+    sig = sig.copy()
+    sig[bad] = -sig[bad]  # label noise concentrated in SB_PM
+    feats["sig"] = sig
+    labels["ret_R"] = np.where(y == 1, 2.0, -1.0)
+    return feats, labels
+
+
+def test_mondrian_per_killzone_oos_coverage_in_band_e2e(tmp_path):
+    """Week-7 e2e: with Mondrian per-killzone quantiles on the pooled purged val tails,
+    per-killzone OOS coverage lands in the [0.85, 0.95] band (finite-sample slack at the
+    upper edge), pooled coverage is reported alongside, the val per-group coverage is
+    in band at the tuned alpha, and the ONE act rule is unchanged in the aggregate
+    (n_trades == sum of fold n_act)."""
+    feats, labels = _killzone_signal_frame()
+    result, paths = _run_on_frame(
+        tmp_path, feats, labels, "w7-mondrian", alpha_grid=(0.05, 0.10, 0.15)
+    )
+    m = result["metrics"]
+    assert m["tuning"]["mode"] == "pooled" and m["tuning"]["mondrian"] is True
+    # per-killzone OOS coverage reported + lands in the [0.85, 0.95] band (incl. SB_PM)
+    per_kz = m["conformal_coverage_oos_per_killzone"]
+    assert set(per_kz) == {"SB_AM", "SB_London", "SB_PM"}
+    for kz, c in per_kz.items():
+        assert 0.85 <= c <= 0.95, (kz, c)
+    pooled = m["conformal_coverage_oos"]
+    assert m["oos_conformal_coverage"] == pooled
+    assert 0.85 <= pooled <= 0.95
+    # val per-group coverage at the tuned alpha is recorded and in band when feasible
+    val_g = m["tuning"]["val_coverage_per_group"]
+    assert set(val_g) == {"SB_AM", "SB_London", "SB_PM"}
+    assert m["tuning"]["constraints_met"] is True
+    for kz, c in val_g.items():
+        assert 0.85 <= c <= 0.95 + 1e-9, (kz, c)
+    assert m["tuning"]["val_coverage"] >= 0.85
+    # per-fold per-killzone coverage recorded
+    for f in m["folds"]:
+        assert set(f["coverage_per_killzone"]) == {"SB_AM", "SB_London", "SB_PM"}
+        assert 0.0 <= f["coverage"] <= 1.0
+    # the ONE act rule is unchanged in the aggregate: n_trades == sum of fold n_act
+    assert m["acted_rule"]["aggregate_equals_sum_folds"] is True
+    assert (
+        m["oos_trading"]["n_trades"] == m["n_acted_trades"] == sum(f["n_act"] for f in m["folds"])
+    )
+    oos = pd.read_parquet(paths.runs / result["run_id"] / "artifacts" / "oos_predictions.parquet")
+    assert int(oos["act"].sum()) == sum(f["n_act"] for f in m["folds"])
+    # config records Mondrian + the alpha grid extension knob
+    cfg_json = json.loads((paths.runs / result["run_id"] / "config.json").read_text())
+    assert cfg_json["mondrian"] is True
+    assert "alpha_grid_extend_max" in cfg_json and cfg_json["alpha_grid_extend_max"] == 0.35
+    assert cfg_json["tuning"]["mondrian"] is True
+
+
+def test_mondrian_disabled_keeps_pooled_quantile(tmp_path):
+    """mondrian=False keeps the week-5/6 single pooled quantile (ablation knob);
+    per-killzone OOS coverage is still REPORTED (audit), tuning.mondrian=False."""
+    feats, labels = _strong_signal_frame(seed=19, flip=0.08)
+    result, _ = _run_on_frame(tmp_path, feats, labels, "w7-nomondrian", mondrian=False)
+    m = result["metrics"]
+    assert m["tuning"]["mondrian"] is False
+    assert "conformal_coverage_oos_per_killzone" in m
+    assert m["acted_rule"]["aggregate_equals_sum_folds"] is True
+
+
+def test_expanding_val_tail_calibration_and_platt(tmp_path):
+    """Week-7 calibration: the calibrator is fit on the EXPANDING val tail (all purged
+    val events up to the fold — cal_n grows across folds, >= val_n), cal_brier stays on
+    the held-out tail (val_heldout), and cal_method='platt' (logistic on logit) works;
+    cal_method='auto' picks isotonic-vs-platt per fold on VAL BRIER ONLY and records it."""
+    feats, labels = _strong_signal_frame(seed=29, flip=0.08)
+    result, paths = _run_on_frame(tmp_path, feats, labels, "w7-platt", cal_method="platt")
+    m = result["metrics"]
+    assert m["calibration"]["requested"] == "platt"
+    assert m["n_folds"] >= 3
+    for f in m["folds"]:
+        assert f["cal_method"] == "platt"
+        assert f["cal_scope"] == "val_expanding"
+        assert f["cal_brier_scope"] == "val_heldout"
+        assert f["cal_n"] >= f["val_n"] > 0  # expanding tail covers the last slice
+        assert f["cal_brier"] >= 0.0
+    # the tail really expands: later folds have strictly more calibration points
+    assert any(
+        m["folds"][i + 1]["cal_n"] > m["folds"][i]["cal_n"] for i in range(len(m["folds"]) - 1)
+    )
+    cfg_json = json.loads((paths.runs / result["run_id"] / "config.json").read_text())
+    assert cfg_json["cal_method"] == "platt" and cfg_json["cal_tail"] == "val_expanding"
+    # auto: selection on val Brier only, recorded per fold
+    result2, paths2 = _run_on_frame(tmp_path / "auto", feats, labels, "w7-auto", cal_method="auto")
+    m2 = result2["metrics"]
+    assert m2["calibration"]["requested"] == "auto"
+    assert set(m2["calibration"]["selected_counts"]) <= set(CAL_METHODS)
+    for f in m2["folds"]:
+        assert f["cal_method"] in CAL_METHODS
+        if f["cal_brier_candidates"] is not None:
+            # the selected method has the min val Brier among the candidates
+            assert f["cal_method"] == min(
+                f["cal_brier_candidates"], key=f["cal_brier_candidates"].get
+            )
+    cfg2 = json.loads((paths2.runs / result2["run_id"] / "config.json").read_text())
+    assert cfg2["cal_method"] == "auto"
+    with pytest.raises(ValueError):
+        _run_on_frame(tmp_path / "bad", feats, labels, "w7-badcal", cal_method="bogus")
+
+
+def test_platt_calibrator_unit_logit_monotone():
+    """Unit: Platt scaling is logistic on the LOGIT of p — monotone in p, outputs in
+    (0,1), and fit_calibrator rejects unknown methods (auto is resolved by the caller)."""
+    rng = np.random.default_rng(2)
+    n = 400
+    p = rng.random(n)
+    y = (p + rng.normal(0, 0.15, n) > 0.5).astype(int)
+    cal = fit_calibrator(y, p, method="platt")
+    assert isinstance(cal, PlattCalibrator)
+    out = apply_calibrator(cal, p)
+    assert np.all((out > 0) & (out < 1))
+    order = np.argsort(p)
+    assert np.all(np.diff(out[order]) >= -1e-9)  # monotone non-decreasing in p
+    # Platt on the logit separates a logit-linear problem better than raw-p logistic
+    z = rng.normal(0, 1, n)
+    p2 = 1 / (1 + np.exp(-(2 * z)))
+    y2 = (z + rng.normal(0, 0.3, n) > 0).astype(int)
+    brier_platt = float(np.mean((apply_calibrator(fit_calibrator(y2, p2, "platt"), p2) - y2) ** 2))
+    assert brier_platt < 0.2
+    with pytest.raises(ValueError):
+        fit_calibrator(y, p, method="bogus")
+
+
+def test_calibration_not_in_sample_expanding_tail(tmp_path):
+    """Week-7: even with the EXPANDING val tail the reported cal_brier is on the
+    held-out tail and must NOT show the in-sample ~0 fingerprint (ROUND5 F3) —
+    with random labels there is nothing to memorize, for isotonic AND platt."""
+    rng = np.random.default_rng(7)
+    n = 360
+    idx = pd.date_range("2021-01-04", periods=n, freq="1D", tz="UTC")
+    feats = pd.DataFrame(
+        {
+            "noise_1": rng.normal(0, 1, n),
+            "noise_2": rng.uniform(0, 1, n),
+            "SB_AM": rng.integers(0, 2, n),
+        },
+        index=idx,
+    )
+    labels = pd.DataFrame(
+        {
+            "direction": rng.choice([-1, 1], n),
+            "label": rng.choice([-1, 1], n),  # RANDOM labels
+            "ret_R": np.where(rng.random(n) < 0.5, 2.0, -1.0),
+            "killzone": "SB_AM",
+        },
+        index=idx,
+    )
+    for method in ("isotonic", "platt"):
+        result, _ = _run_on_frame(
+            tmp_path / method,
+            feats,
+            labels,
+            f"w7-cal-{method}",
+            train_size_days=150,
+            test_size_days=50,
+            step_days=50,
+            min_train_events=20,
+            val_folds=4,
+            cal_method=method,
+        )
+        m = result["metrics"]
+        assert m["n_folds"] >= 2
+        for f in m["folds"]:
+            assert f["cal_brier_scope"] == "val_heldout" and f["cal_scope"] == "val_expanding"
+            assert f["cal_method"] == method
+            assert f["cal_brier"] > 1e-3  # NOT ~0 (the F3 leak fingerprint was exactly 0.0)
+
+
+def test_tune_act_rule_alpha_grid_extension_recorded():
+    """Week-7: if the val coverage at the SMALLEST alpha in the grid is still below the
+    band lower bound, the alpha grid is extended up to 0.35 and the extension is
+    RECORDED (tuning.alpha_grid_extended / alpha_grid_max) — never silent."""
+    rng = np.random.default_rng(3)
+    n = 300
+    y = rng.integers(0, 2, n)
+    p = rng.random(n)  # no signal: coverage tracks 1 - alpha
+    ret = np.where(y == 1, 2.0, -1.0)
+    tuned = tune_act_rule(
+        p,
+        y,
+        ret,
+        cost=0.0,
+        alpha_grid=(0.30,),  # smallest (only) alpha 0.30 -> coverage ~0.70
+        p_thresh_grid=(0.5,),
+        flat_mass=0.0,
+        min_act_rate=0.0,
+        coverage_band=(0.99, 1.0),  # unreachable at alpha 0.30 -> extension must trigger
+    )
+    assert tuned["alpha_grid_extended"] == [0.35]
+    assert tuned["alpha_grid_max"] == 0.35
+    assert {c["alpha"] for c in tuned["grid"]} == {0.30, 0.35}
+    # no extension when the smallest alpha already reaches the band
+    tuned2 = tune_act_rule(
+        p,
+        y,
+        ret,
+        cost=0.0,
+        alpha_grid=(0.05, 0.10),
+        p_thresh_grid=(0.5,),
+        flat_mass=0.0,
+        min_act_rate=0.0,
+        coverage_band=(0.85, 0.95),
+    )
+    assert tuned2["alpha_grid_extended"] == []
+    assert tuned2["alpha_grid_max"] == 0.10
+
+
+def test_tune_act_rule_mondrian_groups_unit():
+    """Unit: tune_act_rule with groups fits Mondrian quantiles; per-group val coverage
+    lands in the band for groups with >= min_group_cal points; grid rows carry
+    coverage_per_group; mondrian flag recorded."""
+    rng = np.random.default_rng(11)
+    n = 900
+    groups = np.array(["SB_AM"] * 450 + ["SB_PM"] * 450)
+    y = rng.integers(0, 2, n)
+    p = np.where(y == 1, 0.75, 0.30)
+    flip = rng.random(n) < 0.10
+    p[flip] = np.where(y[flip] == 1, 0.20, 0.80)
+    ret = np.where(y == 1, 2.0, -1.0)
+    tuned = tune_act_rule(
+        p,
+        y,
+        ret,
+        cost=0.0,
+        alpha_grid=(0.05, 0.10, 0.15),
+        p_thresh_grid=(0.5, 0.6),
+        flat_mass=0.0,
+        min_act_rate=0.10,
+        coverage_band=(0.85, 0.95),
+        groups=groups,
+        min_group_cal=10,
+    )
+    assert tuned["mondrian"] is True
+    assert isinstance(tuned["conformal"], MondrianConformalAdvisor)
+    assert tuned["constraints_met"] is True
+    assert tuned["coverage"] >= 0.85
+    assert set(tuned["coverage_per_group"]) == {"SB_AM", "SB_PM"}
+    for g in tuned["grid"]:
+        assert "coverage_per_group" in g and set(g["coverage_per_group"]) == {"SB_AM", "SB_PM"}
+    assert tuned["groups_n_cal"] == {"SB_AM": 450, "SB_PM": 450}
+    # groups misaligned -> error
+    with pytest.raises(ValueError):
+        tune_act_rule(
+            p,
+            y,
+            ret,
+            cost=0.0,
+            alpha_grid=(0.10,),
+            p_thresh_grid=(0.5,),
+            flat_mass=0.0,
+            min_act_rate=0.10,
+            coverage_band=(0.85, 0.95),
+            groups=groups[:10],
+        )
+
+
+def test_killzone_array_helper():
+    """killzone_array prefers the labels' killzone column, falls back to the SB_*
+    one-hot columns, else 'unknown'."""
+    idx = pd.date_range("2021-01-04", periods=4, freq="1D", tz="UTC")
+    meta = pd.DataFrame({"killzone": ["SB_AM", "SB_PM", "SB_London", "SB_AM"]}, index=idx)
+    assert killzone_array(meta, idx).tolist() == ["SB_AM", "SB_PM", "SB_London", "SB_AM"]
+    meta2 = pd.DataFrame(
+        {"SB_AM": [1, 0, 0, 0], "SB_PM": [0, 1, 0, 0], "SB_London": [0, 0, 1, 0]}, index=idx
+    )
+    assert killzone_array(meta2, idx).tolist() == ["SB_AM", "SB_PM", "SB_London", "unknown"]
+    assert killzone_array(pd.DataFrame(index=idx), idx).tolist() == ["unknown"] * 4

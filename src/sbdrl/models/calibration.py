@@ -16,14 +16,34 @@ Week-5 (ROUND6 diagnosis items 1+2, w5-actrule):
 - ``ConformalAdvisor.fit`` may be called on the POOLED purged/embargoed val
   tails of all WFO folds (one ``(alpha, p_thresh)`` for the whole run — default
   in ``train.py``) so the quantile is not estimated on a tiny per-fold tail.
+
+Week-7 (ROUND8, w7-confidence — OOS coverage was 0.68, below the [0.85, 0.95]
+band, because ONE pooled quantile cannot cover heterogeneous killzones):
+- ``MondrianConformalAdvisor`` — **per-group (per-killzone) conformal
+  quantiles** fit on the pooled purged val tails: each killzone gets its own
+  ``q_hat`` (finite-sample per-group guarantee ``coverage_g >= 1 - alpha`` on
+  the group's own calibration points), plus a pooled ``default`` advisor as
+  fallback for groups unseen at fit time. ``predict_set(proba, groups)`` uses
+  each row's group quantile, so coverage is honest WITHIN each killzone, not
+  just pooled. Use via ``train_advisor(mondrian=True)`` (default) and the
+  module-level ``predict_set(conformal, proba, groups)`` dispatcher.
+- ``PlattCalibrator`` — Platt scaling on the **logit** of p (logistic
+  regression on ``logit(p)``), selectable via ``fit_calibrator(...,
+  method="platt")`` / ``train_advisor(cal_method="platt")``; ``cal_method="auto"``
+  fits both isotonic and Platt on the expanding val tail and picks the one with
+  the lower val-tail Brier (selection on val Brier ONLY, never OOS).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from sklearn.isotonic import IsotonicRegression
+
+# Calibrator methods supported by fit_calibrator. "auto" (isotonic vs platt,
+# chosen on val Brier only) is resolved in train.py, not here.
+CAL_METHODS: tuple = ("isotonic", "platt")
 
 # Class order used everywhere for the 3-class conformal sets: [-1, 0, +1]
 # (short/loss, flat, long/win). In train.py the binary model predicts P(win),
@@ -50,22 +70,55 @@ def proba3(p_long: np.ndarray, flat_mass: float = 0.0) -> np.ndarray:
     return np.stack([p_short, np.full_like(p, float(flat_mass)), p_long_adj], axis=1)
 
 
+def _logit(p: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+    """Logit of p with clipping so p=0/1 stays finite (Platt input)."""
+    p = np.clip(np.asarray(p, dtype=float), eps, 1.0 - eps)
+    return np.log(p / (1.0 - p))
+
+
+class PlattCalibrator:
+    """Platt scaling on the LOGIT of the probability (week-7 alternative to isotonic).
+
+    Fits ``logistic regression on logit(p)`` — the standard Platt scaling — so the
+    calibrated output is a sigmoid of the logit, well behaved at the extremes where
+    isotonic can be step-like. Selected over isotonic via ``cal_method="auto"`` on
+    val Brier only (see train.py); default remains isotonic.
+    """
+
+    def __init__(self) -> None:
+        from sklearn.linear_model import LogisticRegression
+
+        self.lr = LogisticRegression()
+
+    def fit(self, p: np.ndarray, y_true: np.ndarray) -> PlattCalibrator:
+        self.lr.fit(_logit(p).reshape(-1, 1), np.asarray(y_true))
+        return self
+
+    def predict(self, p: np.ndarray) -> np.ndarray:
+        return self.lr.predict_proba(_logit(p).reshape(-1, 1))[:, 1]
+
+
 def fit_calibrator(y_true: np.ndarray, proba: np.ndarray, method: str = "isotonic"):
     """Fit a probability calibrator on (y_true, proba) and return the fitted object.
 
     Fit this ONLY on a held-out (purged/embargoed) slice — fitting on the model's own
-    training data makes cal_brier=0 in-sample (ROUND5 P0-4 leak).
+    training data makes cal_brier=0 in-sample (ROUND5 P0-4 leak). Week-7: in
+    ``train.py`` the calibrator is fit on the EXPANDING val tail (all purged val
+    events up to the fold), while ``cal_brier`` stays on the held-out tail.
+
+    ``method``: ``"isotonic"`` (default) or ``"platt"`` (logistic on logit(p)).
+    ``"auto"`` is resolved by the caller on val Brier only (see train.py).
     """
     p = proba[:, -1] if proba.ndim == 2 else proba
     if method == "isotonic":
         ir = IsotonicRegression(out_of_bounds="clip")
         ir.fit(p, y_true)
         return ir
-    from sklearn.linear_model import LogisticRegression
-
-    lr = LogisticRegression()
-    lr.fit(p.reshape(-1, 1), y_true)
-    return lr
+    if method == "platt":
+        return PlattCalibrator().fit(p, y_true)
+    raise ValueError(
+        f"method must be one of {CAL_METHODS} (or 'auto' resolved by the caller), got {method!r}"
+    )
 
 
 def apply_calibrator(calibrator, proba: np.ndarray) -> np.ndarray:
@@ -153,3 +206,106 @@ class ConformalAdvisor:
             if s.sum() == 1:
                 out[i] = list(self.classes)[int(np.argmax(s))]
         return out
+
+
+@dataclass
+class MondrianConformalAdvisor:
+    """Mondrian (per-group) conformal sets — week-7 (ROUND8, w7-confidence).
+
+    ONE pooled quantile cannot give honest coverage when the groups are
+    heterogeneous (gbm-v5-w45: pooled OOS coverage 0.68, below the
+    [0.85, 0.95] band, because the pooled quantile under-covers the harder
+    killzones). Mondrian: fit one :class:`ConformalAdvisor` per group (killzone)
+    on the pooled purged val tails, so each group gets its own finite-sample
+    guarantee ``coverage_g >= 1 - alpha`` on its own calibration points; a
+    pooled ``default`` advisor is kept as the fallback for groups unseen at fit
+    time (OOS killzone with no val events).
+
+    ``fit(proba_cal, y_true, groups)`` / ``predict_set(proba_cal, groups)`` —
+    the group of each row selects the quantile used for that row. The act rule
+    itself is UNCHANGED (singleton {win} AND p_cal >= p_thresh — the sets just
+    come from the per-group quantiles now).
+    """
+
+    alpha: float = 0.10
+    flat_mass: float = 0.0
+    classes: tuple = CONFORMAL_CLASSES
+    advisors: dict = field(default_factory=dict)  # group str -> ConformalAdvisor
+    default: ConformalAdvisor | None = None  # pooled fallback for unseen groups
+    n_cal: dict = field(default_factory=dict)  # group str -> n calibration points
+
+    def fit(
+        self, proba_cal: np.ndarray, y_true: np.ndarray, groups: np.ndarray
+    ) -> MondrianConformalAdvisor:
+        proba_cal = np.asarray(proba_cal, dtype=float)
+        y_true = np.asarray(y_true)
+        groups = np.asarray(groups)
+        if len(groups) != len(y_true):
+            raise ValueError("groups must align with y_true")
+        # pooled default — also the fallback for groups unseen at predict time
+        self.default = ConformalAdvisor(alpha=self.alpha, flat_mass=self.flat_mass).fit(
+            proba_cal, y_true
+        )
+        self.advisors = {}
+        self.n_cal = {}
+        for g in np.unique(groups):
+            m = groups == g
+            adv = ConformalAdvisor(alpha=self.alpha, flat_mass=self.flat_mass).fit(
+                proba_cal[m], y_true[m]
+            )
+            self.advisors[str(g)] = adv
+            self.n_cal[str(g)] = int(m.sum())
+        return self
+
+    def _q_hat(self, group) -> float:
+        adv = self.advisors.get(str(group), self.default)
+        assert adv is not None and adv.q_hat is not None
+        return float(adv.q_hat)
+
+    def predict_set(self, proba_cal: np.ndarray, groups: np.ndarray) -> np.ndarray:
+        """Boolean set matrix [n, len(classes)] using each row's GROUP quantile."""
+        assert self.default is not None, "fit() first"
+        proba_cal = np.asarray(proba_cal, dtype=float)
+        groups = np.asarray(groups)
+        if len(groups) != proba_cal.shape[0]:
+            raise ValueError("groups must align with proba_cal rows")
+        out = np.zeros(proba_cal.shape, dtype="int8")
+        for g in np.unique(groups):
+            m = groups == g
+            thresh = 1.0 - self._q_hat(g)
+            out[m] = (proba_cal[m] >= thresh).astype("int8")
+        return out
+
+    def coverage(self, y_true: np.ndarray, proba_cal: np.ndarray, groups: np.ndarray) -> float:
+        return set_coverage(y_true, self.predict_set(proba_cal, groups), classes=self.classes)
+
+    def coverage_by_group(
+        self, y_true: np.ndarray, proba_cal: np.ndarray, groups: np.ndarray
+    ) -> dict:
+        """Per-group empirical coverage {group: coverage} on (y_true, proba_cal, groups)."""
+        class_index = {c: i for i, c in enumerate(self.classes)}
+        y = np.asarray(y_true)
+        sets = self.predict_set(proba_cal, groups)
+        groups = np.asarray(groups)
+        out: dict[str, float] = {}
+        for g in np.unique(groups):
+            idx = np.where(groups == g)[0]
+            if idx.size == 0:
+                continue
+            hits = [bool(sets[j, class_index[int(v)]]) for j, v in zip(idx, y[idx], strict=True)]
+            out[str(g)] = float(np.mean(hits)) if hits else float("nan")
+        return out
+
+
+def predict_set(conformal, proba_cal: np.ndarray, groups: np.ndarray | None = None) -> np.ndarray:
+    """Dispatch ``predict_set`` for pooled OR Mondrian advisors.
+
+    - ``MondrianConformalAdvisor`` requires ``groups`` (one quantile per group).
+    - plain :class:`ConformalAdvisor` uses its single pooled quantile (``groups``
+      ignored) — the week-5/6 behavior, kept behind ``mondrian=False``.
+    """
+    if isinstance(conformal, MondrianConformalAdvisor):
+        if groups is None:
+            raise ValueError("MondrianConformalAdvisor.predict_set needs groups")
+        return conformal.predict_set(proba_cal, groups)
+    return conformal.predict_set(proba_cal)

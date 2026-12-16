@@ -115,7 +115,13 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
   "tuning": {"mode": "pooled", "alpha": …, "p_thresh": …, "n_val_pooled": …,
              "val_act_rate": …, "val_coverage": …, "val_net_R": …, "constraints_met": …,
              "min_act_rate": 0.10, "coverage_band": [0.85, 0.95], "flat_mass": 0.0,
-             "grid": [{alpha, p_thresh, act_rate, coverage, net_R, feasible}, …]},  // week-5 (ROUND6)
+             "grid": [{alpha, p_thresh, act_rate, coverage, net_R, feasible}, …],  // week-5 (ROUND6)
+             // week-7 (ROUND8, Mondrian): grid rows also carry coverage_per_group; plus
+             "mondrian": true, "min_group_cal": 10,
+             "val_coverage_per_group": {"SB_AM": …, …}, "groups_n_cal": {"SB_AM": …, …},
+             "alpha_grid_extended": [0.25, 0.30, 0.35],  // [] unless coverage at the smallest
+             "alpha_grid_max": 0.20,                    // grid alpha was still < band lower
+             "grid": [{…, "coverage_per_group": {…}}, …]},
   "lgbm_tuning": {"criterion": "max pooled val PR-AUC (pooled purged val tails only, never OOS); "
                   "tie-break val net R @ p_cal>=0.5",
                   "selected": {num_leaves, min_data_in_leaf, …},   // week-6 (ROUND7) mini-grid
@@ -130,10 +136,16 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
   "per_year": {"2012": {"n_trades": …, "cum_R": …, "expectancy_R": …}, …},
   "positive_year_fraction": …,                    // fraction of years with expectancy_R > 0
   "conformal_coverage_oos": …,                    // pooled OOS coverage (gate key; per-fold in folds[].coverage)
+  "conformal_coverage_oos_per_killzone": {"SB_AM": …, "SB_London": …, "SB_PM": …},  // week-7 (ROUND8) Mondrian audit
+  "calibration": {"requested": "isotonic", "tail": "val_expanding",             // week-7 (ROUND8)
+                  "selected_counts": {"isotonic": …, "platt": …}},           // cal_method="auto" picks per fold on val Brier only
   "oos_reliability": [{"bin": …, "lo": …, "hi": …, "n": …, "mean_p": …, "frac_pos": …}, …],
   "folds": [{"fold": 0, "train": […], "test": […], "n_test": …, "alpha": …, "p_thresh": …,
              "act_rate": …, "n_act": …, "coverage": …, "cal_brier": …,
              "cal_brier_scope": "val_heldout",
+             "coverage_per_killzone": {"SB_AM": …, …},                 // week-7 (ROUND8) per-fold Mondrian audit
+             "cal_scope": "val_expanding", "cal_method": "isotonic", // week-7: calibrator fit on all
+             "cal_n": …, "val_n": …,                                  // purged val up to this fold
              "proba_nunique": …, "proba_cal_nunique": …,     // week-6 (ROUND7) detector
              "constant_model": false, "warnings": [],          // ["CONSTANT_MODEL"] when constant
              "best_iteration": …,                               // trees used after early stopping
@@ -158,8 +170,12 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
   `constraints_met: false` (never silently relax the coverage band). `tune_mode="per_fold"` keeps the
   week-4 behavior. The chosen pair + full grid are recorded in `config.json` (`tuned_alpha`,
   `tuned_p_thresh`, `tuning`) and `metrics.json["tuning"]`.
-- **Calibration honesty:** isotonic/Platt fit on the held-out val tail of each train block only;
-  `cal_brier` on that same tail (`cal_brier_scope: "val_heldout"`) — not the in-sample 0.0 fingerprint;
+- **Calibration honesty:** isotonic (default) or Platt-on-logit (`cal_method="isotonic"|"platt"|"auto"`;
+  `"auto"` fits both and picks per fold on **val Brier only**). Week-7 (ROUND8): the calibrator is
+  fit on the **expanding val tail** — all purged val events up to the fold (pooled last-slices of
+  WFO windows 0..wi, each held out from its own window's model), not just the last slice — while
+  `cal_brier` stays on the fold's held-out tail (`cal_brier_scope: "val_heldout"`,
+  `cal_scope: "val_expanding"`, `cal_n`/`val_n` recorded) — not the in-sample 0.0 fingerprint;
   OOS reliability curve (`oos_reliability`) + ECE + Brier vs base-rate on the pooled OOS calibrated
   proba. At n=858 week-4 was overconfident (Brier 0.264 > base 0.240), so GBM defaults are
   regularized — and **fold-size-aware since week-6 (ROUND7)**: train folds carry only 35–56 events,
@@ -180,8 +196,16 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
   do not read PR-AUC there as edge. Tests: non-informative features → warning; informative → none;
   sparse (~60 events/fold) strong signal → `oos_proba_nunique > 5`, PR-AUC > 0.8.
 - **Conformal:** 3-class sets over `{loss, flat, win}` with an explicit `flat_mass` knob (default 0.0,
-  recorded in `config.json`; the silent `1e-6` is gone). OOS coverage is reported per fold and pooled
-  and must stay in [0.85, 0.95] (gate check #11).
+  recorded in `config.json`; the silent `1e-6` is gone). Week-7 (ROUND8, `mondrian=True` default):
+  the quantiles are **per killzone** (Mondrian) on the pooled purged val tails
+  (`models/calibration.py::MondrianConformalAdvisor`; events carry `killzone`), so coverage is
+  honest within each killzone — gbm-v5-w45's single pooled quantile under-covered OOS at 0.68.
+  Feasibility on the pooled val additionally requires every group with ≥ `min_group_cal` (default 10)
+  pooled val events to have per-group coverage in the band; if coverage at the smallest grid alpha is
+  still below the band lower bound, the alpha grid is extended up to 0.35 and recorded
+  (`tuning.alpha_grid_extended`). OOS coverage is reported per fold (`folds[].coverage` +
+  `folds[].coverage_per_killzone`), per killzone (`conformal_coverage_oos_per_killzone`) and pooled
+  (`conformal_coverage_oos`, gate check #11) and must stay in [0.85, 0.95].
 
 `evals/baseline.json` wraps the same object under `"metrics"` plus an `"unavailable"` map
 (`{"<dotted.path or glob>": "reason"}`) for fields a run could not produce — the gate prints the
