@@ -174,9 +174,13 @@ def train_advisor(
 
     X, y, meta = load_event_dataset(features_path, labels_path)
     idx = X.index
-    run_id, run_dir = (
-        new_run_id(exp, paths) if not (resume and run_id) else (run_id, paths.runs / run_id)
-    )
+    if run_id:
+        # honor an externally supplied run_id (Modal passes <exp>-<git_sha>-<ts>; the container
+        # has no .git, so new_run_id() would silently produce 'nogit' — ROUND5 HIGH-3)
+        run_dir = paths.runs / run_id
+        (run_dir / "artifacts").mkdir(parents=True, exist_ok=True)
+    else:
+        run_id, run_dir = new_run_id(exp, paths)
     save_run_artifact(
         run_dir,
         "config.json",

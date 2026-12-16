@@ -517,21 +517,28 @@ def evaluate(run_id: str) -> dict:
     from sbdrl.models.registry import save_run_artifact
 
     run_dir = Path("/runs") / run_id
-    metrics = json.loads((run_dir / "artifacts" / "metrics.json").read_text())
+    metrics_path = run_dir / "metrics.json"
+    metrics = json.loads(metrics_path.read_text())
     oos = pd.read_parquet(run_dir / "artifacts" / "oos_predictions.parquet")
     oos["day"] = oos.index.tz_convert("America/New_York").date
 
     y = oos["y"].to_numpy()
     p = oos["proba_cal"].to_numpy()
     pooled = classification_metrics_with_ci(y, p, pos_label=1, day=oos["day"].to_numpy())
+    metrics["pooled_oos_pr_auc_ci"] = [pooled["pr_auc_ci_lower"], pooled["pr_auc_ci_upper"]]
     per_kz = {}
     for kz in ("SB_London", "SB_AM", "SB_PM"):
         m = (oos["killzone"] == kz).to_numpy()
         if m.sum() > 30:
-            per_kz[kz] = classification_metrics_with_ci(
+            kzm = classification_metrics_with_ci(
                 y[m], p[m], pos_label=1, day=oos["day"].to_numpy()[m]
             )
+            per_kz[kz] = kzm
+            if kz in metrics.get("per_killzone", {}):
+                metrics["per_killzone"][kz]["pr_auc_ci_lower"] = kzm["pr_auc_ci_lower"]
+                metrics["per_killzone"][kz]["pr_auc_ci_upper"] = kzm["pr_auc_ci_upper"]
     cover = conformal_coverage(oos["conformal_covered"].to_numpy(), oos["y"].to_numpy())
+    metrics["conformal_coverage_oos"] = cover
 
     # PBO from the per-fold OOS trade-return series (one return per acted trade, fold-tagged)
     acted = oos[oos["act"]]
@@ -539,37 +546,42 @@ def evaluate(run_id: str) -> dict:
     for fold_id, grp in acted.groupby("fold"):
         fold_rets[int(fold_id)] = grp["ret_R"].tolist()
     pbo = pbo_from_returns(fold_rets) if fold_rets else None
+    metrics["overfit"] = {
+        "pbo": float(pbo.pbo) if pbo else None,
+        "pbo_n_configs": pbo.n_configs if pbo else None,
+    }
 
     # corrected DSR on the pooled acted-trade series (N=1) + per killzone
     pooled_rets = acted["ret_R"].to_numpy() if len(acted) else np.array([])
     dsr = dsr_per_group({"pooled": pooled_rets}) if len(pooled_rets) else None
+    metrics["dsr_corrected"] = dsr.get("pooled") if dsr else None
+    metrics["dsr_corrected_naive_artifact"] = metrics.get("dsr")
 
-    # cost sweep on the pooled acted series (cost per trade in R)
-    sweep = None
+    # cost sweep on the pooled acted series (cost per trade in R) + per-year positivity
     if len(acted):
         rets = acted["ret_R"].to_numpy()
         days = acted["day"].to_numpy()
-        sweep = {
-            str(c): cost_sweep_with_ci(rets, np.ones(len(rets)), c, day=days)
+        metrics["cost_sweep"] = [
+            cost_sweep_with_ci(rets, np.ones(len(rets)), c, day=days)
             for c in (0.0, 0.02, 0.05, 0.1, 0.2)
-        }
+        ]
+        acted_year = pd.Series(rets, index=pd.to_datetime(acted.index).year)
+        per_year = acted_year.groupby(level=0).sum()
+        metrics["per_year"] = {int(y_): float(v) for y_, v in per_year.items()}
+        metrics["positive_year_fraction"] = float((per_year > 0).mean()) if len(per_year) else None
+    metrics["n_acted_trades"] = int(len(acted))
+    metrics["sharpe_per_trade_pooled"] = sharpe_per_obs(pooled_rets) if len(pooled_rets) else None
 
-    summary = {
-        "run_id": run_id,
-        "pooled_oos_classification": pooled,
-        "per_killzone": per_kz,
-        "oos_conformal_coverage": cover,
-        "pbo": float(pbo.pbo) if pbo else None,
-        "pbo_n_configs": pbo.n_configs if pbo else None,
-        "dsr_corrected": dsr,
-        "cost_sweep_R": sweep,
-        "n_acted_trades": int(len(acted)),
-        "sharpe_per_trade_pooled": sharpe_per_obs(pooled_rets) if len(pooled_rets) else None,
-        "metrics_keys": sorted(metrics.keys()),
-    }
-    save_run_artifact(run_dir, "metrics_summary.json", summary)
+    # merge back into metrics.json so scripts/eval_gate.py reads one file
+    metrics_path.write_text(json.dumps(metrics, indent=2, default=str))
+    save_run_artifact(run_dir, "metrics_summary.json", {"run_id": run_id, **metrics})
     modal.Volume.from_name("sbdrl-runs").commit()
-    return {"run_id": run_id, "status": "ok", "summary": summary}
+    return {
+        "run_id": run_id,
+        "status": "ok",
+        "n_acted_trades": int(len(acted)),
+        "pbo": metrics["overfit"]["pbo"],
+    }
 
 
 def _git_sha_short() -> str:
