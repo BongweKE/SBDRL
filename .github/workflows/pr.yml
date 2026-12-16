@@ -41,6 +41,13 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
           tar xz -C /tmp -f /tmp/gitleaks.tar.gz gitleaks
           /tmp/gitleaks detect --source . --config .gitleaks.toml --redact --no-banner
+      - name: actionlint (pinned, sha256-verified)
+        run: |
+          url="https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz"
+          curl -sL "$url" -o /tmp/actionlint.tar.gz
+          echo "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  /tmp/actionlint.tar.gz" | sha256sum -c -
+          tar xz -C /tmp -f /tmp/actionlint.tar.gz actionlint
+          /tmp/actionlint .github/workflows/*.yml
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }   # matches .python-version and the Modal image
       - run: pip install ruff
@@ -79,12 +86,13 @@ jobs:
 
   model-eval-gate:
     runs-on: ubuntu-latest
-    # TODO(ROUND5 P1, model-eval workstream): scripts/eval_gate.py is still a stub that
-    # always returns 0; the real edge gate (CPCV->PBO, corrected DSR, PR-AUC CI, ECE,
-    # Brier, coverage, MCC per ROUND5_COUNCIL.md P1) is not merged yet. Until then this job
-    # is allow-failure so it can never silently pass as a green "gate" — watch for the
-    # "allow-failure" annotation and remove it when the real gate lands.
-    allow-failure: true
+    # The real edge gate is merged (scripts/eval_gate.py); it FAILS by design until a run
+    # clears every threshold, so this job is continue-on-error while we hunt for edge —
+    # watch the PR checks for its non-blocking red X, and remove continue-on-error when a
+    # gate-passing run is promoted to evals/baseline.json. NOTE: the job-level key is
+    # `continue-on-error` (`allow-failure` is not valid on a job and invalidates the whole
+    # workflow — that's what broke pr.yml on 2026-12-16).
+    continue-on-error: true
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
