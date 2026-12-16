@@ -642,7 +642,7 @@ def gpu_check(gpu: str = "T4") -> dict:
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
-def evaluate(run_id: str) -> dict:
+def evaluate(run_id: str, matrix_size: int = 1) -> dict:
     """Recompute the full anti-overfitting summary for a finished run (ROUND5 MEDIUM-7).
 
     Reads /runs/<run_id>/artifacts/{metrics.json,oos_predictions.parquet}, computes pooled +
@@ -659,7 +659,7 @@ def evaluate(run_id: str) -> dict:
     import numpy as np
     import pandas as pd
 
-    from sbdrl.eval.costs import cost_sweep_with_ci
+    from sbdrl.eval.costs import cost_R_map, cost_sweep_with_ci
     from sbdrl.eval.metrics import (
         classification_metrics_with_ci,
         dsr_per_group,
@@ -702,6 +702,7 @@ def evaluate(run_id: str) -> dict:
         "pbo": float(pbo.pbo) if pbo else None,
         "pbo_n_configs": pbo.n_configs if pbo else None,
         "pbo_n_test_blocks": pbo.n_test_blocks if pbo else None,
+        "n_trials": int(matrix_size),
     }
 
     # corrected DSR on the pooled acted-trade series (N=1) + per killzone
@@ -712,16 +713,52 @@ def evaluate(run_id: str) -> dict:
             r = acted.loc[acted["killzone"] == kz, "ret_R"].to_numpy()
             if len(r) >= 2:
                 groups[f"kz_{kz}"] = r
-    dsr = dsr_per_group(groups, n_trials=max(len(fold_blocks), 1)) if groups else None
+    dsr = (
+        dsr_per_group(groups, n_trials=max(int(matrix_size), len(fold_blocks), 1))
+        if groups
+        else None
+    )
     metrics["dsr_corrected"] = dsr["pooled"]["dsr"] if dsr else None
     metrics["dsr_corrected_detail"] = dsr
     metrics["dsr_naive_artifact"] = metrics.get("dsr")
 
-    # cost sweep on the pooled acted series (per-trade cost in R) + per-year positivity
+    # cost model: find the features-run summary whose dataset_revision matches this run's config
+    cost_model = None
+    try:
+        cfg = json.loads((run_dir / "config.json").read_text())
+        want = cfg.get("dataset_revision", "")
+        for sp in sorted(Path("/runs").glob("features_label_summary_*.json")):
+            s = json.loads(sp.read_text())
+            if (
+                want
+                and s.get("dataset_revision", "").startswith(want.split("@")[0])
+                and want.split("@")[-1][:7] in s.get("dataset_revision", "")
+            ):
+                cost_model = s.get("cost_model")
+                break
+    except Exception as exc:  # noqa: BLE001
+        print(f"[eval] cost_model lookup failed: {exc!r}")
+    if cost_model is not None:
+        metrics["cost_model"] = cost_R_map(cost_model)
+    metrics["n_configs_effective"] = int(matrix_size)
+
+    # cost sweep: flat-R grid (gate v1, row cost_R=0.1) + multiplier grid on the per-killzone
+    # cost model (gate v2, row cost_R=1.0 == realistic per-kz cost) + per-year positivity
     if len(acted):
         metrics["cost_sweep"] = cost_sweep_with_ci(
             acted["ret_R"], acted["pos"], grid=(0.0, 0.02, 0.05, 0.1, 0.2)
         )
+        if cost_model is not None and "killzone" in oos.columns:
+            mult_rows = cost_sweep_with_ci(
+                acted["ret_R"],
+                acted["pos"],
+                grid=(0.5, 1.0, 2.0),
+                killzone=acted["killzone"],
+                cost_R_by_killzone=cost_R_map(cost_model),
+            )
+            for row in mult_rows:
+                row["cost_R_multiplier"] = True
+            metrics["cost_sweep"] += mult_rows
         yrs = pd.Series(acted["ret_R"].to_numpy(), index=pd.to_datetime(acted.index).year)
         per_year = yrs.groupby(level=0).sum()
         metrics["per_year"] = {int(a): float(b) for a, b in per_year.items()}
@@ -781,6 +818,7 @@ def main(
     train_days: int = 365,
     min_train_events: int = 30,
     val_folds: int = 5,
+    matrix_size: int = 1,
     window: int = 30,
     variants: bool = False,
     years: str = "2021,2022,2023",
@@ -836,6 +874,6 @@ def main(
             )
         )
     elif job == "eval":
-        print(evaluate.remote(run_id))
+        print(evaluate.remote(run_id, matrix_size))
     else:
         raise SystemExit(f"unknown job {job!r} (ingest|eda|features|gpu-check|train|eval)")
