@@ -34,29 +34,23 @@ GPU_CHOICES = {
 }
 
 # Base image with the core deps; heavy ML deps added per-job.
-BASE_IMAGE = (
-    modal.Image.debian_slim(python_version="3.12")
-    .add_local_dir("./src", "/root/src")  # ship the sbdrl package into the image
-    .pip_install(
-        "pandas>=2.2",
-        "numpy>=1.26",
-        "pyarrow>=15",
-        "requests>=2.31",
-        "huggingface_hub>=0.24",
-        "pyyaml>=6.0",
-        "typer>=0.12",
-        "rich>=13",
-        "scikit-learn>=1.4",
-        "lightgbm>=4.3",
-        "xgboost>=2.0",
-        "statsmodels>=0.14",
-        "matplotlib>=3.8",
-        "scipy>=1.12",
-    )
-    .env({"HF_HUB_ENABLE_HF_TRANSFER": "1", "PYTHONPATH": "/root/src"})
-)
-
-ML_IMAGE = BASE_IMAGE.pip_install(
+CORE_PIPS = [
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "pyarrow>=15",
+    "requests>=2.31",
+    "huggingface_hub>=0.24",
+    "pyyaml>=6.0",
+    "typer>=0.12",
+    "rich>=13",
+    "scikit-learn>=1.4",
+    "lightgbm>=4.3",
+    "xgboost>=2.0",
+    "statsmodels>=0.14",
+    "matplotlib>=3.8",
+    "scipy>=1.12",
+]
+ML_PIPS = [
     "catboost>=1.2",
     "shap>=0.45",
     "optuna>=3.6",
@@ -67,7 +61,21 @@ ML_IMAGE = BASE_IMAGE.pip_install(
     "duckdb>=1.0",
     "mlflow>=2.12",
     "joblib>=1.4",
-)
+]
+
+
+def _image(extra_pips: list[str]) -> modal.Image:
+    # add_local_dir must be the LAST build step (Modal mounts local files at startup).
+    return (
+        modal.Image.debian_slim(python_version="3.12")
+        .pip_install(*CORE_PIPS, *extra_pips)
+        .env({"HF_HUB_ENABLE_HF_TRANSFER": "1", "PYTHONPATH": "/root/src"})
+        .add_local_dir("./src", "/root/src")  # ship the sbdrl package into the image
+    )
+
+
+BASE_IMAGE = _image([])
+ML_IMAGE = _image(ML_PIPS)
 
 VOLUMES = {
     "/data": modal.Volume.from_name("sbdrl-data", create_if_missing=True),
