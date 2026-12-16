@@ -51,16 +51,14 @@ CORE_PIPS = [
     "scipy>=1.12",
 ]
 ML_PIPS = [
+    # Training essentials only. mlflow/vectorbt/mlfinpy/mapie are optional — we have own
+    # walkforward (eval/walkforward.py) and conformal (models/calibration.py); add later if needed.
     "catboost>=1.2",
     "shap>=0.45",
     "optuna>=3.6",
-    "mapie>=1.0",
-    "fracdiff>=1.0",
-    "mlfinpy>=0.1",
-    "vectorbt>=0.26",
-    "duckdb>=1.0",
-    "mlflow>=2.12",
     "joblib>=1.4",
+    "duckdb>=1.0",
+    # fracdiff not on PyPI for py3.12 -> numpy FFD fallback in features/temporal.py
 ]
 
 
