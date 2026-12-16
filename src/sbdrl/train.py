@@ -12,7 +12,11 @@ import numpy as np
 import pandas as pd
 
 from sbdrl.config import Config, Paths
-from sbdrl.eval.metrics import classification_metrics, trading_metrics
+from sbdrl.eval.metrics import (
+    classification_metrics,
+    deflated_sharpe,
+    trading_metrics_R,
+)
 from sbdrl.eval.walkforward import anchored_walk_forward, purged_embargoed_folds
 from sbdrl.models.calibration import ConformalAdvisor, calibrate_probabilities
 from sbdrl.models.checkpoint import append_metrics, save_checkpoint
@@ -162,7 +166,7 @@ def train_advisor(
         # per-bar strategy return using ret_R of the event held to exit: approximate with ret_R * position
         retR = meta.loc[Xte.index, "ret_R"]
         strat = pos * retR - cost * pos.abs()
-        tm = trading_metrics(strat)
+        tm = trading_metrics_R(strat)
         cm = classification_metrics(yte.to_numpy(), proba, pos_label=1)
         row = {
             "fold": wi,
@@ -190,7 +194,7 @@ def train_advisor(
     dir_all = meta["direction"]
     pos_all = pd.Series(np.where(mask & (p >= 0.5), dir_all, 0), index=X.index)
     strat = pos_all * meta["ret_R"] - cost * pos_all.abs()
-    agg_trade = trading_metrics(strat)
+    agg_trade = trading_metrics_R(strat)
     # per-killzone PR-AUC
     per_kz = {}
     for kz in ["SB_London", "SB_AM", "SB_PM"]:
@@ -206,6 +210,14 @@ def train_advisor(
         "oos_trading": agg_trade,
         "per_killzone": per_kz,
         "folds": fold_rows,
+        "dsr": deflated_sharpe(
+            agg_trade.get("sharpe_per_trade", 0.0),
+            n_trials=max(len(fold_rows), 1),
+            skew=0.0,
+            kurt=3.0,
+            n_obs=max(agg_trade.get("n_trades", 1), 1),
+        ),
+        "base_rate_win": float((meta["label"] == 1).mean()) if len(meta) else None,
     }
     save_run_artifact(run_dir, "metrics.json", metrics)
     import joblib

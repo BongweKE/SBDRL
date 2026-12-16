@@ -47,6 +47,42 @@ def _expected_calibration_error(y_true: np.ndarray, p: np.ndarray, n_bins: int =
     return ece
 
 
+def trading_metrics_returns(returns: pd.Series, periods_per_year: int = 252 * 390) -> dict:
+    """Trading metrics for FRACTIONAL per-bar returns (equity = cumprod(1+r))."""
+    return trading_metrics(returns, periods_per_year)
+
+
+def trading_metrics_R(strat_R: pd.Series) -> dict:
+    """Trading metrics when the PnL series is in R-multiples (can be -1, +2, ...).
+
+    Equity = cumulative sum of R (not cumprod(1+r), which breaks at r=-1). Sharpe is per-trade.
+    """
+    s = strat_R.dropna()
+    trades = s[s != 0]
+    wins = trades[trades > 0]
+    losses = trades[trades < 0]
+    cum_R = s.cumsum()
+    peak = cum_R.cummax()
+    dd = cum_R - peak  # in R
+    n = len(trades)
+    hit = len(wins) / n if n else 0.0
+    payoff = (
+        (wins.mean() / abs(losses.mean())) if len(losses) and losses.mean() != 0 else float("inf")
+    )
+    expectancy = trades.mean() if n else 0.0
+    sharpe = float(trades.mean() / trades.std() * np.sqrt(n)) if n > 1 and trades.std() > 0 else 0.0
+    return {
+        "n": int(len(s)),
+        "n_trades": int(n),
+        "cum_R": float(cum_R.iloc[-1]) if len(cum_R) else 0.0,
+        "hit_rate": float(hit),
+        "payoff_ratio": float(payoff),
+        "expectancy_R": float(expectancy),
+        "sharpe_per_trade": sharpe,
+        "max_drawdown_R": float(dd.min()) if len(dd) else 0.0,
+    }
+
+
 def trading_metrics(returns: pd.Series, periods_per_year: int = 252 * 390) -> dict:
     """Expectancy, hit rate, payoff ratio, max drawdown, Sharpe, Sortino from a per-bar return series."""
     r = returns.dropna()
