@@ -217,9 +217,9 @@ __marimo__/
 
 # ===== SBDRL project-specific =====
 # Large / generated data — rebuilt from Hugging Face (h0d4r1/SPX), never committed
-data/
-runs/
-models/
+/data/
+/runs/
+/models/
 *.parquet
 *.feather
 *.csv.gz
@@ -241,5 +241,5 @@ mlruns/
 .ipynb_checkpoints/
 *.ipynb
 # Logs
-logs/
+/logs/
 *.log
