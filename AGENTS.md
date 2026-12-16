@@ -86,7 +86,8 @@ data/  runs/  models/   gitignored — rebuilt from HF / written by runs; never 
 - **Local (this machine):** `.venv` (Python 3.14) for code + tests + commit. Editable install:
   `.venv/bin/pip install -e .`.
 - **Modal:** dedicated `.venv-modal` + `modal setup`; `modal run modal_app/app.py --job ...`. Secrets:
-  `hf-token` (HF read/push). Volumes: `sbdrl-data`, `sbdrl-runs`, `sbdrl-models`, `sbdrl-hf-cache`.
+  `acaicia-llm-secrets` (HF_TOKEN: dataset read + model push). Volumes: `sbdrl-data`, `sbdrl-runs`,
+  `sbdrl-models`, `sbdrl-hf-cache`.
 - **Hugging Face:** dataset `h0d4r1/SPX` (read), model repo `h0d4r1/sbdrl-models` (write, via `hf-token`).
 - **GitHub:** `BongweKE/SBDRL` (origin). CI secrets to set via `scripts/setup_secrets.sh`:
   `HF_TOKEN`, `MODAL_TOKEN` (CI-only; runtime secrets live in Modal/GitHub env, never committed).

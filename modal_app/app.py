@@ -76,7 +76,9 @@ VOLUMES = {
     "/root/.cache/huggingface": modal.Volume.from_name("sbdrl-hf-cache", create_if_missing=True),
 }
 
-SECRETS = [modal.Secret.from_name("hf-token", required=False)]
+# Secrets: acaicia-llm-secrets carries HF_TOKEN (used for HF dataset reads and later model pushes).
+# For a dedicated write token, create one: modal secret create hf-token HF_TOKEN=... --force
+SECRETS = [modal.Secret.from_name("acaicia-llm-secrets")]
 
 app = modal.App(APP_NAME)
 

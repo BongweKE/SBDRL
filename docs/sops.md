@@ -32,7 +32,8 @@ modal run modal_app/app.py --job eval  --run-id <run_id>
   `/runs`=`sbdrl-runs` (run artifacts), `/models`=`sbdrl-models` (weights),
   `/root/.cache/huggingface`=`sbdrl-hf-cache` (so HF downloads happen once per volume lifetime).
   Call `vol.commit()` after writes; `vol.reload()` before cross-container reads.
-- **Secrets**: `modal.Secret.from_name("hf-token")` (HF read + model push). Create with
+- **Secrets**: Modal secret `acaicia-llm-secrets` (carries `HF_TOKEN`) is mounted into the container
+  (HF dataset reads; model pushes later). For a dedicated write token:
   `modal secret create hf-token HF_TOKEN=... --force`. Never commit token values; names only in git.
 - **GPU choice**: T4 $0.60/h, A10G $1.20, **L40S $1.50 (best value)**, A100-40GB $2.40, H100 $3.60.
 - **Cost guardrails**: `timeout` on every function, early checkpointing, `max_inputs`/single-use
