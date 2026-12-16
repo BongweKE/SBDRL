@@ -3,7 +3,10 @@
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
 ## [0.1.0] — 2026-03-30 — Groundwork
-- Repo restructured: legacy scripts/notebooks/app → `archive/legacy/`; new `src/sbdrl/` package
+- Repo restructured: legacy scripts/notebooks/app removed from the tree (kept in **git history** only —
+  recover via `git checkout <pre-groundwork-sha> -- archive/legacy/`; learnings captured in
+  `docs/research/inbox/` + `docs/council/`, so removing them simplified CI/gitleaks with no context loss);
+  new `src/sbdrl/` package
   (config, data, features, labels, models, eval, CLI), `modal_app/`, `tests/`, `docs/`.
 - **Pushed to GitHub:** `main` + `feat/groundwork-v2`, PR #1 opened (CI running). Local history had a
   stray committed `venv/` (1 GB TF `.so`) that blocked any push to the empty remote; stripped with

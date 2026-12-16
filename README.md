@@ -43,7 +43,7 @@ store **UTC** and derive New York killzones via the IANA tz database (DST-safe).
 ## Layout
 
 `src/sbdrl/` package · `modal_app/` Modal app · `tests/` · `docs/` (architecture, ADRs, research
-plan, SOPs, council) · `archive/legacy/` (old Colab scripts). Read `AGENTS.md` first.
+plan, SOPs, council) · git history (pre-groundwork commits; recover via `git checkout <sha> -- git history (pre-groundwork commits)`) (old Colab scripts). Read `AGENTS.md` first.
 
 ## Status
 

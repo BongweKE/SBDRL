@@ -10,7 +10,7 @@ GCS → GitHub (`BongweKE/Hist_Data_SPX`) → HF (`h0d4r1/SPX`), with GitHub rat
 models trapped in ephemeral Colab dirs. No package structure, no tests, no CI.
 
 ## Decision
-- Move all legacy scripts/notebooks/docs/app to `archive/legacy/` (kept for reference, never imported).
+- Move all legacy scripts/notebooks/docs/app to git history (pre-groundwork commits; recover via `git checkout <sha> -- git history (pre-groundwork commits)`) (kept for reference, never imported).
 - New clean layout: `src/sbdrl/` package, `modal_app/`, `tests/`, `docs/`, `scripts/`, `.github/`.
 - **Hugging Face `h0d4r1/SPX` is the single primary data source** (public, apache-2.0); local `data/`
   is a gitignored cache rebuilt by `sbdrl ingest`. GitHub/GCS kept only as legacy fallbacks.
@@ -18,4 +18,4 @@ models trapped in ephemeral Colab dirs. No package structure, no tests, no CI.
 
 ## Consequences
 - Clean, importable, testable code; one data path; reproducible ingest. Legacy behavior is preserved
-  in `archive/legacy/` for comparison but is not part of the build.
+  in git history (pre-groundwork commits; recover via `git checkout <sha> -- git history (pre-groundwork commits)`) for comparison but is not part of the build.

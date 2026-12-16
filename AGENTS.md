@@ -13,7 +13,7 @@ liquidity-sweep + market-structure-shift + fair-value-gap confluence fires, emit
 
 **Model choice (decided, ADR-0002): supervised gradient-boosted trees (LightGBM) on engineered
 microstructure features — NOT end-to-end DRL for signals.** 21 prior DRL runs (see
-`archive/legacy/` and `docs/research/inbox/prior-experiments.md`) were unstable (agent paralysis,
+git history (pre-groundwork commits; recover via `git checkout <sha> -- git history (pre-groundwork commits)`) and `docs/research/inbox/prior-experiments.md`) were unstable (agent paralysis,
 reward hacking, degenerate metrics, no out-of-sample test). DRL survives only as an optional
 bet-sizing meta-layer on frozen GBM signals (`requirements-drl.txt`, research sandbox).
 
@@ -23,7 +23,7 @@ Architecture: `docs/architecture.md`. Decisions: `docs/adrs/`. Research/build pl
 
 ## 2. Current state
 
-- Branch `feat/groundwork-v2`: legacy scripts/notebooks moved to `archive/legacy/`; new package
+- Branch `feat/groundwork-v2`: legacy scripts/notebooks moved to git history (pre-groundwork commits; recover via `git checkout <sha> -- git history (pre-groundwork commits)`); new package
   `src/sbdrl/` (data → features → labels → models → eval → CLI), `modal_app/` for ephemeral
   compute, `tests/`, `docs/`. Root is clean.
 - Data: Hugging Face dataset `h0d4r1/SPX` (public, apache-2.0) — yearly 1-min MT4 CSVs
@@ -43,7 +43,9 @@ docs/             index · architecture · strategy · data · features · model
                   sops · ci-cd · changes · adrs/ (MADR) · council/ (expert-round syntheses) · research/
 scripts/          check_gates.sh · check_adrs.sh · install_hooks.sh · setup_secrets.sh
 .github/          workflows/pr.yml (+ optional gpu-smoke) · CODEOWNERS · PR/issue templates
-archive/legacy/   old Colab scripts, notebooks, ict_project, notes (kept for reference, not imported)
+archive/            (empty in tree — legacy pre-groundwork scripts/notebooks live in git history only,
+                     recover via `git checkout <pre-groundwork-sha> -- archive/legacy/`; learnings in
+                     docs/research/inbox/ + docs/council/)
 data/  runs/  models/   gitignored — rebuilt from HF / written by runs; never commit binaries
 ```
 

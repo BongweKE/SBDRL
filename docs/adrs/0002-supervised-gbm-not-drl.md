@@ -4,7 +4,7 @@
 - **Deciders:** project owner + agent
 
 ## Context
-21 prior end-to-end DRL runs (RPPO+LSTM on a custom gym env, `archive/legacy/`,
+21 prior end-to-end DRL runs (RPPO+LSTM on a custom gym env, git history (pre-groundwork commits; recover via `git checkout <sha> -- git history (pre-groundwork commits)`),
 `docs/research/inbox/prior-experiments.md`) were unstable: agent paralysis (2–13 trades/run),
 reward hacking (flat optimal under cliff penalties), degenerate metrics (Sharpe 0/±160), killzone
 misalignment, in-sample-only eval, no persistent storage, CPU-only training. 2024–2026 evidence

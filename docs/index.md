@@ -25,5 +25,6 @@ Canonical docs for the Silver Bullet ML advisor. Read `AGENTS.md` (repo root) fi
 - [research/](research/) — raw research reports from the groundwork subagents (`research/inbox/`)
 
 ## Archive
-- [archive/](archive/) — superseded docs
-- `../archive/legacy/` — legacy Colab scripts, notebooks, old serving app (reference only, not imported)
+- [archive/](archive/) — superseded docs (empty in tree; legacy pre-groundwork scripts/notebooks live in
+  **git history** only — recover via `git checkout <pre-groundwork-sha> -- archive/legacy/`; their key
+  learnings are captured in `docs/research/inbox/` and `docs/council/`).

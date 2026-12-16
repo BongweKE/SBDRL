@@ -35,7 +35,7 @@ def add_fracdiff_returns(df: pd.DataFrame, window: int = 250, d_step: float = 0.
     df = df.copy()
     logp = np.log(df["Close"]).to_numpy()
     try:
-        from fracdiff.sklearn import FracdiffStat  # type: ignore
+        from fracdiff.sklearn import FracdiffStat
 
         f = FracdiffStat(window=window)
         f.fit(logp.reshape(-1, 1))
@@ -47,7 +47,7 @@ def add_fracdiff_returns(df: pd.DataFrame, window: int = 250, d_step: float = 0.
     # Fallback: fixed-weight FFD with a small grid search on ADF (if statsmodels present)
     best_d, best_p = 1.0, np.inf
     try:
-        from statsmodels.tsa.stattools import adfuller  # type: ignore
+        from statsmodels.tsa.stattools import adfuller
 
         for d in np.arange(0.0, 1.0 + 1e-9, d_step):
             w = _ffd_weights(d, window)

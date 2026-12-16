@@ -4,7 +4,7 @@
 Primary model = **LightGBM** 3-class classifier `{short=-1, flat=0, long=+1}` on engineered features,
 trained only on killzone confluence-event bars. Fallback: XGBoost/CatBoost. Rationale: on tabular
 OHLCV, gradient boosting consistently beats deep nets and pure DRL (PPO/SAC) for entry signals —
-stability, sample efficiency, no reward hacking. The 21 legacy DRL runs (`archive/legacy/`,
+stability, sample efficiency, no reward hacking. The 21 legacy DRL runs (git history (pre-groundwork commits; recover via `git checkout <sha> -- git history (pre-groundwork commits)`),
 `docs/research/inbox/prior-experiments.md`) are the textbook instability signature (paralysis,
 reward cliffs, degenerate Sharpe, no OOS). End-to-end DRL stays available in
 `requirements-drl.txt` as a research sandbox, e.g. a small PPO/SAC **meta-labeler for bet-sizing**

@@ -6,7 +6,6 @@ description = "SBDRL secret scanning"
   description = "ignore test fixtures / docs examples"
   paths = [
     '''docs/''',
-    '''archive/''',
     '''tests/''',
   ]
 
