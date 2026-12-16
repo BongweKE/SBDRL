@@ -48,7 +48,7 @@ class ConformalAdvisor:
         # classes assumed sorted [-1, 0, 1] -> indices 0,1,2
         class_index = {c: i for i, c in enumerate([-1, 0, 1])}
         scores: list[float] = []
-        for p, y in zip(proba_cal, y_true):
+        for p, y in zip(proba_cal, y_true, strict=False):
             yi = class_index[int(y)]
             scores.append(1.0 - p[yi])
         scores_arr = np.array(scores)

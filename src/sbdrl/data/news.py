@@ -33,7 +33,7 @@ def add_news_flags(
         ev_names = events["news"].to_numpy()
         # vectorised: for each event, mark the bar window
         idx = df.index
-        for t, name in zip(ev_times, ev_names):
+        for t, name in zip(ev_times, ev_names, strict=False):
             lo = t - pd.Timedelta(minutes=before_min)
             hi = t + pd.Timedelta(minutes=after_min)
             mask = (idx >= lo) & (idx <= hi)
