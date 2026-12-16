@@ -149,7 +149,6 @@ def train_advisor(
         y3_cal = np.where(cal_true == 1, 1, -1)
         conformal.fit(proba3_cal, y3_cal)
         proba3_te = np.stack([1 - proba, np.full_like(proba, 1e-6), proba], axis=1)
-        sets = conformal.predict_set(proba3_te)
         decide = conformal.decide(proba3_te)
         # record OOS
         oos_proba[te_mask] = proba
