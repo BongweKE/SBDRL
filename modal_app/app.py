@@ -31,6 +31,11 @@ import modal
 
 APP_NAME = "sbdrl"
 REPO_ROOT = Path(__file__).resolve().parents[1]  # .../SBDRL — anchor, never CWD (ROUND5 MEDIUM-10)
+# Inside the Modal container app.py is mounted at /root/app.py (REPO_ROOT would be "/"),
+# so the pinned requirements file is baked into the image at this path (see _image) and we
+# prefer it there; locally we read it from the repo root.
+_REQ_FILE_IN_IMAGE = Path("/root/requirements-modal.txt")
+REQ_FILE = _REQ_FILE_IN_IMAGE if _REQ_FILE_IN_IMAGE.exists() else REPO_ROOT / "requirements-modal.txt"
 
 # ---- HF dataset pin (ROUND5 infra-ci HIGH-4) ---------------------------------
 # All Modal data pulls go through this exact revision — the full sha recorded in
@@ -69,7 +74,7 @@ def _pinned_requirements() -> dict[str, list[str]]:
 
     sections: dict[str, list[str]] = {}
     current = "misc"
-    for raw in (REPO_ROOT / "requirements-modal.txt").read_text().splitlines():
+    for raw in REQ_FILE.read_text().splitlines():
         m = re.match(r"#\s*---\s*([\w-]+)\s*---", raw)
         if m:
             current = m.group(1)
@@ -94,6 +99,7 @@ def _image(extra_pips: list[str]) -> modal.Image:
         modal.Image.debian_slim(python_version="3.12")
         .pip_install(*CORE_PIPS, *extra_pips)
         .env({"PYTHONPATH": "/root/src"})
+        .add_local_file(str(REQ_FILE), str(_REQ_FILE_IN_IMAGE))
         .add_local_dir(str(REPO_ROOT / "src"), "/root/src")  # ship the sbdrl package
     )
 
