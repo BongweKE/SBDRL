@@ -17,3 +17,4 @@ Write one for: new dependency, data/model contract change, security/auth, infra 
 - [0006](0006-run-and-model-versioning.md) — Run dirs + HF Hub model registry + model cards
 - [0007](0007-walkforward-eval-protocol.md) — Walk-forward + purged/embargoed eval; PBO/DSR; no lookahead
 - [0008](0008-cicd-adr-docs-conventions.md) — CI/CD, ADR, docs, secrets, hooks conventions
+- [0009](0009-leak-fixes-and-confluence-spec.md) — P0 leak fixes (causal pivots/OB, HTF asof-join, FFD orientation, WFO embargo) + Silver Bullet confluence spec

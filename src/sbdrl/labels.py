@@ -1,68 +1,168 @@
-"""Supervision labels for the Silver Bullet advisor.
+"""Supervision labels for the Silver Bullet advisor (v2 — see ADR-0009).
 
-Confluence event = liquidity sweep + market structure shift + FVG, all in the same
-direction, inside a killzone. Label each event with the triple-barrier method
-(Lopez de Prado): TP at the Draw on Liquidity / R-multiple, SL beyond the sweep
-extreme (vol-scaled), vertical barrier = killzone end / N bars. Records MFE/MAE in R.
-No lookahead: only bars strictly after the event bar are used.
+Confluence event = liquidity sweep -> MSS -> FVG, **strictly in that causal order**
+(``idx_sweep < idx_mss < idx_fvg``), all inside the killzone and within
+``ConfluenceConfig.window`` bars (default 30). The event is anchored at the FVG bar;
+the **entry** is the first subsequent retrace into the FVG zone within
+``retrace_bars`` bars (ICT: "price returns into the FVG — that is the entry").
+
+Exact fill rule (entry_mode="fvg_retrace"): for a bullish FVG with zone [bot, top] formed
+at bar t, the entry bar is the first j in (t, t+retrace_bars] with ``Low[j] <= top``
+(price retraced into the gap); the fill price is ``entry = min(Close[j], top)`` — at the
+close if the bar closed inside the gap, otherwise at the zone edge (limit fill at top).
+Bearish mirrored: first j with ``High[j] >= bot``, ``entry = max(Close[j], bot)``.
+If no retrace occurs within ``retrace_bars``, no event is taken. entry_mode="fvg_bar"
+keeps the v2 behaviour (entry = close of the FVG bar).
+
+Label each event with the triple-barrier method (Lopez de Prado) — default TP at 2R,
+SL at 1xATR, vertical = ``BarrierConfig.vertical_bars`` bars. Variants (ROUND5 P0-5):
+``sl_mode="sweep_extreme"`` (SL beyond the swept extreme) and
+``tp_mode="dol"`` (TP at the opposing draw-on-liquidity, see features/ict.py
+``draw_on_liquidity_levels``). No lookahead: only bars strictly after the entry bar are
+used for the barriers.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import numpy as np
 import pandas as pd
 
+from sbdrl.config import BarrierConfig, ConfluenceConfig
 
-@dataclass(frozen=True)
-class BarrierConfig:
-    tp_r: float = 2.0  # take-profit at entry + tp_r * risk
-    sl_atr_mult: float = 1.0  # stop-loss at entry - sl_atr_mult * ATR (per direction)
-    vertical_bars: int = 60  # vertical barrier (max holding period in bars)
+__all__ = ["BarrierConfig", "ConfluenceConfig", "find_confluence_events", "triple_barrier_label"]
+
+KILLZONE_COLS = ("SB_London", "SB_AM", "SB_PM")
 
 
 def find_confluence_events(
     df: pd.DataFrame,
     killzone_col: str = "In_SB_Window",
-    window: int = 30,
-    min_separation: int = 10,
+    window: int | None = None,
+    min_separation: int | None = None,
+    entry_mode: str | None = None,
+    retrace_bars: int | None = None,
+    require_killzone_members: bool | None = None,
+    cfg: ConfluenceConfig | None = None,
 ) -> pd.DataFrame:
-    """Windowed confluence events (v2).
+    """Confluence events with strict causal order sweep < MSS < FVG inside the killzone.
 
-    An event fires at a **FVG bar** ``t`` inside a killzone when, within the preceding ``window``
-    bars, there is a liquidity sweep, an MSS, and an FVG all in the same direction:
-      - bull (+1): sweep_SSL & MSS_up & fvg_bull
-      - bear (-1): sweep_BSL & MSS_down & fvg_bear
-    ``min_separation`` suppresses duplicate events closer than that many bars.
-    (v1 was same-bar only and produced 0 events on real data — see council ROUND2.)
+    For a FVG bar ``t`` inside the killzone, direction bull (+1) requires a sell-side
+    sweep (``sweep_SSL``) at bar ``s`` and an ``MSS_up`` at bar ``m`` with
+    ``s < m < t``, all within ``window`` bars of ``t`` and (optionally) inside the
+    killzone themselves. Bear (-1) mirrored with ``sweep_BSL`` / ``MSS_down`` / ``fvg_bear``.
+
+    Returns a frame indexed by the ENTRY time with columns:
+    direction, sweep_time, mss_time, fvg_time, entry_time, entry_price, killzone.
+    ``min_separation`` suppresses events closer than that many bars (first of a cluster
+    is kept and recorded).
     """
+    cfg = cfg or ConfluenceConfig()
+    window = cfg.window if window is None else int(window)
+    min_separation = cfg.min_separation if min_separation is None else int(min_separation)
+    entry_mode = cfg.entry_mode if entry_mode is None else entry_mode
+    retrace_bars = cfg.retrace_bars if retrace_bars is None else int(retrace_bars)
+    if require_killzone_members is None:
+        require_killzone_members = cfg.require_killzone_members
+
     req = ["sweep_BSL", "sweep_SSL", "MSS_up", "MSS_down", "fvg_bull", "fvg_bear"]
+    if entry_mode == "fvg_retrace":
+        req += ["fvg_bull_bot", "fvg_bull_top", "fvg_bear_bot", "fvg_bear_top"]
     missing = [c for c in req if c not in df.columns]
     if missing:
         raise KeyError(f"missing detector columns: {missing}")
+    if entry_mode not in ("fvg_retrace", "fvg_bar"):
+        raise ValueError(f"unknown entry_mode {entry_mode!r}")
     in_kz = (
-        df[killzone_col].astype(bool)
+        df[killzone_col].astype(bool).to_numpy()
         if killzone_col in df.columns
-        else pd.Series(True, index=df.index)
+        else np.ones(len(df), dtype=bool)
     )
+    n = len(df)
+    pos = np.arange(n)
+    high = df["High"].to_numpy()
+    low = df["Low"].to_numpy()
+    close = df["Close"].to_numpy()
+    kz_name = np.full(n, "", dtype=object)
+    for col in KILLZONE_COLS:
+        if col in df.columns:
+            kz_name[df[col].to_numpy() == 1] = col
 
-    def any_win(col: str) -> pd.Series:
-        return df[col].rolling(window, min_periods=1).max()
-
-    bull = in_kz & (df["fvg_bull"] == 1) & (any_win("sweep_SSL") == 1) & (any_win("MSS_up") == 1)
-    bear = in_kz & (df["fvg_bear"] == 1) & (any_win("sweep_BSL") == 1) & (any_win("MSS_down") == 1)
-    event = (bull | bear).to_numpy()
-    direction = np.where(bull.to_numpy(), 1, np.where(bear.to_numpy(), -1, 0))
-    keep = np.ones(len(df), dtype=bool)
+    specs = [
+        (+1, "sweep_SSL", "MSS_up", "fvg_bull", "fvg_bull_bot", "fvg_bull_top"),
+        (-1, "sweep_BSL", "MSS_down", "fvg_bear", "fvg_bear_bot", "fvg_bear_top"),
+    ]
+    events: list[dict] = []
+    for direction, sweep_col, mss_col, fvg_col, bot_col, top_col in specs:
+        sweep_pos = pos[df[sweep_col].to_numpy() == 1]
+        mss_pos = pos[df[mss_col].to_numpy() == 1]
+        fvg_pos = pos[df[fvg_col].to_numpy() == 1]
+        for t in fvg_pos:
+            if not in_kz[t]:
+                continue
+            mi = np.searchsorted(mss_pos, t, side="left") - 1  # last MSS strictly before t
+            if mi < 0:
+                continue
+            m = int(mss_pos[mi])
+            si = np.searchsorted(sweep_pos, m, side="left") - 1  # last sweep strictly before m
+            if si < 0:
+                continue
+            s = int(sweep_pos[si])
+            if t - s >= window:  # all three strictly inside the `window`-bar span
+                continue
+            if require_killzone_members and not (in_kz[s] and in_kz[m]):
+                continue
+            bot, top = df[bot_col].iloc[t], df[top_col].iloc[t]
+            if pd.isna(bot) or pd.isna(top):
+                continue
+            if entry_mode == "fvg_retrace":
+                entry_pos, entry_price = -1, np.nan
+                hi = min(t + retrace_bars, n - 1)
+                for j in range(t + 1, hi + 1):
+                    if direction == 1 and low[j] <= top:  # retrace down into bullish gap
+                        entry_pos, entry_price = j, min(close[j], top)
+                        break
+                    if direction == -1 and high[j] >= bot:  # retrace up into bearish gap
+                        entry_pos, entry_price = j, max(close[j], bot)
+                        break
+                if entry_pos < 0:
+                    continue  # no retrace into the FVG within retrace_bars -> no trade
+            else:  # fvg_bar: entry at the close of the FVG bar
+                entry_pos, entry_price = t, close[t]
+            events.append(
+                {
+                    "entry_pos": entry_pos,
+                    "direction": direction,
+                    "sweep_time": df.index[s],
+                    "mss_time": df.index[m],
+                    "fvg_time": df.index[t],
+                    "entry_time": df.index[entry_pos],
+                    "entry_price": float(entry_price),
+                    "killzone": str(kz_name[t]),
+                }
+            )
+    if not events:
+        cols = [
+            "direction",
+            "sweep_time",
+            "mss_time",
+            "fvg_time",
+            "entry_time",
+            "entry_price",
+            "killzone",
+        ]
+        return pd.DataFrame(columns=cols, index=pd.DatetimeIndex([], name="event_time"))
+    ev = pd.DataFrame(events).sort_values("entry_pos")
+    # min_separation: keep the first event of each cluster (recorded, deterministic)
+    keep = np.ones(len(ev), dtype=bool)
     last = -(10**9)
-    for i in range(len(df)):
-        if event[i] and (i - last) < min_separation:
+    for i, ep in enumerate(ev["entry_pos"].to_numpy()):
+        if ep - last < min_separation:
             keep[i] = False
-        if event[i]:
-            last = i
-    idx = np.where(event & keep)[0]
-    return pd.DataFrame({"direction": direction[idx].astype("int8")}, index=df.index[idx])
+        else:
+            last = ep
+    ev = ev[keep]
+    ev = ev.set_index(pd.DatetimeIndex(ev["entry_time"], name="event_time"))
+    return ev.drop(columns=["entry_pos"])
 
 
 def triple_barrier_label(
@@ -70,11 +170,20 @@ def triple_barrier_label(
     events: pd.DataFrame,
     atr: pd.Series,
     cfg: BarrierConfig | None = None,
+    dol: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Label each confluence event with the triple-barrier outcome.
 
-    Returns a frame indexed by event time with: direction, label (1 win / -1 loss / 0 vertical),
-    ret_R (R-multiple outcome), mfe_R, mae_R, bars_held, exit_time.
+    Entry = ``events["entry_price"]`` when present (retrace fill), else the close of the
+    event bar. SL per ``cfg.sl_mode`` ("atr": entry -/+ sl_atr_mult*ATR; "sweep_extreme":
+    the swept extreme at the sweep bar). TP per ``cfg.tp_mode`` ("2R": entry +/- tp_r*risk;
+    "dol": opposing draw-on-liquidity level at the entry bar, falling back to 2R when no
+    DoL exists on that side). Vertical barrier = ``cfg.vertical_bars`` bars after entry.
+    Only bars strictly after the entry bar are used (no lookahead).
+
+    Returns a frame indexed by event (entry) time with: direction, label (1 win / -1 loss /
+    0 vertical), ret_R, mfe_R, mae_R, bars_held, exit_time, entry_price, killzone,
+    sl_source, tp_source.
     """
     cfg = cfg or BarrierConfig()
     high = df["High"].to_numpy()
@@ -83,18 +192,54 @@ def triple_barrier_label(
     atr_v = atr.to_numpy()
     idx = df.index
     n = len(df)
+    has_entry_price = "entry_price" in events.columns
+    has_sweep_time = "sweep_time" in events.columns
+    has_kz = "killzone" in events.columns
+    dol_buy = dol["dol_buy"].to_numpy() if dol is not None and "dol_buy" in dol else None
+    dol_sell = dol["dol_sell"].to_numpy() if dol is not None and "dol_sell" in dol else None
 
     rows = []
-    for t, direction in events["direction"].items():
+    for t, row in events.iterrows():
+        direction = int(row["direction"])
         i = df.index.get_loc(t)
-        entry = close[i]
-        risk = cfg.sl_atr_mult * (atr_v[i] if not np.isnan(atr_v[i]) else (high[i] - low[i]))
+        entry = (
+            float(row["entry_price"])
+            if has_entry_price and not pd.isna(row["entry_price"])
+            else close[i]
+        )
+        # --- SL ---
+        if cfg.sl_mode == "sweep_extreme" and has_sweep_time:
+            s = df.index.get_loc(row["sweep_time"])
+            sl_price = low[s] if direction == 1 else high[s]  # swept extreme
+            risk = abs(entry - sl_price)
+            sl_source = "sweep_extreme"
+        else:
+            risk = cfg.sl_atr_mult * (atr_v[i] if not np.isnan(atr_v[i]) else (high[i] - low[i]))
+            sl_price = entry - risk if direction == 1 else entry + risk
+            sl_source = "atr"
         if risk <= 0 or np.isnan(risk):
             continue
-        if direction == 1:  # long
-            tp, sl = entry + cfg.tp_r * risk, entry - risk
-        else:  # short
-            tp, sl = entry - cfg.tp_r * risk, entry + risk
+        # --- TP ---
+        tp_source = "2R"
+        tp_price = None
+        if cfg.tp_mode == "dol":
+            level = None
+            if direction == 1 and dol_buy is not None:
+                level = dol_buy[i]
+            elif direction == -1 and dol_sell is not None:
+                level = dol_sell[i]
+            if (
+                level is not None
+                and not np.isnan(level)
+                and ((level > entry) if direction == 1 else (level < entry))
+            ):
+                tp_price = float(level)
+                tp_source = "dol"
+            else:
+                tp_source = "2R_fallback"  # no opposing DoL on that side -> fixed 2R
+        if tp_price is None:
+            tp_price = entry + cfg.tp_r * risk if direction == 1 else entry - cfg.tp_r * risk
+        tp, sl = tp_price, sl_price
         end = min(i + 1 + cfg.vertical_bars, n)
         label, ret_R, mfe, mae, held = 0, 0.0, 0.0, 0.0, cfg.vertical_bars
         for j in range(i + 1, end):
@@ -106,7 +251,11 @@ def triple_barrier_label(
                 label, ret_R, held = -1, -1.0, j - i
                 break
             if hit_tp and not hit_sl:
-                label, ret_R, held = 1, cfg.tp_r, j - i
+                label, held = 1, j - i
+                if tp_source == "dol":
+                    ret_R = (tp - entry) / risk if direction == 1 else (entry - tp) / risk
+                else:
+                    ret_R = cfg.tp_r  # exact 2R (or configured R-multiple)
                 break
             if hit_tp and hit_sl:  # ambiguous same-bar: conservative SL
                 label, ret_R, held = -1, -1.0, j - i
@@ -121,9 +270,25 @@ def triple_barrier_label(
                 "mae_R": mae,
                 "bars_held": held,
                 "exit_time": idx[min(i + held, n - 1)],
+                "entry_price": entry,
+                "killzone": row["killzone"] if has_kz else "",
+                "sl_source": sl_source,
+                "tp_source": tp_source,
             }
         )
-    cols = ["direction", "label", "ret_R", "mfe_R", "mae_R", "bars_held", "exit_time"]
+    cols = [
+        "direction",
+        "label",
+        "ret_R",
+        "mfe_R",
+        "mae_R",
+        "bars_held",
+        "exit_time",
+        "entry_price",
+        "killzone",
+        "sl_source",
+        "tp_source",
+    ]
     if not rows:
         return pd.DataFrame(columns=cols, index=pd.DatetimeIndex([], name="event_time"))
     return pd.DataFrame(rows).set_index("event_time")

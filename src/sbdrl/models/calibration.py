@@ -13,24 +13,45 @@ import numpy as np
 from sklearn.isotonic import IsotonicRegression
 
 
+def fit_calibrator(y_true: np.ndarray, proba: np.ndarray, method: str = "isotonic"):
+    """Fit a probability calibrator on (y_true, proba) and return the fitted object.
+
+    Fit this ONLY on a held-out (purged/embargoed) slice — fitting on the model's own
+    training data makes cal_brier=0 in-sample (ROUND5 P0-4 leak).
+    """
+    p = proba[:, -1] if proba.ndim == 2 else proba
+    if method == "isotonic":
+        ir = IsotonicRegression(out_of_bounds="clip")
+        ir.fit(p, y_true)
+        return ir
+    from sklearn.linear_model import LogisticRegression
+
+    lr = LogisticRegression()
+    lr.fit(p.reshape(-1, 1), y_true)
+    return lr
+
+
+def apply_calibrator(calibrator, proba: np.ndarray) -> np.ndarray:
+    """Apply a fitted calibrator to new (held-out) probabilities."""
+    p = proba[:, -1] if proba.ndim == 2 else proba
+    if hasattr(calibrator, "predict_proba"):
+        return calibrator.predict_proba(p.reshape(-1, 1))[:, 1]
+    return calibrator.predict(p)
+
+
 def calibrate_probabilities(
     y_true: np.ndarray, proba: np.ndarray, method: str = "isotonic"
 ) -> tuple[np.ndarray, dict]:
-    """Fit isotonic (or sigmoid) calibration on (y_true, proba) and return calibrated proba + stats."""
-    # binary view per class is overkill here; calibrate the positive (trade) prob for the chosen direction
-    if method == "isotonic":
-        ir = IsotonicRegression(out_of_bounds="clip")
-        p = proba[:, -1] if proba.ndim == 2 else proba
-        ir.fit(p, y_true)
-        cal = ir.predict(p)
-    else:
-        from sklearn.linear_model import LogisticRegression
+    """Fit on (y_true, proba) and score on the SAME data — only for smoke tests.
 
-        p = proba[:, -1] if proba.ndim == 2 else proba
-        lr = LogisticRegression().fit(p.reshape(-1, 1), y_true)
-        cal = lr.predict_proba(p.reshape(-1, 1))[:, 1]
+    For honest metrics use fit_calibrator on a held-out slice + apply_calibrator elsewhere
+    and compute Brier there (see train.py).
+    """
+    p = proba[:, -1] if proba.ndim == 2 else proba
+    calibrator = fit_calibrator(y_true, p, method)
+    cal = apply_calibrator(calibrator, p)
     brier = float(np.mean((cal - y_true) ** 2))
-    return cal, {"method": method, "brier": brier}
+    return cal, {"method": method, "brier": brier, "in_sample": True}
 
 
 @dataclass

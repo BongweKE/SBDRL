@@ -1,34 +1,80 @@
 # Features
 
-All features are computed on **closed bars only** (no lookahead). HTF context uses
-`resample(closed='left', label='left').shift(1)` so bar `t` only sees HTF bars that closed before `t`.
+All features are computed on **closed bars only** — no lookahead, enforced by
+future-mutation tests (`tests/test_features.py::test_future_mutation_no_lookahead_all_features`:
+mutate all bars after `T`, every feature at bars `<= T` must be bit-identical).
+
+## Causality contract (ADR-0009)
+- Swing pivots are **causal**: `detect_swings` computes the centered fractal pivot at bar
+  `i` but returns it `shift(swing_n)` — a pivot at bar `i` is only *confirmed* (and usable) at
+  `t >= i + swing_n`. `detect_mss` ffills only these confirmed pivots.
+- Order blocks are flagged at the **displacement bar** via `shift(1)` — never `shift(-1)`.
+- HTF context uses `resample(closed='left', label='left').shift(1)` then **`merge_asof`**
+  (backward) onto the 1-min index, so HTF columns are populated on ~100% of bars (the old
+  exact-index `join` left them ~93–99% NaN). HTF bins with no underlying bars (overnight /
+  weekend gaps) are dropped before the merge.
+- FFD (`frac_ret`) uses `np.convolve(series, w)` — weights `w[0]=1` on the **current** bar,
+  decaying into the past — with the order `d` **pinned** in config (`fracdiff_d=0.4`), no
+  full-sample ADF grid search. (The old code convolved with `w[::-1]`, i.e. time-mirrored.)
 
 ## Groups (src/sbdrl/features/)
 1. **Temporal / killzones** (`data/sessions.py`): `SB_London/SB_AM/SB_PM`, `In_SB_Window`,
    `Session_Asian/London/NY`, `Time_sin/cos`, `Minute_of_day`, `Day_of_week`, `Is_Monday/Friday`.
-2. **News** (`data/news.py`): `News_Impact`, `News_High_Impact`.
-3. **ICT / SMC detectors** (`features/ict.py`):
-   - `fvg_bull/bear` + zone bounds + `fvg_size` — 3-candle imbalance.
-   - `swing_high/swing_low` — rolling `swing_n`-bar fractal pivots (liquidity pools).
-   - `MSS_up/MSS_down/MSS` — close beyond last swing + displacement > k·ATR.
-   - `sweep_BSL/sweep_SSL` — wick beyond pool, close back inside.
-   - `OB_bull/OB_bear` — last opposite candle before strong displacement.
-   - Derived (research-plan week 2): distance-to-DoL, premium/discount, equal-highs/lows pools,
-     session/prev-day/week H-L, FVG age & mitigation.
+2. **News** (`data/news.py`): `News_Impact`, `News_High_Impact`. **Known dead**: all 108
+   events in `news.csv` are stamped 08:30 NY and only NFP/CPI/PPI appear, so the
+   08:15–09:00 window never overlaps a killzone → both columns are constant 0 on every
+   confluence event. Scheduling fix (per-event real release times, FOMC 14:00, scheduled-event
+   features) is a later task (ROUND5 P0-6); do not read edge from these columns.
+3. **ICT / SMC detectors** (`features/ict.py):
+   - `fvg_bull/bear` + zone bounds + `fvg_size` — 3-candle imbalance (vectorised).
+   - `swing_high/swing_low` — causal confirmed fractal pivots (see causality contract).
+   - `MSS_up/MSS_down/MSS` + `BOS_up/BOS_down` + `trend` — trend state machine from the last two
+     confirmed pivot pairs (HH+HL → +1, LL+LH → −1, carried forward); MSS = **counter-trend**
+     break with displacement > k·ATR (CHoCH), BOS = with-trend break. Raw pivot breaks without
+     trend state over-fire and dilute the confluence (ROUND5 P0-5).
+   - `sweep_BSL/sweep_SSL` — wick beyond the prev-day pool, close back inside.
+   - `OB_bull/OB_bear` — last opposite candle before a strong displacement, flagged causally.
+   - `dol_buy/dol_sell` — opposing draw-on-liquidity levels: min/max of prev-day, prev-ISO-week
+     and current-session H/L strictly beyond price (TP-at-DoL label variant). Equal-high/low
+     clusters, NWOG/NDOG and HTF-FVG pools are week-2 refinements.
 4. **Microstructure** (`features/microstructure.py`): `ATR`, `range`, `range_atr_ratio`, `body`,
-   `body_ratio`, `upper/lower_wick`, `wick_ratio`, `ret_1/5/15/60`, `vol_20/60`, `illiq_amihud`,
-   `roll_spread`, `ofi` (volume-weighted sign), `vwap_dev`.
+   `body_ratio`, `upper/lower_wick`, `wick_ratio`, `ret_1/5/15/60`, `vol_20/60`, `roll_spread`.
+   **Volume block gated OFF** (`FeatureConfig.enable_volume_features=False`): `illiq_amihud`,
+   `ofi`, `vwap_dev` are NaN on every bar of h0d4r1/SPX (CFD `Volume=0`) — dead columns; flip
+   the flag on only with a volume-bearing source (e.g. ES futures).
 5. **HTF context** (`features/temporal.py`): for 15m/1h/4h/1D — `htf_<tf>_open/high/low/close`,
-   `htf_<tf>_ret` (shifted, lookahead-safe).
-6. **Fractional differentiation** (`features/temporal.py`): `frac_ret` (FFD via `fracdiff` package,
-   else fixed-weight FFD with grid-searched d on ADF), `frac_d`.
+   `htf_<tf>_ret` (merge_asof on shifted closed HTF bars, ~100% populated, lookahead-safe).
+6. **Fractional differentiation** (`features/temporal.py`): `frac_ret` (fixed-weight FFD, causal
+   orientation, `d` pinned by config), `frac_d`.
 
-## Confluence event (label trigger)
-`labels.find_confluence_events`: inside a killzone, `sweep_SSL & MSS_up & fvg_bull` → long (+1);
-`sweep_BSL & MSS_down & fvg_bear` → short (−1). These events are the supervised training examples.
+## Confluence event (label trigger) — ADR-0009
+`labels.find_confluence_events` with `ConfluenceConfig` (config.py, single source of truth —
+the old 30-vs-60 `window` drift between `pipeline.py` and `cli.py` is gone):
+- strict causal order **`idx_sweep < idx_mss < idx_fvg`**, all inside the killzone and within
+  `window` bars (default 30; ICT setups complete in minutes → 15–30);
+- bull (+1): `sweep_SSL` → `MSS_up` → `fvg_bull`; bear (−1): `sweep_BSL` → `MSS_down` → `fvg_bear`;
+- **entry on retrace into the FVG** (`entry_mode="fvg_retrace"`, default): first bar `j` within
+  `retrace_bars` (default 10) after the FVG bar whose wick enters the zone
+  (`Low[j] <= top` bull / `High[j] >= bot` bear); fill = `min(Close[j], top)` bull
+  (zone edge if the bar closed above), `max(Close[j], bot)` bear. `entry_mode="fvg_bar"` keeps
+  the old FVG-bar-close entry. Events are indexed at the **entry** time and carry
+  `sweep_time/mss_time/fvg_time/entry_price/killzone`.
+- `min_separation` (default 10) keeps the first event of a cluster.
+
+## Labels (`labels.py`)
+Triple barrier from the entry bar (only bars strictly after entry): default **TP = 2R**,
+**SL = 1×ATR**, vertical = `BarrierConfig.vertical_bars` = 60 bars. Variants behind config
+flags: `sl_mode="sweep_extreme"` (SL beyond the swept extreme) and `tp_mode="dol"` (TP at the
+opposing DoL, `2R_fallback` when no DoL on that side). Labels record `ret_R` (trade-signed),
+`mfe_R/mae_R`, `bars_held`, `entry_price`, `killzone`, `sl_source`, `tp_source`.
+
+## Training features
+`train.select_feature_cols` drops **exact-name** price levels (`Open/High/Low/Close/Volume/ATR`,
+swing/fvg-zone/pool/DoL levels, `htf_*_open/high/low/close`) — the old substring drop `"atr"`
+also killed `range_atr_ratio`, which now survives.
 
 ## Engineering notes
-- Vectorised pandas/numpy; detectors are pure functions of OHLCV (unit-tested with known answers).
-- Feature matrix cached to `data/processed/features.parquet`; training reads it, never re-derives.
-- SHAP (week 3) verifies features behave as ICT theory says (e.g. distance-to-DoL, FVG size matter).
-- Drop features that only help in-sample (week 5 overfitting audit).
+- Detectors are pure functions of OHLCV, unit-tested with known answers + future-mutation
+  leak tests; feature matrix cached to `data/processed/features.parquet`.
+- SHAP (week 3+) verifies features behave as ICT theory says; drop features that only help
+  in-sample (week 5 overfitting audit).

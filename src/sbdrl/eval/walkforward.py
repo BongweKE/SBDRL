@@ -25,16 +25,27 @@ def anchored_walk_forward(
     train_size: pd.Timedelta,
     test_size: pd.Timedelta,
     step: pd.Timedelta,
+    embargo: pd.Timedelta = pd.Timedelta(0),
 ) -> list[WFWindow]:
-    """Anchored (expanding) walk-forward windows over a datetime index."""
+    """Anchored (expanding) walk-forward windows over a datetime index.
+
+    ``embargo`` is the gap between ``train_end`` and ``test_start``: labels carry a
+    vertical horizon (``BarrierConfig.vertical_bars`` = 60 one-minute bars), so train
+    events near the boundary would otherwise have outcomes computed from test bars.
+    Pass ``embargo=pd.Timedelta(minutes=cfg.walkforward.embargo_bars)`` (ROUND5 P0-1):
+    the test window starts at ``train_end + embargo`` and spans ``test_size``.
+    """
+    if embargo < pd.Timedelta(0):
+        raise ValueError("embargo must be >= 0")
     windows: list[WFWindow] = []
     start = index[0]
     while True:
         tr_end = start + train_size
-        te_end = tr_end + test_size
+        te_start = tr_end + embargo
+        te_end = te_start + test_size
         if te_end > index[-1]:
             break
-        windows.append(WFWindow(start, tr_end, tr_end, te_end))
+        windows.append(WFWindow(start, tr_end, te_start, te_end))
         start = start + step
     return windows
 

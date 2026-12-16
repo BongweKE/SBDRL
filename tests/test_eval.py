@@ -23,6 +23,44 @@ def test_anchored_walk_forward_count():
         assert w.train_start < w.train_end <= w.test_start < w.test_end
 
 
+def test_walk_forward_embargo_gap():
+    # ROUND5 P0-1: the WFO must leave an embargo between train_end and test_start that
+    # covers the label vertical horizon (60 bars), else train events near the boundary have
+    # outcomes computed from test bars. Default embargo is 0 only for explicit opt-out.
+    idx = pd.date_range("2021-01-01", periods=365 * 24 * 60, freq="1min", tz="UTC")
+    embargo = pd.Timedelta(minutes=60)  # = BarrierConfig.vertical_bars one-minute bars
+    ws = anchored_walk_forward(
+        idx,
+        train_size=pd.Timedelta(days=200),
+        test_size=pd.Timedelta(days=30),
+        step=pd.Timedelta(days=30),
+        embargo=embargo,
+    )
+    assert len(ws) >= 1
+    for w in ws:
+        # the embargo gap is real: test starts strictly after train_end + embargo
+        assert w.train_end + embargo <= w.test_start
+        assert w.test_start < w.test_end
+    # zero embargo keeps the old contiguous behaviour
+    ws0 = anchored_walk_forward(
+        idx,
+        train_size=pd.Timedelta(days=200),
+        test_size=pd.Timedelta(days=30),
+        step=pd.Timedelta(days=30),
+        embargo=pd.Timedelta(0),
+    )
+    for w in ws0:
+        assert w.train_end <= w.test_start
+    with np.testing.assert_raises(ValueError):
+        anchored_walk_forward(
+            idx,
+            train_size=pd.Timedelta(days=200),
+            test_size=pd.Timedelta(days=30),
+            step=pd.Timedelta(days=30),
+            embargo=pd.Timedelta(days=-1),
+        )
+
+
 def test_purged_folds_disjoint_with_embargo():
     folds = purged_embargoed_folds(100, k=5, embargo=5)
     assert len(folds) == 5
