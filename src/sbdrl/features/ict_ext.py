@@ -122,6 +122,7 @@ def add_dol_map(df: pd.DataFrame, atr: pd.Series, fcfg: FeatureConfig) -> pd.Dat
     base = draw_on_liquidity_levels(df)
     close = df["Close"]
     a = atr.to_numpy(dtype=float)
+    a = np.where(np.isfinite(a) & (a > 0), a, np.nan)  # ATR==0 -> NaN, never inf
     c = close.to_numpy(dtype=float)
 
     # ---- equal high/low clusters (confirmed swing pivots only — causal) ----
@@ -217,6 +218,7 @@ def add_fvg_metrics(df: pd.DataFrame, atr: pd.Series, max_age: int = 200) -> pd.
     """
     pos = np.arange(len(df))
     a = atr.to_numpy(dtype=float)
+    a = np.where(np.isfinite(a) & (a > 0), a, np.nan)  # ATR==0 -> NaN, never inf
     out = pd.DataFrame(index=df.index)
     last_f: dict[str, np.ndarray] = {}
     sides = [
@@ -276,6 +278,7 @@ def add_mss_features(df: pd.DataFrame, atr: pd.Series, k: float = 1.0) -> pd.Dat
     """
     pos = np.arange(len(df))
     a = atr.to_numpy(dtype=float)
+    a = np.where(np.isfinite(a) & (a > 0), a, np.nan)  # ATR==0 -> NaN, never inf
     close = df["Close"].to_numpy(dtype=float)
     last_high = df["swing_high"].ffill().to_numpy(dtype=float)
     last_low = df["swing_low"].ffill().to_numpy(dtype=float)
@@ -329,6 +332,7 @@ def add_sweep_features(
     ph = pool_high.to_numpy(dtype=float)
     pl = pool_low.to_numpy(dtype=float)
     a = atr.to_numpy(dtype=float)
+    a = np.where(np.isfinite(a) & (a > 0), a, np.nan)  # ATR==0 -> NaN, never inf
     wick = np.where(bsl, (h - ph) / a, np.where(ssl, (pl - l) / a, np.nan))
     close_back = np.where(bsl, (ph - c) / a, np.where(ssl, (c - pl) / a, np.nan))
     out = pd.DataFrame(index=df.index)
@@ -357,13 +361,14 @@ def add_htf_alignment(
     any killzone). ``atr_pctile_<N>d`` = percentile rank of the last COMPLETED session's
     mean ATR within the prior N sessions (daily frame — no same-day lookahead).
     """
+    atr_safe = atr.where(atr > 0)
     out = pd.DataFrame(index=df.index)
     signs: dict[str, np.ndarray] = {}
     for tf, k in slope_bars:
         col = f"htf_{tf}_close"
         if col not in df.columns:
             continue
-        s = (df[col] - df[col].shift(k)) / atr
+        s = (df[col] - df[col].shift(k)) / atr_safe
         out[f"slope_{tf}_atr"] = s
         sg = np.sign(s.to_numpy(dtype=float))
         signs[tf] = np.where(np.isnan(sg), 0.0, sg)
