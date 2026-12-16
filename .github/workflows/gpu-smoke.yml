@@ -9,13 +9,16 @@ name: GPU smoke (manual)
 jobs:
   modal-gpu-smoke:
     runs-on: ubuntu-latest
-    if: ${{ secrets.MODAL_TOKEN != '' }}
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install modal
-      - env:
-          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
-          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-        run: modal run modal_app/app.py --job train --exp ci-smoke --gpu T4
+      - run: |
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo "Modal secrets unset — skipping GPU smoke"; exit 0
+          fi
+          pip install modal
+          modal run modal_app/app.py --job train --exp ci-smoke --gpu T4

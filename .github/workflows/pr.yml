@@ -13,12 +13,14 @@ concurrency:
 jobs:
   title:
     runs-on: ubuntu-latest
+    env:
+      PR_TITLE: ${{ github.event.pull_request.title }}
     steps:
       - uses: actions/checkout@v4
       - name: Conventional PR title / branch
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "${{ github.event.pull_request.title }}" | grep -Eq '^(feat|fix|docs|chore|ci|ml|data|refactor|test|style)(\(.+\))?: .+' \
+            echo "$PR_TITLE" | grep -Eq '^(feat|fix|docs|chore|ci|ml|data|refactor|test|style)(\(.+\))?: .+' \
               || { echo "PR title must be a conventional commit"; exit 1; }
           fi
 
@@ -68,14 +70,18 @@ jobs:
 
   model-eval-gate:
     runs-on: ubuntu-latest
-    if: ${{ secrets.HF_TOKEN != '' }}
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt && pip install -e .
       # Compare current eval metrics to committed baseline (evals/baseline.json).
-      - run: PYTHONPATH=src python scripts/eval_gate.py
+      # Skips when HF_TOKEN is unset (e.g. fork PRs).
+      - run: |
+          if [ -z "$HF_TOKEN" ]; then echo "HF_TOKEN unset — skipping eval gate"; exit 0; fi
+          PYTHONPATH=src python scripts/eval_gate.py
 
   adr-check:
     runs-on: ubuntu-latest
