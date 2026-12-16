@@ -558,7 +558,11 @@ def train_advisor(
         # purged/embargoed split inside train: last fold's TEST part = held-out val tail
         # sparse per-killzone folds: cap the event embargo so k purged folds still fit
         # (a 60-event embargo on an 11-event train set empties every fold — ROUND8)
-        emb = fold_embargo if fold_embargo is not None else min(embargo_bars, max(1, len(Xtr) // (val_folds + 1)))
+        emb = (
+            fold_embargo
+            if fold_embargo is not None
+            else min(embargo_bars, max(1, len(Xtr) // (val_folds + 1)))
+        )
         folds = purged_embargoed_folds(
             len(Xtr),
             k=val_folds,
