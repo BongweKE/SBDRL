@@ -1,0 +1,67 @@
+name: GPU smoke (manual / label-gated)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      smoke_train:
+        description: "Also run a tiny train slice (needs features.parquet on the sbdrl-data Volume)"
+        type: boolean
+        default: false
+  pull_request:
+    branches: [main]
+    paths: [modal_app/**]
+
+# Least privilege (ROUND5 LOW-12).
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  modal-gpu-smoke:
+    runs-on: ubuntu-latest
+    # ROUND5 infra-ci MEDIUM-6: only manual dispatch or a PR labeled `gpu` — never on every
+    # infra PR (that was surprise cost). The tiny `gpu-check` job proves GPU wiring; the
+    # optional train slice runs only when explicitly requested via the dispatch input.
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'gpu'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }   # matches .python-version and the Modal image
+      - name: install modal (pinned) + run GPU smoke
+        env:
+          # step-level secrets (not job-level) so they are only present in this step
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          set -o pipefail
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo "::warning::Modal secrets unset — skipping GPU smoke"
+            exit 0
+          fi
+          pip install -r requirements-modal.txt   # modal==1.7.0 pinned
+          # 1) tiny GPU-wiring check: container FAILS loudly if --gpu requested but no GPU
+          #    visible (ROUND5 CRITICAL-1); we assert the "GPU OK" line is in the logs.
+          run_smoke() {
+            log="$1"; shift
+            set +e
+            modal run "$@" 2>&1 | tee "$log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            # skip cleanly when there is no GPU quota right now
+            if grep -qiE "insufficient.{0,20}quota|quota exceeded|no.{0,20}GPU.{0,20}(available|quota)|capacity" "$log"; then
+              echo "::warning::No GPU quota available — GPU smoke skipped cleanly"
+              return 0
+            fi
+            grep -q "GPU OK" "$log" \
+              || { echo "::error::GPU presence was not asserted in logs (expected 'GPU OK: ...')"; return 1; }
+            return "$rc"
+          }
+          run_smoke /tmp/gpu-smoke.log modal_app/app.py --job gpu-check --gpu T4
+          # 2) optional tiny train slice (dispatch input smoke_train=true); short timeout,
+          #    explicit exp. Checkpoint/resume makes even this resumable.
+          if [ "${{ inputs.smoke_train }}" = "true" ]; then
+            run_smoke /tmp/gpu-smoke-train.log modal_app/app.py --job train --exp ci-smoke --gpu T4 --timeout-s 900
+          fi

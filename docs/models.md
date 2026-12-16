@@ -1,0 +1,105 @@
+# Models
+
+## Decision (ADR-0002): supervised GBM for signals; DRL only as optional sizing meta-layer
+Primary model = **LightGBM** 3-class classifier `{short=-1, flat=0, long=+1}` on engineered features,
+trained only on killzone confluence-event bars. Fallback: XGBoost/CatBoost. Rationale: on tabular
+OHLCV, gradient boosting consistently beats deep nets and pure DRL (PPO/SAC) for entry signals —
+stability, sample efficiency, no reward hacking. The 21 legacy DRL runs (git history (pre-groundwork commits; recover via `git checkout <sha> -- git history (pre-groundwork commits)`),
+`docs/research/inbox/prior-experiments.md`) are the textbook instability signature (paralysis,
+reward cliffs, degenerate Sharpe, no OOS). End-to-end DRL stays available in
+`requirements-drl.txt` as a research sandbox, e.g. a small PPO/SAC **meta-labeler for bet-sizing**
+on top of frozen GBM signals (research-plan week 7+).
+
+## Advisor output (the "advice + confidence")
+Per killzone bar the advisor emits:
+- `direction ∈ {-1, 0, +1}` (flat = abstain / no-trade)
+- `p̂` — **calibrated** probability of the predicted class (isotonic per fold; temperature if stacking)
+- `conformal_set ⊆ {-1,0,+1}` — APS/RAPS set at 90–95% coverage (MAPIE or `models/calibration.py`)
+- `tier` — confidence bucket from ensemble std + Brier/ECE
+
+**Act rule (one rule, identical per fold and in the aggregate):** trade only when the conformal set is
+the singleton `{win}` **and** `p̂_cal ≥ p_thresh`; otherwise abstain. The aggregate reuses the
+per-event act flags, so with non-overlapping test windows `aggregate n_trades == Σ fold n_act`
+exactly (asserted by a test; with overlapping windows the aggregate counts each event once).
+`(alpha, p_thresh)` are tuned **once on the POOLED purged/embargoed val tails of all WFO folds**
+(`train_advisor(tune_mode="pooled")`, the default — ROUND6: per-fold tails of ~20–40 events pick
+extremes and the rule never fires, gbm-v3 acted on 0/858), with a feasibility filter: val act_rate
+≥ `min_act_rate` (default 0.10) **and** val coverage within `coverage_band` (default [0.85, 0.95]);
+objective = cost-aware net R on the pooled val tail. Per-fold tuning stays behind
+`tune_mode="per_fold"`. The chosen pair is recorded in `runs/<run_id>/config.json`
+(`tuned_alpha`, `tuned_p_thresh`, full `tuning.grid`) and in `metrics.json["tuning"]`.
+
+## Training protocol
+- Features: `data/processed/features.parquet`; labels: triple-barrier at confluence events
+  (`labels.py`), MFE/MAE in R; sample weighting by label uniqueness (overlapping labels), CUSUM filter.
+- CV: **anchored walk-forward** (train ≥1–2y, test 1–3 months, step 1 month) as the primary split;
+  **purged/embargoed k-fold** (embargo ≥ label horizon) inside each training block (`eval/walkforward.py`).
+- Class imbalance: `class_weight='balanced'`, SMOTE on train folds only if needed; optimise **PR-AUC**
+  + Brier (not ROC-AUC).
+- Hyperparams: **fold-size-aware mini-grid** (week-6, ROUND7) — see below; early stopping on the
+  purged/embargoed val tail of each train block.
+- **GBM defaults are fold-size-aware** (ROUND7 root cause: train folds carry only 35–56 events
+  (858 events / ~33 folds), so week-5's `min_data_in_leaf=50` forbade ANY split and every fold's GBM
+  emitted a constant 0.5 — PR-AUC 0.403 = base rate is "no model at all", not "no edge";
+  `docs/council/ROUND7_WEEK5.md`): `min_data_in_leaf=10` (was 50), `num_leaves=7` (was 15/31),
+  `lambda_l1=0.1`, `lambda_l2=1.0`, `feature_fraction=0.8`, `bagging_fraction=0.8`, `bagging_freq=1`,
+  `n_estimators=400` as a **hard cap** (the real count comes from early stopping),
+  `learning_rate=0.05` (`DEFAULT_LGBM_PARAMS` in `models/gbm.py`, re-exported from `train.py`).
+  `n_estimators` + `lgb.early_stopping(early_stopping_rounds=50)` on the purged/embargoed val
+  tail (`fit_gbm(eval_set=...)`) — never on the OOS test. Ablate/pin per run via
+  `train_advisor(lgbm_params={...})` (pins override the grid); the selected params land in
+  `config.json["lgbm_params"]` + `config.json/metrics.json["lgbm_tuning"]`.
+- **Mini-grid selected on pooled val tails ONLY** (week-6): `LGBM_PARAM_GRID` =
+  `num_leaves {7,15} × min_data_in_leaf {10,20} × feature_fraction {0.7,1.0} × lambda_l2 {0,1}`
+  (16 combos, each fit is ms at 858 events × 33 folds). One param set per run, chosen by
+  **max pooled val PR-AUC** over the concatenated purged/embargoed val tails of all folds
+  (tie-break: val net R at the reference rule `p_cal ≥ 0.5`); the OOS test set is never touched
+  before selection. Disable with `lgbm_param_grid={}`; override the grid with
+  `lgbm_param_grid={...}`. Chosen combo + full scored grid recorded in `lgbm_tuning`.
+- **Constant-model detector** (week-6): after each fold, if the OOS proba is constant
+  (`nunique ≤ 1`) the fold row logs `CONSTANT_MODEL` in `warnings` + `constant_model: true`
+  and a `UserWarning` is emitted; pooled `oos_proba_nunique` / `n_constant_folds` /
+  `constant_model_folds` land in `metrics.json`. Tests assert a non-informative feature set
+  triggers it and an informative one does not, and that sparse (~60 events/fold) strong-signal
+  data yields `oos_proba_nunique > 5` with PR-AUC > 0.8.
+- `min_train_events` default **30** (was 50 — too strict for 35–56-event folds; ROUND7).
+
+## Confidence layer (ADR-0005, week-5 honest version; week-7 Mondrian + expanding-tail, ROUND8)
+- Calibration: **isotonic by default**, Platt (logistic on the **logit** of p,
+  `models/calibration.py::PlattCalibrator`) via `cal_method="platt"`, or `cal_method="auto"`
+  which fits both and picks per fold by **val Brier only** (never OOS). Week-7 (ROUND8): the
+  calibrator is fit on the **EXPANDING val tail** — all purged val events up to the fold (the
+  pooled last-slices of WFO windows 0..wi, each held out from its own window's model), not just
+  the last slice of the current window — to get more calibration data; `cal_brier` stays on the
+  fold's **held-out tail** (`cal_brier_scope: "val_heldout"`, `cal_scope: "val_expanding"`,
+  fold rows record `cal_n` vs `val_n`). It is *not* the in-sample 0.0 fingerprint (ROUND5 F3).
+  OOS reliability curve + ECE on the calibrated proba are reported (`oos_reliability`,
+  `oos_classification.ece`).
+- Conformal prediction (`models/calibration.py::ConformalAdvisor`) → sets over
+  `{loss, flat, win}`; singleton `{win}` = act. Week-7 (ROUND8): **Mondrian — per-killzone
+  quantiles** (`MondrianConformalAdvisor`, `train_advisor(mondrian=True)`, default) fit on the
+  **pooled purged val tails** with the events' `killzone` as the group key, so coverage is
+  honest WITHIN each killzone (gbm-v5-w45's single pooled quantile under-covered OOS at 0.68 —
+  below the [0.85, 0.95] band); unseen groups fall back to the pooled default quantile.
+  `mondrian=False` keeps the week-5/6 single pooled quantile (ablation knob). OOS coverage is
+  reported **per killzone and pooled** (`conformal_coverage_oos_per_killzone`,
+  `conformal_coverage_oos` / gate key `conformal_coverage_oos`) and per fold
+  (`folds[].coverage`, `folds[].coverage_per_killzone`) and must stay in [0.85, 0.95].
+  If the val coverage at the smallest alpha in the grid is still below the band, the alpha
+  grid is extended up to **0.35** and the extension recorded (`tuning.alpha_grid_extended`,
+  `alpha_grid_extend_max` in `config.json`).
+- **Flat-class mass is an explicit knob** (`flat_mass`, default 0.0; recorded in `config.json`):
+  the old silent `1e-6` hardcode that made the 3-class set effectively binary is gone
+  (`models/calibration.py::proba3`). `flat_mass > 0` lets the flat class enter sets
+  (more abstention) — use it to trade act_rate vs coverage.
+- Second uncertainty channel: ensemble std across seeds.
+
+## Registry & versioning (ADR-0006)
+- Every run → `runs/<run_id>/{config.json, metrics.json, artifacts/}` (`run_id=<exp>-<git_sha>-<ts>`).
+- Final model = one versioned bundle on **HF Hub** `h0d4r1/sbdrl-models/<name>@vX.Y.Z/` containing:
+  GBM weights (joblib), calibrator, conformal quantiles, label spec, feature list, and a **model
+  card** (metrics per killzone, seed, dataset revision, git sha, WFO config).
+- **MLflow** (self-hosted, `requirements-ml.txt`) optional for experiment tracking; artifacts on the
+  Modal `sbdrl-runs` Volume / `sbdrl-models` Volume. W&B only if the team grows.
+- Model versions are tracked separately from code SemVer in `docs/models.md` + `docs/changes.md`;
+  the serving app pins `MODEL_VERSION`.

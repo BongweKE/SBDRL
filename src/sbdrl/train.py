@@ -1,0 +1,1058 @@
+"""Week-6 training: LightGBM win-probability classifier on confluence events under
+anchored walk-forward WITH EMBARGO + purged/embargoed folds, honest (held-out)
+calibration + conformal, ONE act rule whose (alpha, p_thresh) is tuned on the
+POOLED purged/embargoed val tails of all folds, and sign-correct cost-aware trading
+metrics. ADR-0002, ADR-0005, ADR-0007 (+2026-12-16 amendments), ADR-0009.
+CPU is fine for the baseline (few thousand events).
+
+ROUND5 P0 fixes implemented here (see ADR-0009):
+- sign bug: ret_R is already trade-signed, so per-trade P&L is NOT multiplied by pos
+  (strategy_pnl_R); short trades were double-flipped before (payoff_ratio 0.967 -> 2.0).
+- one act rule everywhere: conformal singleton {win} AND p_cal >= p_thresh, per fold AND
+  in the aggregate (the aggregate reuses the per-event act flags, so with non-overlapping
+  test windows aggregate n_trades == sum of fold n_act exactly).
+- isotonic + conformal quantile are fit on HELD-OUT data only: the model is fit on the
+  purged fit part of each train block, the calibrator on that block's embargoed val tail,
+  and the conformal quantile + (alpha, p_thresh) on the POOLED val tails of all folds.
+- exact-name feature drops (DROP_COLS) so range_atr_ratio survives (was killed by the
+  "atr" substring drop).
+- embargo between train_end and test_start = label vertical horizon (config-driven).
+- dataset revision + data hash recorded in runs/<run_id>/config.json; OOS per-event
+  predictions saved to artifacts/oos_predictions.parquet.
+
+ROUND6 week-5 fixes (w5-actrule; diagnosis items 1+2 in docs/council/ROUND6_WEEK4.md —
+gbm-v3 acted on 0/858 events, ECE 0.142, Brier 0.264 > base-rate 0.240 at n=858):
+- **pooled tuning of (alpha, p_thresh)** (default ``tune_mode="pooled"``): per-fold tuning
+  on a ~20-40-event purged val tail picks extremes and the singleton rule never fires.
+  One (alpha, p_thresh) for the whole run, chosen on the pooled val tails with a
+  feasibility filter (val act_rate >= ``min_act_rate`` AND val coverage within
+  ``coverage_band``), objective = cost-aware net R; recorded in config.json + metrics.json.
+  Per-fold tuning stays available behind ``tune_mode="per_fold"``.
+- **flat-class mass is an explicit knob** (``flat_mass``, default 0.0) instead of the
+  silent 1e-6 hardcoded in _proba3 — see models/calibration.py::proba3.
+- **stronger GBM regularization by default** (num_leaves 31->15, min_data_in_leaf 50,
+  feature_fraction 0.8, bagging 0.8/1) because week-4 was overconfident at n=858
+  (Brier above base-rate). Ablate via ``lgbm_params={...}`` overrides.
+- OOS reliability curve + ECE on the calibrated proba, OOS conformal coverage per fold AND
+  pooled, cal_brier on the held-out val tail (never ~0 in-sample).
+
+ROUND7 week-6 fixes (w6-tune; root cause in docs/council/ROUND7_WEEK5.md — train folds
+have only 35-56 events, so week-5's ``min_data_in_leaf=50`` forbade ANY split and every
+fold's GBM emitted a constant 0.5, i.e. PR-AUC = base rate is "no model at all"):
+- **fold-size-aware GBM defaults** (``models/gbm.py::DEFAULT_LGBM_PARAMS``, re-exported
+  below): ``min_data_in_leaf=10``, ``num_leaves=7``, explicit ``lambda_l1``/``lambda_l2``;
+  ``n_estimators`` is a hard cap and the real count comes from **early stopping on the
+  purged/embargoed val tail** of each train block (``fit_gbm(eval_set=val_tail)``).
+- **hyperparameter mini-grid** (``LGBM_PARAM_GRID``, 16 combos) selected ONCE per run on
+  the **pooled purged/embargoed val tails** (never the OOS test) by val PR-AUC, tie-break
+  val net R; the chosen combo + full scored grid are recorded in config.json/metrics.json
+  under ``lgbm_tuning``. ``lgbm_params`` pins override the grid (ablation).
+- **constant-model detector**: after each fold, if the OOS proba is constant
+  (``nunique <= 1``) the fold row logs ``CONSTANT_MODEL`` (``warnings`` list +
+  ``constant_model`` flag) and a ``UserWarning`` is emitted; pooled
+  ``oos_proba_nunique`` / ``n_constant_folds`` land in metrics.json.
+- ``min_train_events`` default 50 -> **30** (event scarcity; kwarg as before).
+
+ROUND8 week-7 fixes (w7-confidence; ROUND8 gate FAIL items: OOS conformal coverage
+0.68 < [0.85, 0.95], ECE 0.159, Brier 0.265 > base 0.236 on gbm-v5-w45):
+- **Mondrian (per-killzone) conformal quantiles** (``mondrian=True``, default):
+  one conformal quantile PER KILLZONE is fit on the POOLED purged/embargoed val
+  tails (events carry ``killzone``), so coverage is honest within each killzone,
+  not just pooled (a single pooled quantile under-covers the harder killzones).
+  Implemented in ``models/calibration.py::MondrianConformalAdvisor``; the ONE act
+  rule is unchanged (singleton {win} AND p_cal >= p_thresh) — only the set
+  membership now uses the per-group quantile. (alpha, p_thresh) are still tuned
+  once on the pooled val; if the val coverage at the SMALLEST alpha in the grid is
+  still below the band lower bound, the alpha grid is extended UP TO 0.35 and the
+  extension is recorded (``tuning.alpha_grid_extended`` in config/metrics).
+  OOS coverage is reported per killzone (``conformal_coverage_oos_per_killzone``)
+  AND pooled (``conformal_coverage_oos``, gate key) and per fold
+  (``folds[].coverage`` + ``folds[].coverage_per_killzone``).
+- **Calibration on the EXPANDING val tail**: the isotonic (or Platt) calibrator
+  of each WFO fold is fit on ALL purged val events up to that fold (the pooled
+  last-slices of windows 0..wi — each held out from its own window's model),
+  not just the last slice of the current window, to get more calibration data;
+  ``cal_brier`` stays on the fold's held-out tail (``cal_brier_scope=val_heldout``;
+  fold rows also record ``cal_scope=val_expanding``, ``cal_n`` vs ``val_n``).
+  ``cal_method`` kwarg: ``"isotonic"`` (default), ``"platt"`` (logistic on
+  logit(p), ``models/calibration.py::PlattCalibrator``) or ``"auto"`` — fit both on
+  the expanding tail and pick per fold by VAL BRIER ONLY (never OOS), recorded as
+  ``folds[].cal_method``. OOS reliability curve + ECE still reported
+  (``oos_reliability``, ``oos_classification.ece``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import warnings
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import average_precision_score
+
+from sbdrl.config import Config, Paths
+from sbdrl.eval.metrics import (
+    classification_metrics,
+    coverage_by_group,
+    deflated_sharpe,
+    reliability_curve,
+    trading_metrics_R,
+)
+from sbdrl.eval.walkforward import anchored_walk_forward, purged_embargoed_folds
+from sbdrl.models.calibration import (
+    CAL_METHODS,
+    ConformalAdvisor,
+    MondrianConformalAdvisor,
+    apply_calibrator,
+    fit_calibrator,
+    proba3,
+    set_coverage,
+)
+from sbdrl.models.calibration import predict_set as conformal_predict_set
+from sbdrl.models.checkpoint import append_metrics, save_checkpoint
+from sbdrl.models.gbm import (
+    CONSTANT_MODEL,
+    DEFAULT_EARLY_STOPPING_ROUNDS,
+    DEFAULT_LGBM_PARAMS,
+    LGBM_PARAM_GRID,
+    best_iteration_of,
+    constant_proba_flag,
+    fit_gbm,
+    grid_combos,
+)
+from sbdrl.models.registry import new_run_id, save_run_artifact
+
+# Absolute price-level / raw detector-level columns are NOT features (scale drifts
+# 2010->2023). EXACT names only (ROUND5 P0-6): the old substring drop "atr" also
+# killed range_atr_ratio — now it survives.
+DROP_COLS = {
+    "Open",
+    "High",
+    "Low",
+    "Close",
+    "Volume",
+    "ATR",
+    "swing_high",
+    "swing_low",
+    "fvg_bull_bot",
+    "fvg_bull_top",
+    "fvg_bear_bot",
+    "fvg_bear_top",
+    "pool_high",
+    "pool_low",
+    "prev_dh",
+    "prev_dl",
+    "dol_buy",
+    "dol_sell",
+}
+HTF_LEVEL_SUFFIXES = ("open", "high", "low", "close")
+
+# Week-6 (ROUND7 root cause): the GBM defaults are FOLD-SIZE-AWARE and live in
+# models/gbm.py::DEFAULT_LGBM_PARAMS (re-exported here for backward compatibility):
+# min_data_in_leaf=10, num_leaves=7, lambda_l1=0.1, lambda_l2=1.0 — the week-5
+# min_data_in_leaf=50 forbade every split at 35-56 train events/fold and produced a
+# constant-0.5 model (gbm-v4 root cause, docs/council/ROUND7_WEEK5.md). Ablate per run
+# with train_advisor(lgbm_params={...}) — the pinned values override the mini-grid and
+# the effective (selected) params are recorded in runs/<run_id>/config.json under
+# "lgbm_params" + "lgbm_tuning".
+
+# Index of the "win" class (+1) in the 3-class conformal matrix [loss, flat, win].
+WIN_CLASS_IDX = 2
+
+
+def select_feature_cols(
+    df: pd.DataFrame, htf_timeframes: tuple[str, ...] = ("15min", "1h", "4h", "1D")
+) -> list[str]:
+    """Numeric feature columns, dropping exact-name price levels (incl. HTF OHLC levels)."""
+    drop = set(DROP_COLS)
+    for tf in htf_timeframes:
+        for s in HTF_LEVEL_SUFFIXES:
+            drop.add(f"htf_{tf}_{s}")
+    return [c for c in df.columns if c not in drop and pd.api.types.is_numeric_dtype(df[c])]
+
+
+def strategy_pnl_R(pos: np.ndarray, ret_R: np.ndarray, cost: float) -> np.ndarray:
+    """Per-event strategy P&L in R. SIGN FIX (ROUND5 P0-2): ``ret_R`` is ALREADY
+    trade-signed (+2 on a winning long, -1 on a losing long, +2 on a winning SHORT,
+    -1 on a losing short), so it must NOT be multiplied by ``pos`` again — ``pos`` only
+    gates whether the trade is taken. Cost is charged per traded event: cost * |pos|.
+    """
+    pos = np.asarray(pos, dtype=float)
+    ret_R = np.asarray(ret_R, dtype=float)
+    return np.where(pos != 0, ret_R, 0.0) - cost * np.abs(pos)
+
+
+def _proba3(p: np.ndarray, flat_mass: float = 0.0) -> np.ndarray:
+    """3-class proba matrix [p_loss, p_flat, p_win] over classes [-1, 0, 1].
+
+    Week-5: the flat-class mass is the explicit ``flat_mass`` knob (default 0.0) — the
+    old silent ``1e-6`` is gone (see models/calibration.py::proba3, ROUND6 item 4).
+    """
+    return proba3(p, flat_mass=flat_mass)
+
+
+def act_rule(sets: np.ndarray, p_cal: np.ndarray, p_thresh: float) -> np.ndarray:
+    """THE one act rule, used identically per fold, for pooled tuning, and in the
+    aggregate: act iff the conformal set is the singleton {win} AND p_cal >= p_thresh.
+
+    (With the default flat_mass=0.0 the flat class never enters a set, so "singleton"
+    already implies {win} or {loss}; requiring the singleton to be {win} keeps the
+    rule exact when flat_mass > 0.)
+    """
+    sets = np.asarray(sets)
+    return (sets.sum(axis=1) == 1) & (sets[:, WIN_CLASS_IDX] == 1) & (np.asarray(p_cal) >= p_thresh)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _update_config_json(run_dir: Path, updates: dict) -> None:
+    """Merge ``updates`` into runs/<run_id>/config.json (selection results are recorded)."""
+    import json
+
+    p = run_dir / "config.json"
+    d = json.loads(p.read_text())
+    d.update(updates)
+    p.write_text(json.dumps(d, indent=2, default=str))
+
+
+def load_event_dataset(
+    features_path: Path, labels_path: Path
+) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+    feats = pd.read_parquet(features_path)
+    labels = pd.read_parquet(labels_path)
+    ev_idx = labels.index.intersection(feats.index)
+    X = feats.loc[ev_idx, select_feature_cols(feats)]
+    # TARGET = triple-barrier OUTCOME (win=+1 label), NOT the event direction — predicting direction
+    # is trivial (the detectors encode it) and leaks. We predict P(win | confluence event).
+    y = (labels.loc[ev_idx, "label"] == 1).astype(int)  # 1 = winning trade, 0 = losing
+    meta_cols = [
+        c
+        for c in ["direction", "label", "ret_R", "mfe_R", "mae_R", "bars_held", "killzone"]
+        if c in labels.columns
+    ]
+    meta = labels.loc[ev_idx, meta_cols].copy()
+    # killzone of each event
+    for kz in ["SB_London", "SB_AM", "SB_PM"]:
+        if kz in feats.columns:
+            meta[kz] = feats.loc[ev_idx, kz]
+    return X, y, meta
+
+
+KILLZONE_NAMES = ("SB_London", "SB_AM", "SB_PM")
+
+
+def killzone_array(meta: pd.DataFrame, index: pd.Index) -> np.ndarray:
+    """Killzone label per event row (week-7 Mondrian grouping key).
+
+    Prefers the labels' ``killzone`` string column; falls back to the one-hot
+    ``SB_*`` indicator columns in the feature/meta frame; ``"unknown"`` when
+    neither is available (then Mondrian degenerates to a single group = pooled).
+    """
+    if "killzone" in meta.columns:
+        return meta.loc[index, "killzone"].astype(str).to_numpy()
+    sb = [k for k in KILLZONE_NAMES if k in meta.columns]
+    if sb:
+        M = meta.loc[index, sb].to_numpy(dtype=float)
+        out = np.array(["unknown"] * len(index), dtype=object)
+        any_on = M.sum(axis=1) > 0
+        out[any_on] = [sb[i] for i in np.argmax(M[any_on], axis=1)]
+        return out
+    return np.array(["unknown"] * len(index), dtype=object)
+
+
+def _fit_lgbm(
+    Xtr: pd.DataFrame,
+    ytr: pd.Series,
+    seed: int = 42,
+    eval_set: tuple[pd.DataFrame, pd.Series] | None = None,
+    early_stopping_rounds: int | None = DEFAULT_EARLY_STOPPING_ROUNDS,
+    **overrides: Any,
+):
+    """Fit the GBM with the week-6 fold-size-aware DEFAULT_LGBM_PARAMS; ``overrides``
+    (train_advisor kwarg ``lgbm_params``) ablate/pin individual knobs (e.g. back to
+    num_leaves=31 for a week-4 comparison run). Week-6: early stopping on the
+    purged/embargoed ``eval_set`` (the val tail) via models/gbm.py::fit_gbm."""
+    params: dict[str, Any] = {**DEFAULT_LGBM_PARAMS, **overrides}
+    return fit_gbm(
+        Xtr,
+        ytr,
+        params,
+        seed=seed,
+        eval_set=eval_set,
+        early_stopping_rounds=early_stopping_rounds,
+    )
+
+
+# Week-7 (ROUND8): if the val coverage at the SMALLEST alpha in the grid is still
+# below the band lower bound, the alpha grid is extended UP TO this max and the
+# extension is recorded (never silently).
+ALPHA_GRID_EXTEND_MAX = 0.35
+
+
+def tune_act_rule(
+    p_cal: np.ndarray,
+    y: np.ndarray,
+    ret_R: np.ndarray,
+    *,
+    cost: float,
+    alpha_grid: tuple[float, ...],
+    p_thresh_grid: tuple[float, ...],
+    flat_mass: float,
+    min_act_rate: float,
+    coverage_band: tuple[float, float],
+    groups: np.ndarray | None = None,
+    min_group_cal: int = 10,
+) -> dict:
+    """Grid-search (alpha, p_thresh) for the ONE act rule on a purged/embargoed val tail.
+
+    Called on the POOLED val tails of all folds by default (``tune_mode="pooled"`` in
+    train_advisor) — per-fold tails of ~20-40 events pick extremes and the rule never
+    fires (ROUND6: gbm-v3 acted on 0/858 events). Objective: cost-aware net R on the
+    val tail. Feasibility filter (ROUND6 targets): val act_rate >= ``min_act_rate``
+    (default 0.10 — aim for >=10% of events acted) AND val conformal coverage within
+    ``coverage_band`` (default [0.85, 0.95] — honest OOS coverage). If no grid point is
+    feasible, fall back to max net R over the whole grid and record
+    ``constraints_met=False`` (never silently relax the coverage band).
+    Tie-break: fewer trades on equal net R.
+
+    Week-7 (ROUND8, ``mondrian=True``): when ``groups`` (killzone per val event) is
+    given, the conformal quantile is fit PER GROUP (Mondrian) on the pooled val tails
+    (``MondrianConformalAdvisor``) so coverage is honest within each killzone; the
+    feasibility filter then ALSO requires every group with at least ``min_group_cal``
+    calibration points to have per-group coverage inside ``coverage_band`` (smaller
+    groups are recorded in ``coverage_per_group`` but not gated — their quantile is
+    an extreme). Per-group val coverage is recorded in every grid row. If the val
+    coverage at the smallest alpha in the grid is still below ``coverage_band[0]``,
+    the alpha grid is extended up to :data:`ALPHA_GRID_EXTEND_MAX` (0.35) and the
+    extension is recorded (``alpha_grid_extended`` / ``alpha_grid_max``).
+    """
+    p_cal = np.asarray(p_cal, dtype=float)
+    y = np.asarray(y)
+    ret_R = np.asarray(ret_R, dtype=float)
+    y3 = np.where(y == 1, 1, -1)
+    n = len(y3)
+    if n == 0:
+        raise ValueError("tune_act_rule needs a non-empty val tail")
+    if groups is not None:
+        groups = np.asarray(groups)
+        if len(groups) != n:
+            raise ValueError("groups must align with the val tail")
+
+    def _fit_conf(alpha: float, p3: np.ndarray):
+        if groups is None:
+            return ConformalAdvisor(alpha=alpha, flat_mass=float(flat_mass)).fit(p3, y3)
+        return MondrianConformalAdvisor(alpha=alpha, flat_mass=float(flat_mass)).fit(p3, y3, groups)
+
+    def _scan(alphas: list[float], candidates: list[dict]) -> None:
+        for alpha in alphas:
+            p3 = proba3(p_cal, flat_mass)
+            conf = _fit_conf(float(alpha), p3)
+            sets = conformal_predict_set(conf, p3, groups)
+            cov = set_coverage(y3, sets)
+            cov_g = coverage_by_group(y3, sets, groups) if groups is not None else {}
+            n_cal_g = dict(conf.n_cal) if isinstance(conf, MondrianConformalAdvisor) else {}
+            for p_th in p_thresh_grid:
+                act = act_rule(sets, p_cal, float(p_th))
+                n_act = int(act.sum())
+                act_rate = n_act / n if n else 0.0
+                net = float(np.sum(strategy_pnl_R(np.where(act, 1.0, 0.0), ret_R, cost)))
+                feasible = (act_rate >= min_act_rate) and (
+                    coverage_band[0] <= cov <= coverage_band[1]
+                )
+                if groups is not None:
+                    # Mondrian feasibility: pooled AND per-group (groups with enough
+                    # calibration points) coverage inside the band
+                    for g, c in cov_g.items():
+                        if n_cal_g.get(g, 0) >= min_group_cal and not (
+                            coverage_band[0] <= c <= coverage_band[1]
+                        ):
+                            feasible = False
+                candidates.append(
+                    {
+                        "alpha": float(alpha),
+                        "p_thresh": float(p_th),
+                        "n_act": n_act,
+                        "act_rate": float(act_rate),
+                        "coverage": float(cov),
+                        "coverage_per_group": cov_g,
+                        "net_R": net,
+                        "feasible": bool(feasible),
+                        "conformal": conf,
+                    }
+                )
+
+    alphas = [float(a) for a in alpha_grid]
+    candidates: list[dict] = []
+    _scan(alphas, candidates)
+    # week-7: if coverage at the smallest alpha is still below the band, extend the
+    # alpha grid up to ALPHA_GRID_EXTEND_MAX and record the extension
+    alpha_grid_extended: list[float] = []
+    a0 = min(alphas)
+    cov_a0 = next(c["coverage"] for c in candidates if c["alpha"] == a0)
+    if cov_a0 < coverage_band[0]:
+        extra = [
+            round(a, 4)
+            for a in np.arange(max(alphas) + 0.05, ALPHA_GRID_EXTEND_MAX + 1e-9, 0.05)
+            if round(a, 4) not in alphas
+        ]
+        alpha_grid_extended = extra
+        _scan(extra, candidates)
+    pool = [c for c in candidates if c["feasible"]] or candidates
+    best = max(pool, key=lambda c: (c["net_R"], -c["n_act"]))
+    return {
+        "alpha": best["alpha"],
+        "p_thresh": best["p_thresh"],
+        "conformal": best["conformal"],
+        "n_val": int(n),
+        "act_rate": best["act_rate"],
+        "n_act": best["n_act"],
+        "coverage": best["coverage"],
+        "coverage_per_group": best["coverage_per_group"],
+        "groups_n_cal": (
+            dict(best["conformal"].n_cal)
+            if isinstance(best["conformal"], MondrianConformalAdvisor)
+            else {}
+        ),
+        "net_R": best["net_R"],
+        "constraints_met": bool([c for c in candidates if c["feasible"]]),
+        "mondrian": groups is not None,
+        "min_group_cal": int(min_group_cal),
+        "alpha_grid_extended": alpha_grid_extended,
+        "alpha_grid_max": float(max([c["alpha"] for c in candidates])),
+        "grid": [{k: v for k, v in c.items() if k != "conformal"} for c in candidates],
+    }
+
+
+def train_advisor(
+    features_path: Path,
+    labels_path: Path,
+    cfg: Config,
+    paths: Paths,
+    exp: str = "gbm-baseline",
+    train_size_days: int = 365,
+    test_size_days: int = 90,
+    step_days: int = 30,
+    embargo_bars: int | None = None,
+    fold_embargo: int | None = None,  # purged-fold embargo in EVENTS (default = embargo_bars)
+    cost: float = 0.0001,
+    conformal_alpha: float = 0.10,
+    val_folds: int = 5,
+    alpha_grid: tuple[float, ...] = (0.05, 0.10, 0.15, 0.20),
+    p_thresh_grid: tuple[float, ...] = (0.5, 0.6, 0.7, 0.8),
+    tune_mode: str = "pooled",  # "pooled" (default, ROUND6) | "per_fold" (week-4 behavior)
+    min_act_rate: float = 0.10,  # feasibility floor: val act_rate >= 10% of events
+    coverage_band: tuple[float, float] = (0.85, 0.95),  # OOS conformal coverage target
+    flat_mass: float = 0.0,  # ROUND6 item 4: explicit flat-class mass (was silent 1e-6)
+    cal_method: str = "isotonic",  # "isotonic" (default) | "platt" | "auto" (val Brier only)
+    mondrian: bool = True,  # ROUND8 week-7: per-killzone conformal quantiles (pooled val)
+    min_group_cal: int = 10,  # groups with >= this many pooled val events gate feasibility
+    lgbm_params: dict[str, Any] | None = None,  # ablation PIN overrides for DEFAULT_LGBM_PARAMS
+    lgbm_param_grid: dict[str, Any]
+    | None = None,  # None -> LGBM_PARAM_GRID (16 combos); {} disables tuning
+    early_stopping_rounds: int = DEFAULT_EARLY_STOPPING_ROUNDS,  # early stop on the purged val tail
+    seed: int = 42,
+    min_train_events: int = 30,  # ROUND7 week-6: was 50 — too strict for 35-56-event folds
+    resume: bool = False,
+    run_id: str = "",
+    dataset_revision: str | None = None,
+) -> dict:
+    if tune_mode not in ("pooled", "per_fold"):
+        raise ValueError(f"tune_mode must be 'pooled' or 'per_fold', got {tune_mode!r}")
+    if cal_method not in (*CAL_METHODS, "auto"):
+        raise ValueError(f"cal_method must be one of {CAL_METHODS} or 'auto', got {cal_method!r}")
+    if embargo_bars is None:
+        embargo_bars = cfg.walkforward.embargo_bars  # default = label vertical horizon
+    if not alpha_grid:
+        alpha_grid = (conformal_alpha,)
+    if not p_thresh_grid:
+        p_thresh_grid = (0.5,)
+    if dataset_revision is None:
+        dataset_revision = os.environ.get("SBDRL_DATASET_REVISION", cfg.data.hf_revision)
+    dataset_revision_full = f"{cfg.data.hf_repo_id}@{dataset_revision}"
+    data_hash = {
+        "features_sha256": _sha256_file(features_path),
+        "labels_sha256": _sha256_file(labels_path),
+    }
+    lgbm_effective = {**DEFAULT_LGBM_PARAMS, **(lgbm_params or {})}
+    lgbm_grid = lgbm_param_grid if lgbm_param_grid is not None else LGBM_PARAM_GRID
+    combos = grid_combos(lgbm_grid)
+
+    X, y, meta = load_event_dataset(features_path, labels_path)
+    idx = X.index
+    if run_id:
+        # honor an externally supplied run_id (Modal passes <exp>-<git_sha>-<ts>; the container
+        # has no .git, so new_run_id() would silently produce 'nogit' — ROUND5 HIGH-3)
+        run_dir = paths.runs / run_id
+        (run_dir / "artifacts").mkdir(parents=True, exist_ok=True)
+    else:
+        run_id, run_dir = new_run_id(exp, paths)
+    save_run_artifact(
+        run_dir,
+        "config.json",
+        {
+            "exp": exp,
+            "n_events": int(len(X)),
+            "n_features": int(X.shape[1]),
+            "train_size_days": train_size_days,
+            "test_size_days": test_size_days,
+            "step_days": step_days,
+            "embargo_bars": embargo_bars,
+            "embargo_note": "embargo between train_end and test_start (1 bar = 1 min); "
+            "default = BarrierConfig.vertical_bars = label vertical horizon (ROUND5 P0-1)",
+            "cost": cost,
+            "conformal_alpha": conformal_alpha,
+            "val_folds": val_folds,
+            "alpha_grid": list(alpha_grid),
+            "p_thresh_grid": list(p_thresh_grid),
+            # week-5 (ROUND6): pooled tuning knobs + explicit flat-mass knob
+            "tune_mode": tune_mode,
+            "min_act_rate": min_act_rate,
+            "coverage_band": list(coverage_band),
+            "flat_mass": flat_mass,
+            "cal_method": cal_method,
+            # week-7 (ROUND8): Mondrian per-killzone quantiles + expanding-tail calibration
+            "mondrian": mondrian,
+            "min_group_cal": min_group_cal,
+            "cal_tail": "val_expanding",  # calibrator fit on all purged val events up to the fold
+            "alpha_grid_extend_max": ALPHA_GRID_EXTEND_MAX,
+            "lgbm_params": {k: v for k, v in lgbm_effective.items()},
+            # week-6 (ROUND7): GBM mini-grid + early stopping + fold-size knob recorded
+            "lgbm_param_grid": {k: list(v) for k, v in lgbm_grid.items()},
+            "early_stopping_rounds": early_stopping_rounds,
+            "min_train_events": min_train_events,
+            "seed": seed,
+            "act_rule": "conformal singleton {win} AND p_cal >= p_thresh; (alpha, p_thresh) "
+            "tuned on the POOLED purged/embargoed val tails of all folds (tune_mode='pooled'; "
+            "'per_fold' keeps the week-4 behavior); identical per fold and in the aggregate",
+            "dataset_revision": dataset_revision_full,
+            "data_hash": data_hash,
+        },
+    )
+
+    windows = anchored_walk_forward(
+        idx,
+        pd.Timedelta(days=train_size_days),
+        pd.Timedelta(days=test_size_days),
+        pd.Timedelta(days=step_days),
+        embargo=pd.Timedelta(minutes=embargo_bars),
+    )
+    # ---- pass 1: per-window purged fit/val split; GBM mini-grid per fold with early
+    # stopping on the purged/embargoed val tail (ROUND7 week-6) ----
+    fold_specs: list[dict] = []
+    for wi, w in enumerate(windows):
+        tr_mask = (idx >= w.train_start) & (idx < w.train_end)
+        te_mask = (idx >= w.test_start) & (idx < w.test_end)
+        Xtr, ytr = X[tr_mask], y[tr_mask]
+        Xte, yte = X[te_mask], y[te_mask]
+        if len(Xtr) < min_train_events or len(Xte) == 0:
+            continue
+        # purged/embargoed split inside train: last fold's TEST part = held-out val tail
+        # sparse per-killzone folds: cap the event embargo so k purged folds still fit
+        # (a 60-event embargo on an 11-event train set empties every fold — ROUND8)
+        emb = (
+            fold_embargo
+            if fold_embargo is not None
+            else min(embargo_bars, max(1, len(Xtr) // (val_folds + 1)))
+        )
+        folds = purged_embargoed_folds(
+            len(Xtr),
+            k=val_folds,
+            embargo=emb,
+        )
+        fit_idx, val_idx = folds[-1]
+        if len(fit_idx) < 5 or len(val_idx) < 3:
+            continue
+        X_val, y_val = Xtr.iloc[val_idx], ytr.iloc[val_idx]
+        fold_specs.append(
+            {
+                "wi": wi,
+                "w": w,
+                "X_fit": Xtr.iloc[fit_idx],
+                "y_fit": ytr.iloc[fit_idx],
+                "X_val": X_val,
+                "y_val": y_val,
+                "ret_val": meta.loc[X_val.index, "ret_R"].to_numpy(),
+                # week-7 (ROUND8): killzone per val/test event — the Mondrian grouping key
+                "kz_val": killzone_array(meta, X_val.index),
+                "kz_te": killzone_array(meta, Xte.index),
+                "Xte": Xte,
+                "yte": yte.to_numpy(),
+                "te_pos": np.where(te_mask)[0],
+                "ret_te": meta.loc[Xte.index, "ret_R"].to_numpy(),
+                "dir_te": meta.loc[Xte.index, "direction"].to_numpy(),
+            }
+        )
+
+    # ---- week-6 (ROUND7): GBM mini-grid — ONE param set for the whole run, selected
+    # ONLY on the pooled purged/embargoed val tails (never the OOS test) by val PR-AUC,
+    # tie-break val net R (reference rule p_cal >= 0.5). Every combo is fit per fold on
+    # the purged fit part ONLY, with early stopping on that fold's val tail. ----
+    pin = lgbm_params or {}
+    # week-7: "auto" resolves isotonic-vs-platt per fold on val Brier only, AFTER the
+    # grid selection — the grid itself is scored with the base calibrator
+    base_cal_method = "isotonic" if cal_method == "auto" else cal_method
+    fitted: dict[tuple[int, int], dict] = {}
+    combo_pool: list[dict[str, list]] = [{"p_cal": [], "y": [], "ret": []} for _ in combos]
+    for spec in fold_specs:
+        for ci, combo in enumerate(combos):
+            params = {**DEFAULT_LGBM_PARAMS, **combo, **pin}
+            model = fit_gbm(
+                spec["X_fit"],
+                spec["y_fit"],
+                params,
+                seed=seed,
+                eval_set=(spec["X_val"], spec["y_val"]),
+                early_stopping_rounds=early_stopping_rounds,
+            )
+            proba_val = model.predict_proba(spec["X_val"])[:, 1]
+            y_val_arr = spec["y_val"].to_numpy()
+            # honest calibration: calibrator fit on the HELD-OUT val tail (never on fit data)
+            calibrator = fit_calibrator(y_val_arr, proba_val, method=base_cal_method)
+            p_cal_val = apply_calibrator(calibrator, proba_val)
+            cal_brier = float(np.mean((p_cal_val - y_val_arr) ** 2))  # held-out Brier
+            fitted[(spec["wi"], ci)] = {
+                "model": model,
+                "calibrator": calibrator,
+                "proba_val": proba_val,  # RAW val proba — reused for the expanding-tail calibrator
+                "p_cal_val": p_cal_val,
+                "cal_brier": cal_brier,
+                "best_iteration": best_iteration_of(model),
+            }
+            combo_pool[ci]["p_cal"].append(p_cal_val)
+            combo_pool[ci]["y"].append(y_val_arr)
+            combo_pool[ci]["ret"].append(np.asarray(spec["ret_val"], dtype=float))
+
+    # pooled-val scoring of every combo + selection (Python max keeps the FIRST max ->
+    # deterministic tie order); nan PR-AUC (single-class pooled val) sorts last
+    grid_rows: list[dict] = []
+    for ci, combo in enumerate(combos):
+        p_pool = (
+            np.concatenate(combo_pool[ci]["p_cal"]) if combo_pool[ci]["p_cal"] else np.array([])
+        )
+        y_pool = np.concatenate(combo_pool[ci]["y"]) if combo_pool[ci]["y"] else np.array([])
+        ret_pool = np.concatenate(combo_pool[ci]["ret"]) if combo_pool[ci]["ret"] else np.array([])
+        if y_pool.size and 0 < y_pool.sum() < y_pool.size:
+            pr_auc = float(average_precision_score(y_pool, p_pool))
+        else:
+            pr_auc = float("nan")
+        act_ref = (p_pool >= 0.5).astype(float) if p_pool.size else np.array([])
+        net = float(np.sum(strategy_pnl_R(act_ref, ret_pool, cost))) if ret_pool.size else 0.0
+        grid_rows.append(
+            {
+                **combo,
+                "val_pr_auc": pr_auc,
+                "val_net_R": net,
+                "val_act_rate_p05": float(act_ref.mean()) if act_ref.size else 0.0,
+                "n_val_pooled": int(y_pool.size),
+            }
+        )
+
+    def _sel_key(ci: int) -> tuple[float, float]:
+        row = grid_rows[ci]
+        pr = row["val_pr_auc"]
+        return (pr if pr == pr else float("-inf"), row["val_net_R"])  # nan -> -inf
+
+    best_ci = max(range(len(combos)), key=_sel_key) if combos else 0
+    selected_combo = dict(combos[best_ci]) if combos else {}
+    selected_params = {**DEFAULT_LGBM_PARAMS, **selected_combo, **pin}
+    lgbm_tuning_record = {
+        "criterion": "max pooled val PR-AUC on the POOLED purged/embargoed val tails of all "
+        "folds (never the OOS test); tie-break = val net R at the reference rule p_cal >= 0.5",
+        "selected": selected_combo,
+        "selected_params": selected_params,
+        "n_combos": len(combos),
+        "n_val_pooled": int(grid_rows[best_ci]["n_val_pooled"]) if grid_rows else 0,
+        "early_stopping_rounds": early_stopping_rounds,
+        "grid": grid_rows,
+    }
+    _update_config_json(
+        run_dir, {"lgbm_params": selected_params, "lgbm_tuning": lgbm_tuning_record}
+    )
+
+    # ---- week-7 (ROUND8): calibrator fit on the EXPANDING val tail — all purged val
+    # events up to the fold (the pooled last-slices of windows 0..wi, each held out
+    # from its OWN window's model), not just the last slice of the current window.
+    # cal_brier stays on the current fold's held-out tail (cal_brier_scope=val_heldout).
+    # cal_method="auto" fits isotonic AND platt on the expanding tail and picks per
+    # fold by VAL BRIER ONLY (never OOS); the choice is recorded in the fold row.
+    def _fit_expanding_calibrator(
+        p_exp: np.ndarray, y_exp: np.ndarray, p_cur: np.ndarray, y_cur: np.ndarray
+    ) -> tuple[object, str, dict | None]:
+        if cal_method == "auto":
+            briers: dict[str, float] = {}
+            cands: dict[str, object] = {}
+            for m in CAL_METHODS:
+                c = fit_calibrator(y_exp, p_exp, method=m)
+                briers[m] = float(np.mean((apply_calibrator(c, p_cur) - y_cur) ** 2))
+                cands[m] = c
+            best_m = min(CAL_METHODS, key=lambda m: briers[m])  # val Brier only
+            return cands[best_m], best_m, briers
+        return fit_calibrator(y_exp, p_exp, method=cal_method), cal_method, None
+
+    # fold cache with the SELECTED combo only; the OOS proba is predicted here for the
+    # first time — strictly AFTER the val-only selection (no OOS leakage, ROUND7)
+    fold_cache: list[dict] = []
+    exp_p: list[np.ndarray] = []  # expanding val tail: raw val proba of windows 0..wi
+    exp_y: list[np.ndarray] = []
+    cal_method_counts: dict[str, int] = {}
+    for spec in fold_specs:  # window order (wi ascending) -> the tail really expands
+        f = fitted[(spec["wi"], best_ci)]
+        exp_p.append(np.asarray(f["proba_val"], dtype=float))
+        exp_y.append(np.asarray(spec["y_val"].to_numpy(), dtype=float))
+        p_exp = np.concatenate(exp_p)
+        y_exp = np.concatenate(exp_y)
+        y_val_arr = spec["y_val"].to_numpy()
+        calibrator, cal_method_sel, cal_briers = _fit_expanding_calibrator(
+            p_exp, y_exp, np.asarray(f["proba_val"], dtype=float), y_val_arr
+        )
+        p_cal_val = apply_calibrator(calibrator, f["proba_val"])
+        cal_brier = float(np.mean((p_cal_val - y_val_arr) ** 2))  # held-out val tail Brier
+        cal_method_counts[cal_method_sel] = cal_method_counts.get(cal_method_sel, 0) + 1
+        fold_cache.append(
+            {
+                "wi": spec["wi"],
+                "w": spec["w"],
+                "model": f["model"],
+                "calibrator": calibrator,  # week-7: fit on the EXPANDING val tail
+                "te_pos": spec["te_pos"],
+                "Xte_index": spec["Xte"].index,
+                "proba_te": f["model"].predict_proba(spec["Xte"])[:, 1],
+                "yte": spec["yte"],
+                "ret_te": spec["ret_te"],
+                "dir_te": spec["dir_te"],
+                "kz_val": spec["kz_val"],
+                "kz_te": spec["kz_te"],
+                "p_cal_val": p_cal_val,
+                "y_val": y_val_arr,
+                "ret_val": np.asarray(spec["ret_val"], dtype=float),
+                "cal_brier": cal_brier,
+                "cal_brier_candidates": cal_briers,
+                "cal_method": cal_method_sel,
+                "cal_n": int(len(p_exp)),  # expanding tail size (all purged val up to this fold)
+                "val_n": int(len(y_val_arr)),  # this fold's held-out tail size
+                "best_iteration": f["best_iteration"],
+            }
+        )
+
+    # ---- pooled tuning of (alpha, p_thresh): ONE pair for the whole run (ROUND6 item 1) ----
+    pooled_tuning: dict | None = None
+    if tune_mode == "pooled":
+        if not fold_cache:
+            raise ValueError("tune_mode='pooled' but no usable WFO fold was built")
+        p_pool = np.concatenate([fc["p_cal_val"] for fc in fold_cache])
+        y_pool = np.concatenate([fc["y_val"] for fc in fold_cache])
+        ret_pool = np.concatenate([fc["ret_val"] for fc in fold_cache])
+        # week-7 (ROUND8): Mondrian — per-killzone quantiles on the pooled purged val tails
+        groups_pool = (
+            np.concatenate([np.asarray(fc["kz_val"]) for fc in fold_cache]) if mondrian else None
+        )
+        pooled_tuning = tune_act_rule(
+            p_pool,
+            y_pool,
+            ret_pool,
+            cost=cost,
+            alpha_grid=alpha_grid,
+            p_thresh_grid=p_thresh_grid,
+            flat_mass=flat_mass,
+            min_act_rate=min_act_rate,
+            coverage_band=coverage_band,
+            groups=groups_pool,
+            min_group_cal=min_group_cal,
+        )
+        # record the chosen (alpha, p_thresh) in config.json (ROUND6: one pair, recorded)
+        _update_config_json(
+            run_dir,
+            {
+                "tuned_alpha": pooled_tuning["alpha"],
+                "tuned_p_thresh": pooled_tuning["p_thresh"],
+                "mondrian": pooled_tuning["mondrian"],
+                "tuning": {
+                    **{k: v for k, v in pooled_tuning.items() if k not in ("conformal", "grid")},
+                    "grid": pooled_tuning["grid"],
+                },
+            },
+        )
+
+    # ---- pass 2: apply the ONE act rule per fold, record OOS per-event flags ----
+    fold_rows = []
+    oos_true = np.full(len(X), -1)
+    oos_proba_raw = np.full(len(X), np.nan)
+    oos_proba_cal = np.full(len(X), np.nan)
+    oos_act = np.zeros(len(X), dtype=bool)
+    oos_pos = np.zeros(len(X), dtype=float)
+    oos_cover = np.full(len(X), np.nan)
+    oos_fold = np.full(len(X), -1)
+    models = []
+    for fc in fold_cache:
+        wi, w = fc["wi"], fc["w"]
+        models.append(fc["model"])
+        p_cal_te = apply_calibrator(fc["calibrator"], fc["proba_te"])
+        if tune_mode == "pooled":
+            assert pooled_tuning is not None  # set above when tune_mode == "pooled"
+            conformal = pooled_tuning["conformal"]
+            alpha_c = pooled_tuning["alpha"]
+            p_th_c = pooled_tuning["p_thresh"]
+        else:  # per_fold (week-4 behavior, kept behind the flag)
+            t = tune_act_rule(
+                fc["p_cal_val"],
+                fc["y_val"],
+                fc["ret_val"],
+                cost=cost,
+                alpha_grid=alpha_grid,
+                p_thresh_grid=p_thresh_grid,
+                flat_mass=flat_mass,
+                min_act_rate=min_act_rate,
+                coverage_band=coverage_band,
+                groups=np.asarray(fc["kz_val"]) if mondrian else None,
+                min_group_cal=min_group_cal,
+            )
+            conformal = t["conformal"]
+            alpha_c = t["alpha"]
+            p_th_c = t["p_thresh"]
+        # the SAME calibrated proba everywhere: conformal set, act threshold, reported metrics
+        # week-7: Mondrian — each OOS event's set uses its KILLZONE's quantile
+        kz_te = np.asarray(fc["kz_te"]) if mondrian else None
+        sets_te = conformal_predict_set(conformal, proba3(p_cal_te, flat_mass), kz_te)
+        act = act_rule(sets_te, p_cal_te, p_th_c)  # THE act rule (per fold) — UNCHANGED
+        # OOS conformal coverage: is the true class inside the predicted set?
+        yte_arr = fc["yte"]
+        y3_te = np.where(yte_arr == 1, 1, -1)
+        cls_idx = np.array([{-1: 0, 0: 1, 1: 2}[int(v)] for v in y3_te])
+        cover_te = sets_te[np.arange(len(y3_te)), cls_idx].astype(float)
+        coverage = float(np.mean(cover_te)) if len(cover_te) else float("nan")
+        # week-7: per-killzone OOS coverage within the fold (Mondrian audit)
+        coverage_per_kz = coverage_by_group(y3_te, sets_te, fc["kz_te"])
+        # record OOS
+        te_pos = fc["te_pos"]
+        oos_true[te_pos] = yte_arr
+        oos_proba_raw[te_pos] = fc["proba_te"]
+        oos_proba_cal[te_pos] = p_cal_te  # last writer wins on overlapping windows (documented)
+        oos_act[te_pos] = act
+        oos_cover[te_pos] = cover_te
+        oos_fold[te_pos] = wi
+        dir_te = fc["dir_te"]
+        pos = np.where(act, dir_te, 0).astype(float)
+        oos_pos[te_pos] = pos
+        # per-fold trading: SIGN-CORRECT (ret_R already trade-signed, do not multiply by pos)
+        retR_te = fc["ret_te"]
+        strat = pd.Series(strategy_pnl_R(pos, retR_te, cost), index=fc["Xte_index"])
+        tm = trading_metrics_R(strat)
+        cm = classification_metrics(yte_arr, p_cal_te, pos_label=1)
+        # week-6 (ROUND7) constant-model detector: a constant OOS proba (nunique <= 1)
+        # means the GBM found no admissible split (fold smaller than min_data_in_leaf)
+        # and is just the base rate — log CONSTANT_MODEL in the fold row + warn
+        proba_te = fc["proba_te"]
+        flag_raw = constant_proba_flag(proba_te)
+        flag_cal = constant_proba_flag(p_cal_te)
+        fold_warnings = [f for f in (flag_raw, flag_cal) if f]
+        # dedupe, keep order
+        fold_warnings = list(dict.fromkeys(fold_warnings))
+        if fold_warnings:
+            warnings.warn(
+                f"{CONSTANT_MODEL}: fold {wi} OOS proba is constant "
+                f"(nunique raw={np.unique(proba_te).size}, cal={np.unique(p_cal_te).size}, "
+                f"n_test={len(yte_arr)}) — the GBM found no admissible split (train fold too "
+                "small for min_data_in_leaf); check lgbm_params / min_train_events (ROUND7)",
+                UserWarning,
+                stacklevel=2,
+            )
+        row = {
+            "fold": wi,
+            "train": [str(w.train_start), str(w.train_end)],
+            "test": [str(w.test_start), str(w.test_end)],
+            "embargo_gap": str(w.test_start - w.train_end),
+            "n_test": int(len(yte_arr)),
+            "alpha": alpha_c,
+            "p_thresh": p_th_c,
+            "act_rate": float(act.mean()),
+            "n_act": int(act.sum()),
+            "coverage": coverage,
+            # week-7 (ROUND8): per-killzone OOS coverage in the fold + expanding-tail cal
+            "coverage_per_killzone": coverage_per_kz,
+            **cm,
+            **tm,
+            "cal_brier": fc["cal_brier"],  # honest: computed on the held-out val tail
+            "cal_brier_scope": "val_heldout",
+            "cal_scope": "val_expanding",  # calibrator fit on all purged val up to this fold
+            "cal_method": fc["cal_method"],
+            "cal_brier_candidates": fc["cal_brier_candidates"],
+            "cal_n": fc["cal_n"],
+            "val_n": fc["val_n"],
+            # week-6 (ROUND7): constant-model detector + early-stopping audit
+            "proba_nunique": int(np.unique(proba_te).size),
+            "proba_cal_nunique": int(np.unique(p_cal_te).size),
+            "constant_model": bool(fold_warnings),
+            "warnings": fold_warnings,
+            "best_iteration": int(fc["best_iteration"]),
+        }
+        fold_rows.append(row)
+        append_metrics(run_dir, row)
+        save_checkpoint(
+            paths.models,
+            exp,
+            {"exp": exp, "fold": wi, "n_folds": len(windows), "models": len(models)},
+        )
+
+    # week-6 (ROUND7): pooled constant-model summary + one loud warning if any fold
+    # collapsed to a constant predictor
+    n_constant_folds = int(sum(1 for r in fold_rows if r["constant_model"]))
+    if n_constant_folds:
+        warnings.warn(
+            f"{CONSTANT_MODEL}: {n_constant_folds}/{len(fold_rows)} folds produced a constant "
+            "OOS proba — the model is the base rate on those folds (ROUND7 root cause: train "
+            "folds of 35-56 events vs min_data_in_leaf); see folds[].constant_model",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    # aggregate OOS metrics — the SAME act rule as per fold (per-event act flags recorded above)
+    mask = oos_true >= 0
+    agg_cls = classification_metrics(oos_true[mask], oos_proba_cal[mask], pos_label=1)
+    strat_all = pd.Series(strategy_pnl_R(oos_pos, meta["ret_R"].to_numpy(), cost), index=X.index)
+    agg_trade = trading_metrics_R(strat_all)
+    cover_agg = float(np.nanmean(oos_cover[mask])) if mask.any() else float("nan")
+    # week-7 (ROUND8): pooled OOS coverage PER KILLZONE (Mondrian audit) + pooled
+    kz_all = killzone_array(meta, X.index)
+    cover_per_kz: dict[str, float] = {}
+    if mask.any():
+        for kz in np.unique(kz_all[mask]):
+            mm = mask & (kz_all == kz)
+            cover_per_kz[str(kz)] = float(np.nanmean(oos_cover[mm])) if mm.any() else float("nan")
+    sum_fold_n_act = int(sum(r["n_act"] for r in fold_rows))
+    # per-killzone PR-AUC
+    per_kz = {}
+    kz_col = "killzone" if "killzone" in meta.columns else None
+    kz_groups: dict[str, np.ndarray] = {}
+    if kz_col is not None:
+        kz_groups = {k: (meta[kz_col].to_numpy() == k) for k in ("SB_London", "SB_AM", "SB_PM")}
+    else:
+        kz_groups = {
+            kz: (meta[kz].to_numpy() == 1)
+            for kz in ["SB_London", "SB_AM", "SB_PM"]
+            if kz in meta.columns
+        }
+    for kz, m in kz_groups.items():
+        mm = m & mask
+        if mm.sum() > 30:
+            per_kz[kz] = classification_metrics(oos_true[mm], oos_proba_cal[mm], pos_label=1)
+    metrics = {
+        "n_events": int(len(X)),
+        "n_features": int(X.shape[1]),
+        "n_folds": len(fold_rows),
+        "oos_classification": agg_cls,
+        "oos_trading": agg_trade,
+        "per_killzone": per_kz,
+        "act_rule": "conformal singleton {win} AND p_cal >= p_thresh; (alpha, p_thresh) tuned on "
+        f"the POOLED purged/embargoed val tails of all folds (tune_mode={tune_mode!r}); "
+        "identical per fold and in the aggregate"
+        + (
+            "; week-7 Mondrian: conformal quantiles are PER KILLZONE on the pooled val tails"
+            if mondrian
+            else "; pooled (non-Mondrian) conformal quantile"
+        ),
+        # week-5 (ROUND6): tuning record + coverage per fold (in folds[].coverage) and pooled
+        "tuning": (
+            {
+                "mode": "pooled",
+                "alpha": pooled_tuning["alpha"],
+                "p_thresh": pooled_tuning["p_thresh"],
+                "n_val_pooled": pooled_tuning["n_val"],
+                "val_act_rate": pooled_tuning["act_rate"],
+                "val_n_act": pooled_tuning["n_act"],
+                "val_coverage": pooled_tuning["coverage"],
+                "val_net_R": pooled_tuning["net_R"],
+                "constraints_met": pooled_tuning["constraints_met"],
+                "min_act_rate": min_act_rate,
+                "coverage_band": list(coverage_band),
+                "flat_mass": flat_mass,
+                # week-7 (ROUND8): Mondrian per-killzone quantiles + alpha-grid extension
+                "mondrian": pooled_tuning["mondrian"],
+                "min_group_cal": pooled_tuning["min_group_cal"],
+                "val_coverage_per_group": pooled_tuning["coverage_per_group"],
+                "groups_n_cal": pooled_tuning["groups_n_cal"],
+                "alpha_grid_extended": pooled_tuning["alpha_grid_extended"],
+                "alpha_grid_max": pooled_tuning["alpha_grid_max"],
+                "grid": pooled_tuning["grid"],
+            }
+            if pooled_tuning is not None
+            else {"mode": "per_fold", "mondrian": mondrian}
+        ),
+        # week-7 (ROUND8): calibrator method record (expanding val tail; auto = val Brier)
+        "calibration": {
+            "requested": cal_method,
+            "tail": "val_expanding",
+            "selected_counts": cal_method_counts,
+        },
+        "oos_conformal_coverage": cover_agg,
+        "conformal_coverage_oos": cover_agg,  # gate key (scripts/eval_gate.py #11)
+        "conformal_coverage_oos_per_killzone": cover_per_kz,  # week-7 Mondrian audit
+        # week-6 (ROUND7): GBM mini-grid record + constant-model detector summary
+        "lgbm_tuning": lgbm_tuning_record,
+        "oos_proba_nunique": int(np.unique(oos_proba_raw[mask]).size) if mask.any() else 0,
+        "n_constant_folds": n_constant_folds,
+        "constant_model_folds": [r["fold"] for r in fold_rows if r["constant_model"]],
+        "coverage_folds_mean": (
+            float(np.mean([r["coverage"] for r in fold_rows])) if fold_rows else float("nan")
+        ),
+        "oos_reliability": reliability_curve(oos_true[mask], oos_proba_cal[mask]),
+        "cal_brier_val_heldout_mean": (
+            float(np.mean([r["cal_brier"] for r in fold_rows])) if fold_rows else float("nan")
+        ),
+        "acted_rule": {
+            "n_trades": int(oos_act.sum()),
+            "act_rate": float(oos_act[mask].mean()) if mask.any() else 0.0,
+            "n_events_oos": int(mask.sum()),
+            "sum_fold_n_act": sum_fold_n_act,
+            # exact identity when test windows are disjoint (step == test_size); with
+            # overlapping windows the aggregate counts each event once (last writer
+            # wins) while folds double-count it — documented in docs/evaluation.md
+            "aggregate_equals_sum_folds": bool(int(oos_act.sum()) == sum_fold_n_act),
+        },
+        "mean_act_rate": float(np.mean([r["act_rate"] for r in fold_rows])) if fold_rows else 0.0,
+        "n_acted_trades": int(oos_act.sum()),
+        "embargo_bars": embargo_bars,
+        "dataset_revision": dataset_revision_full,
+        "folds": fold_rows,
+        "dsr": deflated_sharpe(
+            agg_trade.get("sharpe_per_trade", 0.0),
+            n_trials=max(len(fold_rows), 1),
+            skew=0.0,
+            kurt=3.0,
+            n_obs=max(agg_trade.get("n_trades", 1), 1),
+        ),
+        "base_rate_win": float((meta["label"] == 1).mean()) if len(meta) else None,
+    }
+    save_run_artifact(run_dir, "metrics.json", metrics)
+    # per-event OOS prediction frame (auditability — review model-eval Q3.5)
+    oos_df = pd.DataFrame(
+        {
+            "y": np.where(mask, oos_true, np.nan),
+            "proba_raw": oos_proba_raw,
+            "proba_cal": oos_proba_cal,
+            "act": oos_act,
+            "pos": oos_pos,
+            "conformal_covered": oos_cover,
+            "fold": oos_fold,
+            "direction": meta["direction"],
+            "ret_R": meta["ret_R"],
+            "killzone": meta["killzone"] if "killzone" in meta.columns else "",
+        },
+        index=X.index,
+    )
+    save_run_artifact(run_dir, "oos_predictions.parquet", oos_df[mask])
+    import joblib
+
+    (paths.models / exp).mkdir(parents=True, exist_ok=True)
+    joblib.dump(
+        {"models": models, "feature_cols": list(X.columns)}, paths.models / exp / "model.pkl"
+    )
+    return {"run_id": run_id, "metrics": metrics}

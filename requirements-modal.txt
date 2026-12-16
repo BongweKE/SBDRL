@@ -1,0 +1,35 @@
+# requirements-modal.txt — LOCKED dependencies for the Modal client + container images.
+# ROUND5 infra-ci (2026-03-30, MEDIUM-10): modal_app/app.py parses the sections below and
+# pip-installs them into the Modal image, so images are reproducible across rebuilds.
+# CI gpu-smoke installs this file for the modal CLI (client section). All pins verified
+# py3.12-compatible (Modal image python_version="3.12"); local .venv may be 3.14 — keep
+# these compatible with both (see .python-version = 3.12 for CI/Modal).
+# Bump deliberately via PR.
+
+# --- client ---   (modal CLI only; CI + local .venv-modal, NOT baked into the image)
+modal==1.7.0
+
+# --- image-base ---   (ingest / eda / eval / gpu-check image)
+pandas==3.1.2
+numpy==2.5.5
+pyarrow==26.0.1
+requests==2.34.2
+huggingface_hub==2.7.0
+PyYAML==6.0.5
+typer==0.29.3
+rich==15.0.0
+scipy==1.18.1
+scikit-learn==1.10.0  # eval/metrics.py (MCC etc.) — needed by the base image's eval job
+
+# --- image-train ---   (added on top of image-base for the train image)
+scikit-learn==1.10.0
+lightgbm==4.7.0
+catboost==1.2.10
+statsmodels==0.15.0
+matplotlib==3.11.2
+shap==0.50.0
+optuna==4.8.0
+joblib==1.6.0
+duckdb==1.5.3
+# xgboost intentionally omitted (its wheel pulls nvidia-nccl-cu13, 206 MB); LightGBM is primary
+# NOTE: no hf_transfer — HF_HUB_ENABLE_HF_TRANSFER was removed (downloads go through requests)

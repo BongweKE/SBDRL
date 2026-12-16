@@ -214,3 +214,32 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ===== SBDRL project-specific =====
+# Large / generated data — rebuilt from Hugging Face (h0d4r1/SPX), never committed
+/data/
+/runs/
+/models/
+*.parquet
+*.feather
+*.csv.gz
+# Model binaries & checkpoints — live on HF Hub / Modal Volume / GCS, not git
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.zip
+*.onnx
+*.pkl
+*.joblib
+# Modal dedicated venv (see docs/sops.md)
+.venv-modal/
+# Experiment tracking local stores
+mlruns/
+.wandb/
+# Notebooks checkpoints & outputs
+.ipynb_checkpoints/
+*.ipynb
+# Logs
+/logs/
+*.log
