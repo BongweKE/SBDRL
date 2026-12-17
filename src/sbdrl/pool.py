@@ -44,14 +44,17 @@ def symbol_labels_name(symbol: str, suffix: str = "") -> str:
     return f"labels_{symbol}_{suffix}.parquet" if suffix else f"labels_{symbol}.parquet"
 
 
-def pool_features_name(suffix: str = "") -> str:
-    """Pooled feature file name: ``features_pool_<suffix>.parquet`` (or ``features_pool.parquet``)."""
-    return f"features_pool_{suffix}.parquet" if suffix else "features_pool.parquet"
+def pool_features_name(suffix: str = "", symbols: tuple[str, ...] = ()) -> str:
+    """Pooled feature file name. W23 fix: include a short symbol-set token so pools with
+    different symbol sets never collide on one filename (ES,NAS vs ES,NAS,NQ)."""
+    tag = "_" + "-".join(symbols) if symbols else ""
+    return f"features_pool{tag}_{suffix}.parquet" if suffix else f"features_pool{tag}.parquet"
 
 
-def pool_labels_name(suffix: str = "") -> str:
-    """Pooled label file name: ``labels_pool_<suffix>.parquet`` (or ``labels_pool.parquet``)."""
-    return f"labels_pool_{suffix}.parquet" if suffix else "labels_pool.parquet"
+def pool_labels_name(suffix: str = "", symbols: tuple[str, ...] = ()) -> str:
+    """Pooled label file name (same symbol-set token as features)."""
+    tag = "_" + "-".join(symbols) if symbols else ""
+    return f"labels_pool{tag}_{suffix}.parquet" if suffix else f"labels_pool{tag}.parquet"
 
 
 def _assert_utc_index(df: pd.DataFrame, what: str) -> None:
