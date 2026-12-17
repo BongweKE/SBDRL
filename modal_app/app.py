@@ -18,6 +18,8 @@ Run (workspace ciforicraf-ai, secret names per docs/sops.md):
       modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S [--push] [--resume --run-id <id>] [--min-act-rate 0.30]
       modal run modal_app/app.py --job gpu-check --gpu T4     # tiny: assert GPU wiring
       modal run modal_app/app.py --job eval --run-id <id>     # writes metrics_summary.json
+      modal run modal_app/app.py --job ts-eval --run-id <id> --symbol ES        # W15b: TS filters on the run's OOS events (CPU)
+      modal run modal_app/app.py --job meta-train --run-id <id> --algo ppo --gpu L40S --symbol ES  # W15b: meta-labeler on frozen GBM signals
 
 Multi-symbol (ROUND11 W9): --dataset/--symbol resolve through HF_DATASETS. ES/NQ futures
 (free, pinned syncster-data/historical-market-data, parquet layout — ingest happens
@@ -142,6 +144,10 @@ GPU_PRICE_USD_HR = {"T4": 0.54, "A10G": 1.00, "L40S": 1.99, "A100": 2.19, "H100"
 CPU_PRICE_USD_HR = 0.13  # approx blended CPU-only container rate, for the cost print only
 
 TRAIN_TIMEOUT_S = 6 * 3600
+# W15b (ADR-0012): ts-eval is a cheap CPU job on an existing run's OOS events; meta-train is
+# a GPU job capped at 4 h (plan cap $7.96/run at L40S $1.99/h).
+TS_EVAL_TIMEOUT_S = 1800
+META_TIMEOUT_S = 4 * 3600
 # Commit the checkpoint (models Volume) every N folds inside the fold loop — NOT only at
 # function exit, otherwise a timeout kill loses everything since the last commit
 # (ROUND5 CRITICAL-2). N is configurable via env; default 10.
@@ -810,6 +816,102 @@ def evaluate(run_id: str, matrix_size: int = 1, symbol: str = "") -> dict:
     }
 
 
+@app.function(**_common(None, BASE_IMAGE, timeout=TS_EVAL_TIMEOUT_S))  # CPU
+def ts_eval(run_id: str, symbol: str = "", features_file: str = "") -> dict:
+    """W15-b2 (ADR-0012): event-conditional TS baselines on an existing run's OOS events.
+
+    Joins expanding pre-event GARCH(1,1) / ARIMA(1,0,1) / 2-state HMM filters (strictly
+    causal — fits use only bars strictly before each event) to
+    /runs/<run_id>/artifacts/oos_predictions.parquet + the bar-level features parquet, and
+    writes /runs/<run_id>/artifacts/{ts_filters.parquet, ts_eval_summary.json} plus a
+    ``ts_eval`` section merged into the run's metrics.json (existing keys untouched).
+    Per-killzone precision/expectancy of 'TS filter AND GBM act' vs 'GBM act only' —
+    filters only, never standalone trading.
+    """
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.eval.ts_filters import run_ts_eval
+
+    symbol = symbol or "ES"
+    features_file = features_file or f"features_{symbol}.parquet"
+    run_dir = Path("/runs") / run_id
+    if not (run_dir / "artifacts" / "oos_predictions.parquet").exists():
+        raise SystemExit(
+            f"no oos_predictions.parquet under {run_dir}/artifacts — run --job eval first"
+        )
+    summary = run_ts_eval(run_dir, Path("/data/processed") / features_file)
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return summary
+
+
+@app.function(**_common(None, TRAIN_IMAGE, timeout=META_TIMEOUT_S))
+def meta_train(
+    run_id: str,
+    algo: str = "ppo",
+    gpu: str = "L40S",
+    symbol: str = "",
+    features_file: str = "",
+    labels_file: str = "",
+    total_timesteps: int = 20000,
+    seed: int = 42,
+    size_cap_R: float = 2.0,
+    timeout_s: int = META_TIMEOUT_S,
+) -> dict:
+    """W15-b1 (ADR-0002/0012): PPO/SAC meta-labeler on a run's FROZEN GBM signals (GPU job).
+
+    Replays each WFO fold's train block through the stored fold model (/models/<exp>/
+    model.pkl) to get p_cal, trains a small numpy PPO (Discrete {abstain, 0.5R, 1R, 2R}) or
+    discrete SAC on the train folds only with reward = net R after cost (abstain = 0),
+    evaluates on the OOS ACTED set (the meta only filters/sizes — never originates a trade),
+    and writes /runs/<run_id>-meta-<algo>/ (gate-compatible oos_predictions.parquet with
+    act/pos/size/meta_action) plus a ``meta_metrics`` section in the base run's metrics.json.
+    """
+    import sys
+    from dataclasses import replace
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import Paths
+    from sbdrl.meta import ALGOS, run_meta_train
+
+    if algo not in ALGOS:
+        raise SystemExit(f"unknown --algo {algo!r}; choose one of {list(ALGOS)}")
+    if gpu not in GPU_CHOICES:
+        raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
+    gpu_info = _assert_gpu_visible(gpu)
+    _print_cost(timeout_s, gpu)
+    paths = replace(
+        Paths(),
+        runs=Path("/runs"),
+        models=Path("/models"),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+    )
+    symbol = symbol or "ES"
+    features_file = features_file or f"features_{symbol}.parquet"
+    labels_file = labels_file or f"labels_{symbol}.parquet"
+    run_dir = paths.runs / run_id
+    if not (run_dir / "metrics.json").exists():
+        raise SystemExit(f"no metrics.json under {run_dir} — unknown --run-id {run_id!r}")
+    print(f"[meta-train] run_id={run_id} algo={algo} gpu={gpu_info.get('nvidia_smi', gpu)}")
+    result = run_meta_train(
+        run_id,
+        paths,
+        algo=algo,
+        features_path=paths.processed / features_file,
+        labels_path=paths.processed / labels_file,
+        symbol=symbol,
+        total_timesteps=total_timesteps,
+        seed=seed,
+        size_cap_R=size_cap_R,
+    )
+    modal.Volume.from_name("sbdrl-runs").commit()
+    modal.Volume.from_name("sbdrl-models").commit()
+    return result
+
+
 def _git_sha_short() -> str:
     """Entrypoint-side git sha so cloud run_ids carry the code version (ROUND5 HIGH-3).
 
@@ -859,6 +961,11 @@ def main(
     variants: bool = False,
     years: str = "2021,2022,2023",
     timeout_s: int = TRAIN_TIMEOUT_S,
+    algo: str = "ppo",
+    total_timesteps: int = 20000,
+    seed: int = 42,
+    size_cap_R: float = 2.0,
+    meta_timeout_s: int = META_TIMEOUT_S,
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
@@ -918,5 +1025,34 @@ def main(
         )
     elif job == "eval":
         print(evaluate.remote(run_id, matrix_size, symbol))
+    elif job == "ts-eval":
+        # W15b: CPU job on an existing run's OOS confluence events (ADR-0012)
+        if not run_id:
+            raise SystemExit("--job ts-eval requires --run-id <id>")
+        print(ts_eval.remote(run_id, symbol, features_file))
+    elif job == "meta-train":
+        # W15b: GPU meta-labeler on the run's frozen GBM signals (ADR-0002/0012); --gpu is
+        # really applied via with_options like train (ROUND5 CRITICAL-1)
+        if not run_id:
+            raise SystemExit("--job meta-train requires --run-id <id>")
+        if algo not in ("ppo", "sac"):
+            raise SystemExit(f"unknown --algo {algo!r}; choose ppo|sac")
+        _print_cost(meta_timeout_s, gpu)
+        print(
+            meta_train.with_options(gpu=modal_gpu, timeout=meta_timeout_s).remote(
+                run_id=run_id,
+                algo=algo,
+                gpu=gpu,
+                symbol=symbol,
+                features_file=features_file,
+                labels_file=labels_file,
+                total_timesteps=total_timesteps,
+                seed=seed,
+                size_cap_R=size_cap_R,
+                timeout_s=meta_timeout_s,
+            )
+        )
     else:
-        raise SystemExit(f"unknown job {job!r} (ingest|eda|features|gpu-check|train|eval)")
+        raise SystemExit(
+            f"unknown job {job!r} (ingest|eda|features|gpu-check|train|eval|ts-eval|meta-train)"
+        )

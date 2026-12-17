@@ -20,3 +20,4 @@ Write one for: new dependency, data/model contract change, security/auth, infra 
 - [0009](0009-leak-fixes-and-confluence-spec.md) — P0 leak fixes (causal pivots/OB, HTF asof-join, FFD orientation, WFO embargo) + Silver Bullet confluence spec
 - [0010](0010-advisor-packaging.md) — Packaged historic advisor: per-bar advice (tiers A/B/C, abstain) + provenance + model card from a finished run; honest "no edge on SPX CFD" packaging
 - [0011](0011-w15a-dolr-sweep-sizing-features.md) — W15a: capped-DoL `dol_r` TP mode + 12-cell TP:SL sweep label matrix, eval-side sizing (half-Kelly/fixed on pooled val tails, `size` column), top-5 causal microstructure features
+- [0012](0012-w15b-ts-filters-meta-labeler.md) — W15b: `ts-eval` CPU job (strictly pre-event GARCH(1,1)/ARIMA(1,0,1)/2-state HMM filters at confluence only, `ts_eval` metrics section) + `meta-train` GPU job (numpy PPO/SAC meta-labeler on frozen GBM signals, ADR-0002: filter/size only, `meta_metrics` section)
