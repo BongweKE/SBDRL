@@ -1420,3 +1420,75 @@ def test_w11_cal_method_counts_synthetic_auto_run(tmp_path):
     from collections import Counter
 
     assert dict(Counter(f["cal_method"] for f in m["folds"])) == counts
+
+
+# ---- W13 (ROUND13): min_act_rate passthrough — the lever for the gate's n>=300 -------
+
+
+def test_w13_min_act_rate_default_and_passthrough_recorded(tmp_path):
+    """W13: ``train_advisor(min_act_rate=...)`` is the act-rate feasibility floor for the
+    pooled act-rule tuning (default 0.10). Runs can raise it (e.g. 0.30) to target the
+    edge gate's n_trades >= 300 acted-trade floor. The value is recorded in config.json
+    ("min_act_rate") and metrics.json["tuning"]["min_act_rate"], and is forwarded into
+    tune_act_rule (the tuner's feasibility filter uses it)."""
+    import inspect
+
+    sig = inspect.signature(train_advisor)
+    assert sig.parameters["min_act_rate"].default == 0.10
+
+    rng = np.random.default_rng(7)
+    idx = pd.date_range("2021-01-04", periods=400, freq="1D", tz="UTC")
+    n = len(idx)
+    feats = pd.DataFrame(
+        {
+            "ret_1": rng.normal(0, 0.001, n),
+            "vol_20": rng.uniform(0.0005, 0.002, n),
+            "range_atr_ratio": rng.uniform(0.2, 2.0, n),
+            "SB_AM": rng.integers(0, 2, n),
+            "SB_London": rng.integers(0, 2, n),
+            "SB_PM": rng.integers(0, 2, n),
+        },
+        index=idx,
+    )
+    labels = pd.DataFrame(
+        {
+            "direction": rng.choice([-1, 1], n),
+            "label": rng.choice([-1, 1], n),
+            "ret_R": rng.normal(0, 1, n),
+            "mfe_R": rng.uniform(0, 3, n),
+            "mae_R": rng.uniform(-3, 0, n),
+            "bars_held": rng.integers(1, 60, n),
+        },
+        index=idx,
+    )
+    proc = tmp_path / "processed"
+    proc.mkdir(parents=True)
+    feats.to_parquet(proc / "features.parquet")
+    labels.to_parquet(proc / "labels.parquet")
+    paths = replace(
+        Paths(),
+        runs=tmp_path / "runs",
+        models=tmp_path / "models",
+        processed=proc,
+        raw=tmp_path / "raw",
+    )
+    result = train_advisor(
+        features_path=proc / "features.parquet",
+        labels_path=proc / "labels.parquet",
+        cfg=Config(),
+        paths=paths,
+        exp="w13-minact",
+        train_size_days=200,
+        test_size_days=60,
+        step_days=60,
+        embargo_bars=60,
+        min_act_rate=0.05,  # W13 passthrough: below the 0.10 default, recorded verbatim
+    )
+    cfg_json = json.loads((paths.runs / result["run_id"] / "config.json").read_text())
+    assert cfg_json["min_act_rate"] == 0.05
+    assert result["metrics"]["tuning"]["mode"] == "pooled"
+    assert result["metrics"]["tuning"]["min_act_rate"] == 0.05
+    # the tuner grid rows were evaluated with this floor: feasibility implies
+    # act_rate >= min_act_rate (coverage band is margin-shifted, W11)
+    for row in result["metrics"]["tuning"]["grid"]:
+        assert not row["feasible"] or row["act_rate"] >= 0.05

@@ -548,7 +548,9 @@ def train_advisor(
     alpha_grid: tuple[float, ...] = (0.05, 0.10, 0.15, 0.20),
     p_thresh_grid: tuple[float, ...] = (0.5, 0.6, 0.7, 0.8),
     tune_mode: str = "pooled",  # "pooled" (default, ROUND6) | "per_fold" (week-4 behavior)
-    min_act_rate: float = 0.10,  # feasibility floor: val act_rate >= 10% of events
+    min_act_rate: float = 0.10,  # feasibility floor: val act_rate >= this fraction of events.
+    # W13: raise (e.g. 0.30) to target the edge gate's n_trades >= 300 acted-trade floor —
+    # recorded in config.json ("min_act_rate") and metrics.json["tuning"]["min_act_rate"]
     coverage_band: tuple[float, float] = (0.85, 0.95),  # OOS conformal coverage target
     flat_mass: float = 0.0,  # ROUND6 item 4: explicit flat-class mass (was silent 1e-6)
     cal_method: str = "isotonic",  # "isotonic" (default) | "platt" | "auto" (val Brier only)

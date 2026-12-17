@@ -15,7 +15,7 @@ Pattern (from trees-significance / ModalDocs, see docs/research/inbox/modal-play
 Run (workspace ciforicraf-ai, secret names per docs/sops.md):
       modal run modal_app/app.py --job ingest --years 2021 2022 2023
       modal run modal_app/app.py --job eda
-      modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S [--push] [--resume --run-id <id>]
+      modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S [--push] [--resume --run-id <id>] [--min-act-rate 0.30]
       modal run modal_app/app.py --job gpu-check --gpu T4     # tiny: assert GPU wiring
       modal run modal_app/app.py --job eval --run-id <id>     # writes metrics_summary.json
 
@@ -528,8 +528,14 @@ def train(
     revision: str | None = None,
     symbol: str = "SPXUSD",
     alpha_margin: float = 0.05,
+    min_act_rate: float = 0.10,
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
+
+    ``min_act_rate`` (W13): feasibility floor for the pooled act-rule tuning — the tuned
+    (alpha, p_thresh) must act on >= this fraction of the pooled val events (default 0.10);
+    raise it (e.g. --min-act-rate 0.30) to target the gate's n_trades >= 300 acted-trade
+    floor. Recorded in config.json ("min_act_rate") and metrics.json["tuning"].
 
     GPU: the entrypoint applies ``with_options(gpu=...)``; here we assert the GPU is actually
     visible and fail loudly otherwise, and log the startup record into metrics.jsonl.
@@ -625,6 +631,7 @@ def train(
         min_train_events=min_train_events,
         val_folds=val_folds,
         alpha_margin=alpha_margin,
+        min_act_rate=min_act_rate,  # W13: act-rate floor passthrough (n_trades>=300 gate)
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -763,14 +770,17 @@ def evaluate(run_id: str, matrix_size: int = 1, symbol: str = "") -> dict:
     # cost sweep: flat-R grid (gate v1, row cost_R=0.1) + multiplier grid on the per-killzone
     # cost model (gate v2, row cost_R=1.0 == realistic per-kz cost) + per-year positivity
     if len(acted):
+        # event level: each acted event is one round trip -> dpos = |pos| (docs/evaluation.md
+        # cost contract; W13 fix — without it the sweep charged cost only on |Δpos| transitions)
         metrics["cost_sweep"] = cost_sweep_with_ci(
-            acted["ret_R"], acted["pos"], grid=(0.0, 0.02, 0.05, 0.1, 0.2)
+            acted["ret_R"], acted["pos"], grid=(0.0, 0.02, 0.05, 0.1, 0.2), dpos=acted["pos"].abs()
         )
         if cost_model is not None and "killzone" in oos.columns:
             mult_rows = cost_sweep_with_ci(
                 acted["ret_R"],
                 acted["pos"],
                 grid=(0.5, 1.0, 2.0),
+                dpos=acted["pos"].abs(),
                 killzone=acted["killzone"],
                 cost_R_by_killzone=cost_R_map(cost_model),
             )
@@ -838,6 +848,7 @@ def main(
     val_folds: int = 5,
     matrix_size: int = 1,
     alpha_margin: float = 0.05,
+    min_act_rate: float = 0.10,
     window: int = 30,
     variants: bool = False,
     years: str = "2021,2022,2023",
@@ -894,6 +905,7 @@ def main(
                 revision=revision,
                 symbol=symbol,
                 alpha_margin=alpha_margin,
+                min_act_rate=min_act_rate,  # W13: --min-act-rate passthrough
             )
         )
     elif job == "eval":
