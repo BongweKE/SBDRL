@@ -529,6 +529,8 @@ def train(
     symbol: str = "SPXUSD",
     alpha_margin: float = 0.05,
     min_act_rate: float = 0.10,
+    adaptive_conformal: bool = False,
+    min_data_in_leaf: int = 10,
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -632,6 +634,8 @@ def train(
         val_folds=val_folds,
         alpha_margin=alpha_margin,
         min_act_rate=min_act_rate,  # W13: act-rate floor passthrough (n_trades>=300 gate)
+        adaptive_conformal=adaptive_conformal,
+        lgbm_params={"min_data_in_leaf": min_data_in_leaf},
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -849,6 +853,8 @@ def main(
     matrix_size: int = 1,
     alpha_margin: float = 0.05,
     min_act_rate: float = 0.10,
+    adaptive_conformal: bool = False,
+    min_data_in_leaf: int = 10,
     window: int = 30,
     variants: bool = False,
     years: str = "2021,2022,2023",
@@ -906,6 +912,8 @@ def main(
                 symbol=symbol,
                 alpha_margin=alpha_margin,
                 min_act_rate=min_act_rate,  # W13: --min-act-rate passthrough
+                adaptive_conformal=adaptive_conformal,
+                min_data_in_leaf=min_data_in_leaf,
             )
         )
     elif job == "eval":
