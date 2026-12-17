@@ -1,0 +1,2490 @@
+{
+  "n_events": 477,
+  "n_features": 122,
+  "n_folds": 29,
+  "oos_classification": {
+    "pr_auc": 0.5714956423663423,
+    "brier": 0.23991081173529394,
+    "brier_base_rate": 0.24275129637972184,
+    "base_rate": 0.4148606811145511,
+    "ece": 0.11085632179006137,
+    "mcc": 0.2557324783665455
+  },
+  "oos_trading": {
+    "n": 477,
+    "n_trades": 51,
+    "cum_R": 43.249344428002324,
+    "hit_rate": 0.6274509803921569,
+    "payoff_ratio": 2.1985155749708727,
+    "expectancy_R": 0.8480263613333797,
+    "sharpe_per_trade": 0.9787345418767865,
+    "max_drawdown_R": -5.111893582866152
+  },
+  "sizing": {
+    "mode": "none",
+    "cap_R": 5.0
+  },
+  "oos_trading_sized": null,
+  "per_killzone": {
+    "SB_AM": {
+      "pr_auc": 0.664736264814431,
+      "brier": 0.2644214909736601,
+      "brier_base_rate": 0.24710949242687016,
+      "base_rate": 0.553763440860215,
+      "ece": 0.15642002940039873,
+      "mcc": 0.22060519319786273,
+      "pr_auc_ci": [
+        0.5530204995023454,
+        0.7677800244188159
+      ],
+      "pr_auc_ci_lower": 0.5530204995023454,
+      "pr_auc_ci_upper": 0.7677800244188159
+    },
+    "SB_PM": {
+      "pr_auc": 0.20258354557937067,
+      "brier": 0.17840446170884108,
+      "brier_base_rate": 0.1388888888888889,
+      "base_rate": 0.16666666666666666,
+      "ece": 0.14839906158927413,
+      "mcc": 0.04931136727215379,
+      "pr_auc_ci": [
+        0.11542649713302845,
+        0.3415035867322067
+      ],
+      "pr_auc_ci_lower": 0.11542649713302845,
+      "pr_auc_ci_upper": 0.3415035867322067
+    }
+  },
+  "act_rule": "conformal singleton {win} AND p_cal >= p_thresh; (alpha, p_thresh) tuned on the POOLED purged/embargoed val tails of all folds (tune_mode='pooled'); identical per fold and in the aggregate; week-7 Mondrian: conformal quantiles are PER KILLZONE on the pooled val tails; W11: per-killzone alpha_eff = max(alpha - margin, 0.02) ",
+  "tuning": {
+    "mode": "pooled",
+    "alpha": 0.15,
+    "p_thresh": 0.5,
+    "n_val_pooled": 745,
+    "val_act_rate": 0.1395973154362416,
+    "val_n_act": 104,
+    "val_coverage": 0.9060402684563759,
+    "val_net_R": 73.87034358068985,
+    "constraints_met": true,
+    "min_act_rate": 0.1,
+    "coverage_band": [
+      0.85,
+      0.95
+    ],
+    "flat_mass": 0.0,
+    "mondrian": true,
+    "min_group_cal": 10,
+    "val_coverage_per_group": {
+      "SB_AM": 0.9032258064516129,
+      "SB_London": 0.9473684210526315,
+      "SB_PM": 0.9049586776859504
+    },
+    "groups_n_cal": {
+      "SB_AM": 465,
+      "SB_London": 38,
+      "SB_PM": 242
+    },
+    "alpha_grid_extended": [],
+    "alpha_grid_max": 0.2,
+    "alpha_margin": 0.05,
+    "alpha_eff_per_killzone": {
+      "default": 0.09999999999999999,
+      "SB_AM": 0.09999999999999999,
+      "SB_London": 0.09999999999999999,
+      "SB_PM": 0.09999999999999999
+    },
+    "coverage_band_effective": [
+      0.9,
+      1.0
+    ],
+    "alpha_eff_min": 0.02,
+    "adaptive_conformal": false,
+    "aci": null,
+    "grid": [
+      {
+        "alpha": 0.05,
+        "p_thresh": 0.5,
+        "n_act": 66,
+        "act_rate": 0.08859060402684564,
+        "coverage": 0.9798657718120806,
+        "coverage_per_group": {
+          "SB_AM": 0.9763440860215054,
+          "SB_London": 1.0,
+          "SB_PM": 0.9834710743801653
+        },
+        "net_R": 60.23350905977515,
+        "feasible": false
+      },
+      {
+        "alpha": 0.05,
+        "p_thresh": 0.6,
+        "n_act": 66,
+        "act_rate": 0.08859060402684564,
+        "coverage": 0.9798657718120806,
+        "coverage_per_group": {
+          "SB_AM": 0.9763440860215054,
+          "SB_London": 1.0,
+          "SB_PM": 0.9834710743801653
+        },
+        "net_R": 60.23350905977515,
+        "feasible": false
+      },
+      {
+        "alpha": 0.05,
+        "p_thresh": 0.7,
+        "n_act": 66,
+        "act_rate": 0.08859060402684564,
+        "coverage": 0.9798657718120806,
+        "coverage_per_group": {
+          "SB_AM": 0.9763440860215054,
+          "SB_London": 1.0,
+          "SB_PM": 0.9834710743801653
+        },
+        "net_R": 60.23350905977515,
+        "feasible": false
+      },
+      {
+        "alpha": 0.05,
+        "p_thresh": 0.8,
+        "n_act": 66,
+        "act_rate": 0.08859060402684564,
+        "coverage": 0.9798657718120806,
+        "coverage_per_group": {
+          "SB_AM": 0.9763440860215054,
+          "SB_London": 1.0,
+          "SB_PM": 0.9834710743801653
+        },
+        "net_R": 60.23350905977515,
+        "feasible": false
+      },
+      {
+        "alpha": 0.1,
+        "p_thresh": 0.5,
+        "n_act": 78,
+        "act_rate": 0.10469798657718121,
+        "coverage": 0.9557046979865772,
+        "coverage_per_group": {
+          "SB_AM": 0.9526881720430107,
+          "SB_London": 1.0,
+          "SB_PM": 0.9545454545454546
+        },
+        "net_R": 61.931533357630975,
+        "feasible": true
+      },
+      {
+        "alpha": 0.1,
+        "p_thresh": 0.6,
+        "n_act": 78,
+        "act_rate": 0.10469798657718121,
+        "coverage": 0.9557046979865772,
+        "coverage_per_group": {
+          "SB_AM": 0.9526881720430107,
+          "SB_London": 1.0,
+          "SB_PM": 0.9545454545454546
+        },
+        "net_R": 61.931533357630975,
+        "feasible": true
+      },
+      {
+        "alpha": 0.1,
+        "p_thresh": 0.7,
+        "n_act": 78,
+        "act_rate": 0.10469798657718121,
+        "coverage": 0.9557046979865772,
+        "coverage_per_group": {
+          "SB_AM": 0.9526881720430107,
+          "SB_London": 1.0,
+          "SB_PM": 0.9545454545454546
+        },
+        "net_R": 61.931533357630975,
+        "feasible": true
+      },
+      {
+        "alpha": 0.1,
+        "p_thresh": 0.8,
+        "n_act": 78,
+        "act_rate": 0.10469798657718121,
+        "coverage": 0.9557046979865772,
+        "coverage_per_group": {
+          "SB_AM": 0.9526881720430107,
+          "SB_London": 1.0,
+          "SB_PM": 0.9545454545454546
+        },
+        "net_R": 61.931533357630975,
+        "feasible": true
+      },
+      {
+        "alpha": 0.15,
+        "p_thresh": 0.5,
+        "n_act": 104,
+        "act_rate": 0.1395973154362416,
+        "coverage": 0.9060402684563759,
+        "coverage_per_group": {
+          "SB_AM": 0.9032258064516129,
+          "SB_London": 0.9473684210526315,
+          "SB_PM": 0.9049586776859504
+        },
+        "net_R": 73.87034358068985,
+        "feasible": true
+      },
+      {
+        "alpha": 0.15,
+        "p_thresh": 0.6,
+        "n_act": 103,
+        "act_rate": 0.138255033557047,
+        "coverage": 0.9060402684563759,
+        "coverage_per_group": {
+          "SB_AM": 0.9032258064516129,
+          "SB_London": 0.9473684210526315,
+          "SB_PM": 0.9049586776859504
+        },
+        "net_R": 69.76588544115498,
+        "feasible": true
+      },
+      {
+        "alpha": 0.15,
+        "p_thresh": 0.7,
+        "n_act": 89,
+        "act_rate": 0.11946308724832215,
+        "coverage": 0.9060402684563759,
+        "coverage_per_group": {
+          "SB_AM": 0.9032258064516129,
+          "SB_London": 0.9473684210526315,
+          "SB_PM": 0.9049586776859504
+        },
+        "net_R": 68.53093028584192,
+        "feasible": true
+      },
+      {
+        "alpha": 0.15,
+        "p_thresh": 0.8,
+        "n_act": 78,
+        "act_rate": 0.10469798657718121,
+        "coverage": 0.9060402684563759,
+        "coverage_per_group": {
+          "SB_AM": 0.9032258064516129,
+          "SB_London": 0.9473684210526315,
+          "SB_PM": 0.9049586776859504
+        },
+        "net_R": 61.931533357630975,
+        "feasible": true
+      },
+      {
+        "alpha": 0.2,
+        "p_thresh": 0.5,
+        "n_act": 139,
+        "act_rate": 0.1865771812080537,
+        "coverage": 0.8550335570469799,
+        "coverage_per_group": {
+          "SB_AM": 0.853763440860215,
+          "SB_London": 0.868421052631579,
+          "SB_PM": 0.8553719008264463
+        },
+        "net_R": 112.00007814040167,
+        "feasible": false
+      },
+      {
+        "alpha": 0.2,
+        "p_thresh": 0.6,
+        "n_act": 134,
+        "act_rate": 0.17986577181208055,
+        "coverage": 0.8550335570469799,
+        "coverage_per_group": {
+          "SB_AM": 0.853763440860215,
+          "SB_London": 0.868421052631579,
+          "SB_PM": 0.8553719008264463
+        },
+        "net_R": 110.11022643815885,
+        "feasible": false
+      },
+      {
+        "alpha": 0.2,
+        "p_thresh": 0.7,
+        "n_act": 89,
+        "act_rate": 0.11946308724832215,
+        "coverage": 0.8550335570469799,
+        "coverage_per_group": {
+          "SB_AM": 0.853763440860215,
+          "SB_London": 0.868421052631579,
+          "SB_PM": 0.8553719008264463
+        },
+        "net_R": 68.53093028584192,
+        "feasible": false
+      },
+      {
+        "alpha": 0.2,
+        "p_thresh": 0.8,
+        "n_act": 78,
+        "act_rate": 0.10469798657718121,
+        "coverage": 0.8550335570469799,
+        "coverage_per_group": {
+          "SB_AM": 0.853763440860215,
+          "SB_London": 0.868421052631579,
+          "SB_PM": 0.8553719008264463
+        },
+        "net_R": 61.931533357630975,
+        "feasible": false
+      }
+    ]
+  },
+  "calibration": {
+    "requested": "isotonic",
+    "tail": "val_expanding",
+    "selected_counts": {
+      "isotonic": 29
+    }
+  },
+  "oos_conformal_coverage": 0.8328173374613003,
+  "conformal_coverage_oos": 0.8328173374613003,
+  "conformal_coverage_oos_per_killzone": {
+    "SB_AM": 0.8225806451612904,
+    "SB_London": 1.0,
+    "SB_PM": 0.8055555555555556
+  },
+  "conformal_coverage_oos_by_year": {
+    "2024": 0.7563025210084033,
+    "2025": 0.8205128205128205,
+    "2026": 0.9540229885057471
+  },
+  "conformal_coverage_oos_per_killzone_by_year": {
+    "SB_AM": {
+      "2024": 0.7727272727272727,
+      "2025": 0.8135593220338984,
+      "2026": 0.9487179487179487
+    },
+    "SB_London": {
+      "2025": 1.0,
+      "2026": 1.0
+    },
+    "SB_PM": {
+      "2024": 0.7096774193548387,
+      "2025": 0.8076923076923077,
+      "2026": 0.92
+    }
+  },
+  "conformal_alpha_eff_per_killzone": {
+    "default": 0.09999999999999999,
+    "SB_AM": 0.09999999999999999,
+    "SB_London": 0.09999999999999999,
+    "SB_PM": 0.09999999999999999
+  },
+  "lgbm_tuning": {
+    "criterion": "max pooled val PR-AUC on the POOLED purged/embargoed val tails of all folds (never the OOS test); tie-break = val net R at the reference rule p_cal >= 0.5",
+    "selected": {
+      "num_leaves": 7,
+      "min_data_in_leaf": 10,
+      "feature_fraction": 1.0,
+      "lambda_l2": 0.0
+    },
+    "selected_params": {
+      "objective": "binary",
+      "learning_rate": 0.05,
+      "n_estimators": 400,
+      "num_leaves": 7,
+      "min_data_in_leaf": 10,
+      "lambda_l1": 0.1,
+      "lambda_l2": 0.0,
+      "feature_fraction": 1.0,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1,
+      "class_weight": "balanced"
+    },
+    "n_combos": 16,
+    "n_val_pooled": 745,
+    "early_stopping_rounds": 50,
+    "grid": [
+      {
+        "num_leaves": 7,
+        "min_data_in_leaf": 10,
+        "feature_fraction": 0.7,
+        "lambda_l2": 0.0,
+        "val_pr_auc": 0.8463660575287766,
+        "val_net_R": 128.23225770489768,
+        "val_act_rate_p05": 0.4,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 7,
+        "min_data_in_leaf": 10,
+        "feature_fraction": 0.7,
+        "lambda_l2": 1.0,
+        "val_pr_auc": 0.8485294952741613,
+        "val_net_R": 131.4755012697816,
+        "val_act_rate_p05": 0.4080536912751678,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 7,
+        "min_data_in_leaf": 10,
+        "feature_fraction": 1.0,
+        "lambda_l2": 0.0,
+        "val_pr_auc": 0.8546181965523196,
+        "val_net_R": 134.51326239041674,
+        "val_act_rate_p05": 0.39865771812080536,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 7,
+        "min_data_in_leaf": 10,
+        "feature_fraction": 1.0,
+        "lambda_l2": 1.0,
+        "val_pr_auc": 0.8359868066335876,
+        "val_net_R": 122.2814663068879,
+        "val_act_rate_p05": 0.4268456375838926,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 7,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 0.7,
+        "lambda_l2": 0.0,
+        "val_pr_auc": 0.8463660575287766,
+        "val_net_R": 128.23225770489768,
+        "val_act_rate_p05": 0.4,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 7,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 0.7,
+        "lambda_l2": 1.0,
+        "val_pr_auc": 0.8485294952741613,
+        "val_net_R": 131.4755012697816,
+        "val_act_rate_p05": 0.4080536912751678,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 7,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 1.0,
+        "lambda_l2": 0.0,
+        "val_pr_auc": 0.8546181965523196,
+        "val_net_R": 134.51326239041674,
+        "val_act_rate_p05": 0.39865771812080536,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 7,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 1.0,
+        "lambda_l2": 1.0,
+        "val_pr_auc": 0.8359868066335876,
+        "val_net_R": 122.2814663068879,
+        "val_act_rate_p05": 0.4268456375838926,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 15,
+        "min_data_in_leaf": 10,
+        "feature_fraction": 0.7,
+        "lambda_l2": 0.0,
+        "val_pr_auc": 0.8463660575287766,
+        "val_net_R": 128.23225770489768,
+        "val_act_rate_p05": 0.4,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 15,
+        "min_data_in_leaf": 10,
+        "feature_fraction": 0.7,
+        "lambda_l2": 1.0,
+        "val_pr_auc": 0.8485294952741613,
+        "val_net_R": 131.4755012697816,
+        "val_act_rate_p05": 0.4080536912751678,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 15,
+        "min_data_in_leaf": 10,
+        "feature_fraction": 1.0,
+        "lambda_l2": 0.0,
+        "val_pr_auc": 0.8546181965523196,
+        "val_net_R": 134.51326239041674,
+        "val_act_rate_p05": 0.39865771812080536,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 15,
+        "min_data_in_leaf": 10,
+        "feature_fraction": 1.0,
+        "lambda_l2": 1.0,
+        "val_pr_auc": 0.8359868066335876,
+        "val_net_R": 122.2814663068879,
+        "val_act_rate_p05": 0.4268456375838926,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 15,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 0.7,
+        "lambda_l2": 0.0,
+        "val_pr_auc": 0.8463660575287766,
+        "val_net_R": 128.23225770489768,
+        "val_act_rate_p05": 0.4,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 15,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 0.7,
+        "lambda_l2": 1.0,
+        "val_pr_auc": 0.8485294952741613,
+        "val_net_R": 131.4755012697816,
+        "val_act_rate_p05": 0.4080536912751678,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 15,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 1.0,
+        "lambda_l2": 0.0,
+        "val_pr_auc": 0.8546181965523196,
+        "val_net_R": 134.51326239041674,
+        "val_act_rate_p05": 0.39865771812080536,
+        "n_val_pooled": 745
+      },
+      {
+        "num_leaves": 15,
+        "min_data_in_leaf": 20,
+        "feature_fraction": 1.0,
+        "lambda_l2": 1.0,
+        "val_pr_auc": 0.8359868066335876,
+        "val_net_R": 122.2814663068879,
+        "val_act_rate_p05": 0.4268456375838926,
+        "n_val_pooled": 745
+      }
+    ]
+  },
+  "oos_proba_nunique": 309,
+  "n_constant_folds": 0,
+  "constant_model_folds": [],
+  "coverage_folds_mean": 0.8462714477018638,
+  "oos_reliability": [
+    {
+      "bin": 0,
+      "lo": 0.0,
+      "hi": 0.1,
+      "n": 44,
+      "mean_p": 0.020197826919366772,
+      "frac_pos": 0.22727272727272727
+    },
+    {
+      "bin": 1,
+      "lo": 0.1,
+      "hi": 0.2,
+      "n": 45,
+      "mean_p": 0.13595198422162402,
+      "frac_pos": 0.28888888888888886
+    },
+    {
+      "bin": 2,
+      "lo": 0.2,
+      "hi": 0.30000000000000004,
+      "n": 32,
+      "mean_p": 0.2437281711785185,
+      "frac_pos": 0.3125
+    },
+    {
+      "bin": 3,
+      "lo": 0.30000000000000004,
+      "hi": 0.4,
+      "n": 58,
+      "mean_p": 0.3608368434900047,
+      "frac_pos": 0.41379310344827586
+    },
+    {
+      "bin": 4,
+      "lo": 0.4,
+      "hi": 0.5,
+      "n": 18,
+      "mean_p": 0.4488331057154902,
+      "frac_pos": 0.2777777777777778
+    },
+    {
+      "bin": 5,
+      "lo": 0.5,
+      "hi": 0.6000000000000001,
+      "n": 69,
+      "mean_p": 0.5311480757556137,
+      "frac_pos": 0.5217391304347826
+    },
+    {
+      "bin": 6,
+      "lo": 0.6000000000000001,
+      "hi": 0.7000000000000001,
+      "n": 22,
+      "mean_p": 0.6598332868774167,
+      "frac_pos": 0.5
+    },
+    {
+      "bin": 7,
+      "lo": 0.7000000000000001,
+      "hi": 0.8,
+      "n": 5,
+      "mean_p": 0.7142857142857143,
+      "frac_pos": 0.6
+    },
+    {
+      "bin": 8,
+      "lo": 0.8,
+      "hi": 0.9,
+      "n": 7,
+      "mean_p": 0.8297619047619048,
+      "frac_pos": 0.7142857142857143
+    },
+    {
+      "bin": 9,
+      "lo": 0.9,
+      "hi": 1.0,
+      "n": 23,
+      "mean_p": 0.996376811594203,
+      "frac_pos": 0.7391304347826086
+    }
+  ],
+  "cal_brier_val_heldout_mean": 0.16910866909203842,
+  "acted_rule": {
+    "n_trades": 51,
+    "act_rate": 0.15789473684210525,
+    "n_events_oos": 323,
+    "sum_fold_n_act": 136,
+    "aggregate_equals_sum_folds": false
+  },
+  "mean_act_rate": 0.13504621530810165,
+  "n_acted_trades": 51,
+  "embargo_bars": 60,
+  "dataset_revision": "syncster-data/historical-market-data@eff0dac55d843b3b83caec819efa213021a3e3e5",
+  "folds": [
+    {
+      "fold": 0,
+      "train": [
+        "2023-02-22 15:58:00+00:00",
+        "2024-02-22 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-02-22 16:58:00+00:00",
+        "2024-05-22 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 33,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.5454545454545454,
+      "n_act": 18,
+      "coverage": 0.8484848484848485,
+      "coverage_per_killzone": {
+        "SB_AM": 0.8571428571428571,
+        "SB_PM": 0.8
+      },
+      "pr_auc": 0.7959001782531195,
+      "brier": 0.1534090909090909,
+      "brier_base_rate": 0.2497704315886134,
+      "base_rate": 0.5151515151515151,
+      "ece": 0.11363636363636369,
+      "mcc": 0.6974217223628251,
+      "n": 33,
+      "n_trades": 18,
+      "cum_R": 47.56189039247094,
+      "hit_rate": 0.8333333333333334,
+      "payoff_ratio": 3.3704756452668696,
+      "expectancy_R": 2.642327244026163,
+      "sharpe_per_trade": 1.0915071793808557,
+      "max_drawdown_R": -1.4744379160568781,
+      "cal_brier": 0.08908045977011494,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 29,
+      "val_n": 29,
+      "proba_nunique": 33,
+      "proba_cal_nunique": 4,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 39
+    },
+    {
+      "fold": 1,
+      "train": [
+        "2023-03-24 15:58:00+00:00",
+        "2024-03-23 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-03-23 16:58:00+00:00",
+        "2024-06-21 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 34,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.6176470588235294,
+      "n_act": 21,
+      "coverage": 0.7352941176470589,
+      "coverage_per_killzone": {
+        "SB_AM": 0.75,
+        "SB_PM": 0.6666666666666666
+      },
+      "pr_auc": 0.7654251314560911,
+      "brier": 0.21694498766714365,
+      "brier_base_rate": 0.2422145328719723,
+      "base_rate": 0.5882352941176471,
+      "ece": 0.23334300079025405,
+      "mcc": 0.4484988625656238,
+      "n": 34,
+      "n_trades": 21,
+      "cum_R": 46.15802513411635,
+      "hit_rate": 0.7619047619047619,
+      "payoff_ratio": 3.9181450079768423,
+      "expectancy_R": 2.198001196862683,
+      "sharpe_per_trade": 1.0564068459463705,
+      "max_drawdown_R": -2.474537916056878,
+      "cal_brier": 0.03787333981211532,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 57,
+      "val_n": 28,
+      "proba_nunique": 34,
+      "proba_cal_nunique": 6,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 72
+    },
+    {
+      "fold": 2,
+      "train": [
+        "2023-04-23 15:58:00+00:00",
+        "2024-04-22 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-04-22 16:58:00+00:00",
+        "2024-07-21 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 36,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.5555555555555556,
+      "n_act": 20,
+      "coverage": 0.6944444444444444,
+      "coverage_per_killzone": {
+        "SB_AM": 0.8076923076923077,
+        "SB_PM": 0.4
+      },
+      "pr_auc": 0.6803291536050156,
+      "brier": 0.26136691365805875,
+      "brier_base_rate": 0.24305555555555552,
+      "base_rate": 0.4166666666666667,
+      "ece": 0.2624289042503973,
+      "mcc": 0.2834838886880943,
+      "n": 36,
+      "n_trades": 20,
+      "cum_R": 39.37241651321709,
+      "hit_rate": 0.55,
+      "payoff_ratio": 4.84445327876698,
+      "expectancy_R": 1.9686208256608548,
+      "sharpe_per_trade": 0.8939503743620345,
+      "max_drawdown_R": -4.497976564530731,
+      "cal_brier": 0.1353507834757835,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 83,
+      "val_n": 26,
+      "proba_nunique": 36,
+      "proba_cal_nunique": 9,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 74
+    },
+    {
+      "fold": 3,
+      "train": [
+        "2023-05-23 15:58:00+00:00",
+        "2024-05-22 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-05-22 16:58:00+00:00",
+        "2024-08-20 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 32,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.4375,
+      "n_act": 14,
+      "coverage": 0.6875,
+      "coverage_per_killzone": {
+        "SB_AM": 0.7083333333333334,
+        "SB_PM": 0.625
+      },
+      "pr_auc": 0.6887591575091575,
+      "brier": 0.2586706852822873,
+      "brier_base_rate": 0.2412109375,
+      "base_rate": 0.40625,
+      "ece": 0.2623970939149272,
+      "mcc": 0.2966080766503938,
+      "n": 32,
+      "n_trades": 14,
+      "cum_R": -0.1182945221584685,
+      "hit_rate": 0.5714285714285714,
+      "payoff_ratio": 0.7352146632638651,
+      "expectancy_R": -0.008449608725604893,
+      "sharpe_per_trade": -0.02550643443764447,
+      "max_drawdown_R": -4.664973036266043,
+      "cal_brier": 0.09387082450721487,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 110,
+      "val_n": 27,
+      "proba_nunique": 32,
+      "proba_cal_nunique": 7,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 264
+    },
+    {
+      "fold": 4,
+      "train": [
+        "2023-06-22 15:58:00+00:00",
+        "2024-06-21 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-06-21 16:58:00+00:00",
+        "2024-09-19 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 43,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.18604651162790697,
+      "n_act": 8,
+      "coverage": 0.813953488372093,
+      "coverage_per_killzone": {
+        "SB_AM": 0.8666666666666667,
+        "SB_PM": 0.6923076923076923
+      },
+      "pr_auc": 0.5687643989357576,
+      "brier": 0.20039831785876375,
+      "brier_base_rate": 0.21092482422931313,
+      "base_rate": 0.3023255813953488,
+      "ece": 0.20024091579019815,
+      "mcc": 0.29625226078259,
+      "n": 43,
+      "n_trades": 8,
+      "cum_R": 2.206046804433754,
+      "hit_rate": 0.5,
+      "payoff_ratio": 1.7352509013577366,
+      "expectancy_R": 0.2757558505542193,
+      "sharpe_per_trade": 0.46313699397126556,
+      "max_drawdown_R": -2.2614722610722904,
+      "cal_brier": 0.15806514316553322,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 137,
+      "val_n": 27,
+      "proba_nunique": 43,
+      "proba_cal_nunique": 12,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 127
+    },
+    {
+      "fold": 5,
+      "train": [
+        "2023-07-22 15:58:00+00:00",
+        "2024-07-21 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-07-21 16:58:00+00:00",
+        "2024-10-19 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 41,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.12195121951219512,
+      "n_act": 5,
+      "coverage": 0.8292682926829268,
+      "coverage_per_killzone": {
+        "SB_AM": 0.7878787878787878,
+        "SB_PM": 1.0
+      },
+      "pr_auc": 0.5141584152290265,
+      "brier": 0.23960487831560412,
+      "brier_base_rate": 0.22486615110053537,
+      "base_rate": 0.34146341463414637,
+      "ece": 0.16455365786647386,
+      "mcc": 0.2591213417984878,
+      "n": 41,
+      "n_trades": 5,
+      "cum_R": 2.346148400817521,
+      "hit_rate": 0.4,
+      "payoff_ratio": 3.259347398503365,
+      "expectancy_R": 0.4692296801635042,
+      "sharpe_per_trade": 0.49731746335361443,
+      "max_drawdown_R": -2.0002,
+      "cal_brier": 0.14842477423694295,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 166,
+      "val_n": 29,
+      "proba_nunique": 41,
+      "proba_cal_nunique": 15,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 74
+    },
+    {
+      "fold": 6,
+      "train": [
+        "2023-08-21 15:58:00+00:00",
+        "2024-08-20 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-08-20 16:58:00+00:00",
+        "2024-11-18 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 48,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.1875,
+      "n_act": 9,
+      "coverage": 0.7708333333333334,
+      "coverage_per_killzone": {
+        "SB_AM": 0.7714285714285715,
+        "SB_PM": 0.7692307692307693
+      },
+      "pr_auc": 0.5177354656205628,
+      "brier": 0.23484219115407642,
+      "brier_base_rate": 0.22873263888888887,
+      "base_rate": 0.3541666666666667,
+      "ece": 0.16271850236371052,
+      "mcc": 0.2250133442491981,
+      "n": 48,
+      "n_trades": 9,
+      "cum_R": 3.099094819986753,
+      "hit_rate": 0.5555555555555556,
+      "payoff_ratio": 2.039390049984704,
+      "expectancy_R": 0.3443438688874171,
+      "sharpe_per_trade": 0.6842838794271409,
+      "max_drawdown_R": -2.0003,
+      "cal_brier": 0.15759681947682555,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 193,
+      "val_n": 27,
+      "proba_nunique": 48,
+      "proba_cal_nunique": 13,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 56
+    },
+    {
+      "fold": 7,
+      "train": [
+        "2023-09-20 15:58:00+00:00",
+        "2024-09-19 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-09-19 16:58:00+00:00",
+        "2024-12-18 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 28,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.17857142857142858,
+      "n_act": 5,
+      "coverage": 0.75,
+      "coverage_per_killzone": {
+        "SB_AM": 0.7727272727272727,
+        "SB_PM": 0.6666666666666666
+      },
+      "pr_auc": 0.5211538461538461,
+      "brier": 0.2836229359480133,
+      "brier_base_rate": 0.24489795918367344,
+      "base_rate": 0.42857142857142855,
+      "ece": 0.2140247262519239,
+      "mcc": 0.20672455764868078,
+      "n": 28,
+      "n_trades": 5,
+      "cum_R": -0.5514702931876942,
+      "hit_rate": 0.6,
+      "payoff_ratio": 0.2990933192110282,
+      "expectancy_R": -0.11029405863753886,
+      "sharpe_per_trade": -0.48855504729030924,
+      "max_drawdown_R": -1.0002,
+      "cal_brier": 0.17546150343838268,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 220,
+      "val_n": 27,
+      "proba_nunique": 28,
+      "proba_cal_nunique": 8,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 91
+    },
+    {
+      "fold": 8,
+      "train": [
+        "2023-10-20 15:58:00+00:00",
+        "2024-10-19 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-10-19 16:58:00+00:00",
+        "2025-01-17 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 21,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.0,
+      "n_act": 0,
+      "coverage": 0.8571428571428571,
+      "coverage_per_killzone": {
+        "SB_AM": 0.7777777777777778,
+        "SB_PM": 0.9166666666666666
+      },
+      "pr_auc": 0.6764705882352942,
+      "brier": 0.19655582797418245,
+      "brier_base_rate": 0.24489795918367344,
+      "base_rate": 0.42857142857142855,
+      "ece": 0.14170824166411336,
+      "mcc": 0.5095246653650681,
+      "n": 21,
+      "n_trades": 0,
+      "cum_R": 0.0,
+      "hit_rate": 0.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.17727145456732188,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 248,
+      "val_n": 28,
+      "proba_nunique": 21,
+      "proba_cal_nunique": 5,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 12
+    },
+    {
+      "fold": 9,
+      "train": [
+        "2023-11-19 15:58:00+00:00",
+        "2024-11-18 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-11-18 16:58:00+00:00",
+        "2025-02-16 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 30,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.03333333333333333,
+      "n_act": 1,
+      "coverage": 0.6666666666666666,
+      "coverage_per_killzone": {
+        "SB_AM": 0.5294117647058824,
+        "SB_PM": 0.8461538461538461
+      },
+      "pr_auc": 0.6930992498880431,
+      "brier": 0.2982980820725718,
+      "brier_base_rate": 0.24888888888888888,
+      "base_rate": 0.5333333333333333,
+      "ece": 0.26971473646372746,
+      "mcc": 0.20009979763878896,
+      "n": 30,
+      "n_trades": 1,
+      "cum_R": 0.17617997407642866,
+      "hit_rate": 1.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.17617997407642866,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.20255130700510438,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 277,
+      "val_n": 29,
+      "proba_nunique": 30,
+      "proba_cal_nunique": 10,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 50
+    },
+    {
+      "fold": 10,
+      "train": [
+        "2023-12-19 15:58:00+00:00",
+        "2024-12-18 15:58:00+00:00"
+      ],
+      "test": [
+        "2024-12-18 16:58:00+00:00",
+        "2025-03-18 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 35,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.08571428571428572,
+      "n_act": 3,
+      "coverage": 0.7714285714285715,
+      "coverage_per_killzone": {
+        "SB_AM": 0.7777777777777778,
+        "SB_PM": 0.7647058823529411
+      },
+      "pr_auc": 0.6019276732432104,
+      "brier": 0.2579644199294073,
+      "brier_base_rate": 0.24816326530612248,
+      "base_rate": 0.45714285714285713,
+      "ece": 0.1678508792794507,
+      "mcc": 0.21117194612902185,
+      "n": 35,
+      "n_trades": 3,
+      "cum_R": -0.03822646321561646,
+      "hit_rate": 0.6666666666666666,
+      "payoff_ratio": 0.48088867952423936,
+      "expectancy_R": -0.012742154405205486,
+      "sharpe_per_trade": -0.024312582873652726,
+      "max_drawdown_R": -1.0001,
+      "cal_brier": 0.20310689188799172,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 305,
+      "val_n": 28,
+      "proba_nunique": 35,
+      "proba_cal_nunique": 10,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 44
+    },
+    {
+      "fold": 11,
+      "train": [
+        "2024-01-18 15:58:00+00:00",
+        "2025-01-17 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-01-17 16:58:00+00:00",
+        "2025-04-17 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 44,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.18181818181818182,
+      "n_act": 8,
+      "coverage": 0.75,
+      "coverage_per_killzone": {
+        "SB_AM": 0.75,
+        "SB_PM": 0.75
+      },
+      "pr_auc": 0.6626747194911575,
+      "brier": 0.2688070335983382,
+      "brier_base_rate": 0.25,
+      "base_rate": 0.5,
+      "ece": 0.2852279008386199,
+      "mcc": 0.10846522890932808,
+      "n": 44,
+      "n_trades": 8,
+      "cum_R": -1.0133507186623802,
+      "hit_rate": 0.625,
+      "payoff_ratio": 0.2960403783445342,
+      "expectancy_R": -0.12666883983279753,
+      "sharpe_per_trade": -0.6546098267070224,
+      "max_drawdown_R": -1.0001,
+      "cal_brier": 0.17553607024513299,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 332,
+      "val_n": 27,
+      "proba_nunique": 44,
+      "proba_cal_nunique": 13,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 79
+    },
+    {
+      "fold": 12,
+      "train": [
+        "2024-02-17 15:58:00+00:00",
+        "2025-02-16 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-02-16 16:58:00+00:00",
+        "2025-05-17 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 26,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.0,
+      "n_act": 0,
+      "coverage": 0.9615384615384616,
+      "coverage_per_killzone": {
+        "SB_AM": 1.0,
+        "SB_PM": 0.9090909090909091
+      },
+      "pr_auc": 0.5426190476190476,
+      "brier": 0.21318206077080284,
+      "brier_base_rate": 0.2366863905325444,
+      "base_rate": 0.38461538461538464,
+      "ece": 0.14452797295263048,
+      "mcc": 0.35,
+      "n": 26,
+      "n_trades": 0,
+      "cum_R": 0.0,
+      "hit_rate": 0.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.1995354268527882,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 360,
+      "val_n": 28,
+      "proba_nunique": 26,
+      "proba_cal_nunique": 5,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 11
+    },
+    {
+      "fold": 13,
+      "train": [
+        "2024-03-18 15:58:00+00:00",
+        "2025-03-18 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-03-18 16:58:00+00:00",
+        "2025-06-16 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 30,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.03333333333333333,
+      "n_act": 1,
+      "coverage": 0.9,
+      "coverage_per_killzone": {
+        "SB_AM": 1.0,
+        "SB_PM": 0.75
+      },
+      "pr_auc": 0.5147186147186148,
+      "brier": 0.21596363246932224,
+      "brier_base_rate": 0.2322222222222222,
+      "base_rate": 0.36666666666666664,
+      "ece": 0.09787551431540019,
+      "mcc": 0.19564639521780738,
+      "n": 30,
+      "n_trades": 1,
+      "cum_R": 0.0771906362645769,
+      "hit_rate": 1.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0771906362645769,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.2650691593419994,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 389,
+      "val_n": 29,
+      "proba_nunique": 30,
+      "proba_cal_nunique": 9,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 24
+    },
+    {
+      "fold": 14,
+      "train": [
+        "2024-04-17 15:58:00+00:00",
+        "2025-04-17 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-04-17 16:58:00+00:00",
+        "2025-07-16 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 20,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.0,
+      "n_act": 0,
+      "coverage": 0.95,
+      "coverage_per_killzone": {
+        "SB_AM": 1.0,
+        "SB_PM": 0.8571428571428571
+      },
+      "pr_auc": 0.7413019079685746,
+      "brier": 0.19661130538231042,
+      "brier_base_rate": 0.24750000000000003,
+      "base_rate": 0.45,
+      "ece": 0.21704514540656134,
+      "mcc": 0.5959595959595959,
+      "n": 20,
+      "n_trades": 0,
+      "cum_R": 0.0,
+      "hit_rate": 0.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.21534247251321403,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 418,
+      "val_n": 29,
+      "proba_nunique": 20,
+      "proba_cal_nunique": 10,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 20
+    },
+    {
+      "fold": 15,
+      "train": [
+        "2024-05-17 15:58:00+00:00",
+        "2025-05-17 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-05-17 16:58:00+00:00",
+        "2025-08-15 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 25,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.0,
+      "n_act": 0,
+      "coverage": 0.92,
+      "coverage_per_killzone": {
+        "SB_AM": 1.0,
+        "SB_PM": 0.8181818181818182
+      },
+      "pr_auc": 0.865117235705471,
+      "brier": 0.1597289100014817,
+      "brier_base_rate": 0.24640000000000004,
+      "base_rate": 0.44,
+      "ece": 0.23856964934341213,
+      "mcc": 0.7566444492037343,
+      "n": 25,
+      "n_trades": 0,
+      "cum_R": 0.0,
+      "hit_rate": 0.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.1980765119819653,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 445,
+      "val_n": 27,
+      "proba_nunique": 25,
+      "proba_cal_nunique": 7,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 22
+    },
+    {
+      "fold": 16,
+      "train": [
+        "2024-06-16 15:58:00+00:00",
+        "2025-06-16 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-06-16 16:58:00+00:00",
+        "2025-09-14 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 18,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.0,
+      "n_act": 0,
+      "coverage": 0.8888888888888888,
+      "coverage_per_killzone": {
+        "SB_AM": 1.0,
+        "SB_PM": 0.75
+      },
+      "pr_auc": 0.9666666666666666,
+      "brier": 0.16203715566934063,
+      "brier_base_rate": 0.24691358024691357,
+      "base_rate": 0.5555555555555556,
+      "ece": 0.27316616964078694,
+      "mcc": 0.7135060680126758,
+      "n": 18,
+      "n_trades": 0,
+      "cum_R": 0.0,
+      "hit_rate": 0.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.16659505893125312,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 472,
+      "val_n": 27,
+      "proba_nunique": 18,
+      "proba_cal_nunique": 7,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 29
+    },
+    {
+      "fold": 17,
+      "train": [
+        "2024-07-16 15:58:00+00:00",
+        "2025-07-16 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-07-16 16:58:00+00:00",
+        "2025-10-14 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 26,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.038461538461538464,
+      "n_act": 1,
+      "coverage": 0.8846153846153846,
+      "coverage_per_killzone": {
+        "SB_AM": 0.8571428571428571,
+        "SB_PM": 0.9166666666666666
+      },
+      "pr_auc": 0.9271255060728745,
+      "brier": 0.17698562441463528,
+      "brier_base_rate": 0.25,
+      "base_rate": 0.5,
+      "ece": 0.2289383394085604,
+      "mcc": 0.5477225575051661,
+      "n": 26,
+      "n_trades": 1,
+      "cum_R": 0.2484180794309506,
+      "hit_rate": 1.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.2484180794309506,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.200689015147788,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 497,
+      "val_n": 25,
+      "proba_nunique": 26,
+      "proba_cal_nunique": 7,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 19
+    },
+    {
+      "fold": 18,
+      "train": [
+        "2024-08-15 15:58:00+00:00",
+        "2025-08-15 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-08-15 16:58:00+00:00",
+        "2025-11-13 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 25,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.16,
+      "n_act": 4,
+      "coverage": 0.8,
+      "coverage_per_killzone": {
+        "SB_AM": 0.6666666666666666,
+        "SB_PM": 0.9230769230769231
+      },
+      "pr_auc": 0.6114814814814815,
+      "brier": 0.2267959463757385,
+      "brier_base_rate": 0.2304,
+      "base_rate": 0.36,
+      "ece": 0.22807670307988337,
+      "mcc": 0.2000816826662603,
+      "n": 25,
+      "n_trades": 4,
+      "cum_R": -1.4896226392508354,
+      "hit_rate": 0.5,
+      "payoff_ratio": 0.2552631540591764,
+      "expectancy_R": -0.37240565981270884,
+      "sharpe_per_trade": -1.0275800867860545,
+      "max_drawdown_R": -2.0002,
+      "cal_brier": 0.08066669349299353,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 523,
+      "val_n": 26,
+      "proba_nunique": 25,
+      "proba_cal_nunique": 9,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 378
+    },
+    {
+      "fold": 19,
+      "train": [
+        "2024-09-14 15:58:00+00:00",
+        "2025-09-14 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-09-14 16:58:00+00:00",
+        "2025-12-13 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 33,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.06060606060606061,
+      "n_act": 2,
+      "coverage": 0.7575757575757576,
+      "coverage_per_killzone": {
+        "SB_AM": 0.5,
+        "SB_London": 0.6666666666666666,
+        "SB_PM": 0.9444444444444444
+      },
+      "pr_auc": 0.27550871029131896,
+      "brier": 0.304105785528971,
+      "brier_base_rate": 0.1983471074380165,
+      "base_rate": 0.2727272727272727,
+      "ece": 0.33357603058928076,
+      "mcc": 0.0,
+      "n": 33,
+      "n_trades": 2,
+      "cum_R": -2.0002,
+      "hit_rate": 0.0,
+      "payoff_ratio": NaN,
+      "expectancy_R": -1.0001,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": -2.0002,
+      "cal_brier": 0.15622539504630076,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 545,
+      "val_n": 22,
+      "proba_nunique": 33,
+      "proba_cal_nunique": 8,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 127
+    },
+    {
+      "fold": 20,
+      "train": [
+        "2024-10-14 15:58:00+00:00",
+        "2025-10-14 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-10-14 16:58:00+00:00",
+        "2026-01-12 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 28,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.07142857142857142,
+      "n_act": 2,
+      "coverage": 0.8928571428571429,
+      "coverage_per_killzone": {
+        "SB_AM": 0.8571428571428571,
+        "SB_London": 0.8333333333333334,
+        "SB_PM": 0.9333333333333333
+      },
+      "pr_auc": 0.28347826086956524,
+      "brier": 0.2143489541331244,
+      "brier_base_rate": 0.14668367346938777,
+      "base_rate": 0.17857142857142858,
+      "ece": 0.18213909492371966,
+      "mcc": 0.3499482363378076,
+      "n": 28,
+      "n_trades": 2,
+      "cum_R": -2.0002,
+      "hit_rate": 0.0,
+      "payoff_ratio": NaN,
+      "expectancy_R": -1.0001,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": -2.0002,
+      "cal_brier": 0.1568366633925441,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 567,
+      "val_n": 22,
+      "proba_nunique": 28,
+      "proba_cal_nunique": 10,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 96
+    },
+    {
+      "fold": 21,
+      "train": [
+        "2024-11-13 15:58:00+00:00",
+        "2025-11-13 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-11-13 16:58:00+00:00",
+        "2026-02-11 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 33,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.18181818181818182,
+      "n_act": 6,
+      "coverage": 0.8181818181818182,
+      "coverage_per_killzone": {
+        "SB_AM": 0.6428571428571429,
+        "SB_London": 1.0,
+        "SB_PM": 0.9230769230769231
+      },
+      "pr_auc": 0.5992436564068442,
+      "brier": 0.22566337540479514,
+      "brier_base_rate": 0.22222222222222224,
+      "base_rate": 0.3333333333333333,
+      "ece": 0.1712967178436206,
+      "mcc": 0.173421993904824,
+      "n": 33,
+      "n_trades": 6,
+      "cum_R": -0.9275239092541521,
+      "hit_rate": 0.6666666666666666,
+      "payoff_ratio": 0.26814220846561543,
+      "expectancy_R": -0.15458731820902535,
+      "sharpe_per_trade": -0.5546387715847272,
+      "max_drawdown_R": -1.0001,
+      "cal_brier": 0.18052156414812642,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 589,
+      "val_n": 22,
+      "proba_nunique": 33,
+      "proba_cal_nunique": 11,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 51
+    },
+    {
+      "fold": 22,
+      "train": [
+        "2024-12-13 15:58:00+00:00",
+        "2025-12-13 15:58:00+00:00"
+      ],
+      "test": [
+        "2025-12-13 16:58:00+00:00",
+        "2026-03-13 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 28,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.0,
+      "n_act": 0,
+      "coverage": 1.0,
+      "coverage_per_killzone": {
+        "SB_AM": 1.0,
+        "SB_London": 1.0,
+        "SB_PM": 1.0
+      },
+      "pr_auc": 0.6205676676264911,
+      "brier": 0.2092243170109745,
+      "brier_base_rate": 0.22959183673469385,
+      "base_rate": 0.35714285714285715,
+      "ece": 0.08920469640241191,
+      "mcc": 0.3522819383711917,
+      "n": 28,
+      "n_trades": 0,
+      "cum_R": 0.0,
+      "hit_rate": 0.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.20360656140802727,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 612,
+      "val_n": 23,
+      "proba_nunique": 28,
+      "proba_cal_nunique": 8,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 13
+    },
+    {
+      "fold": 23,
+      "train": [
+        "2025-01-12 15:58:00+00:00",
+        "2026-01-12 15:58:00+00:00"
+      ],
+      "test": [
+        "2026-01-12 16:58:00+00:00",
+        "2026-04-12 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 30,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.0,
+      "n_act": 0,
+      "coverage": 1.0,
+      "coverage_per_killzone": {
+        "SB_AM": 1.0,
+        "SB_London": 1.0,
+        "SB_PM": 1.0
+      },
+      "pr_auc": 0.4642857142857143,
+      "brier": 0.20963743777242827,
+      "brier_base_rate": 0.21,
+      "base_rate": 0.3,
+      "ece": 0.1742928096442179,
+      "mcc": 0.38516444325982163,
+      "n": 30,
+      "n_trades": 0,
+      "cum_R": 0.0,
+      "hit_rate": 0.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.18704510482172695,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 636,
+      "val_n": 24,
+      "proba_nunique": 4,
+      "proba_cal_nunique": 3,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 1
+    },
+    {
+      "fold": 24,
+      "train": [
+        "2025-02-11 15:58:00+00:00",
+        "2026-02-11 15:58:00+00:00"
+      ],
+      "test": [
+        "2026-02-11 16:58:00+00:00",
+        "2026-05-12 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 35,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.14285714285714285,
+      "n_act": 5,
+      "coverage": 0.8857142857142857,
+      "coverage_per_killzone": {
+        "SB_AM": 0.9333333333333333,
+        "SB_London": 0.8666666666666667,
+        "SB_PM": 0.8
+      },
+      "pr_auc": 0.5809954382535027,
+      "brier": 0.19567944879216242,
+      "brier_base_rate": 0.23346938775510204,
+      "base_rate": 0.37142857142857144,
+      "ece": 0.09991452401135151,
+      "mcc": 0.3921157252521711,
+      "n": 35,
+      "n_trades": 5,
+      "cum_R": -0.968497011199494,
+      "hit_rate": 0.6,
+      "payoff_ratio": 0.34386660960587473,
+      "expectancy_R": -0.19369940223989882,
+      "sharpe_per_trade": -0.5760407545410364,
+      "max_drawdown_R": -2.0002,
+      "cal_brier": 0.15999876264653687,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 658,
+      "val_n": 22,
+      "proba_nunique": 35,
+      "proba_cal_nunique": 10,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 53
+    },
+    {
+      "fold": 25,
+      "train": [
+        "2025-03-13 15:58:00+00:00",
+        "2026-03-13 15:58:00+00:00"
+      ],
+      "test": [
+        "2026-03-13 16:58:00+00:00",
+        "2026-06-11 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 36,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.027777777777777776,
+      "n_act": 1,
+      "coverage": 0.9722222222222222,
+      "coverage_per_killzone": {
+        "SB_AM": 1.0,
+        "SB_London": 0.9230769230769231,
+        "SB_PM": 1.0
+      },
+      "pr_auc": 0.7924315619967794,
+      "brier": 0.15029925571424707,
+      "brier_base_rate": 0.24305555555555552,
+      "base_rate": 0.4166666666666667,
+      "ece": 0.0901177928689882,
+      "mcc": 0.6197797868009122,
+      "n": 36,
+      "n_trades": 1,
+      "cum_R": 0.14921760351607663,
+      "hit_rate": 1.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.14921760351607663,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.1470562840077111,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 679,
+      "val_n": 21,
+      "proba_nunique": 36,
+      "proba_cal_nunique": 12,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 64
+    },
+    {
+      "fold": 26,
+      "train": [
+        "2025-04-12 15:58:00+00:00",
+        "2026-04-12 15:58:00+00:00"
+      ],
+      "test": [
+        "2026-04-12 16:58:00+00:00",
+        "2026-07-11 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 35,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.0,
+      "n_act": 0,
+      "coverage": 1.0,
+      "coverage_per_killzone": {
+        "SB_AM": 1.0,
+        "SB_London": 1.0,
+        "SB_PM": 1.0
+      },
+      "pr_auc": 0.5945669934640523,
+      "brier": 0.2312002882067342,
+      "brier_base_rate": 0.24816326530612248,
+      "base_rate": 0.45714285714285713,
+      "ece": 0.08240235749472194,
+      "mcc": 0.3200001522904121,
+      "n": 35,
+      "n_trades": 0,
+      "cum_R": 0.0,
+      "hit_rate": 0.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.19362087477709322,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 699,
+      "val_n": 20,
+      "proba_nunique": 25,
+      "proba_cal_nunique": 4,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 4
+    },
+    {
+      "fold": 27,
+      "train": [
+        "2025-05-12 15:58:00+00:00",
+        "2026-05-12 15:58:00+00:00"
+      ],
+      "test": [
+        "2026-05-12 16:58:00+00:00",
+        "2026-08-10 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 31,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.0,
+      "n_act": 0,
+      "coverage": 0.8387096774193549,
+      "coverage_per_killzone": {
+        "SB_AM": 0.8888888888888888,
+        "SB_London": 0.6666666666666666,
+        "SB_PM": 0.875
+      },
+      "pr_auc": 0.5424603174603174,
+      "brier": 0.2167324218368573,
+      "brier_base_rate": 0.2372528616024974,
+      "base_rate": 0.3870967741935484,
+      "ece": 0.07803039742943203,
+      "mcc": 0.3627741091952715,
+      "n": 31,
+      "n_trades": 0,
+      "cum_R": 0.0,
+      "hit_rate": 0.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.0,
+      "sharpe_per_trade": 0.0,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.20593718234011346,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 722,
+      "val_n": 23,
+      "proba_nunique": 31,
+      "proba_cal_nunique": 7,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 39
+    },
+    {
+      "fold": 28,
+      "train": [
+        "2025-06-11 15:58:00+00:00",
+        "2026-06-11 15:58:00+00:00"
+      ],
+      "test": [
+        "2026-06-11 16:58:00+00:00",
+        "2026-09-09 16:58:00+00:00"
+      ],
+      "embargo_gap": "0 days 01:00:00",
+      "n_test": 29,
+      "alpha": 0.15,
+      "p_thresh": 0.5,
+      "alpha_eff_per_killzone": {
+        "default": 0.09999999999999999,
+        "SB_AM": 0.09999999999999999,
+        "SB_London": 0.09999999999999999,
+        "SB_PM": 0.09999999999999999
+      },
+      "act_rate": 0.06896551724137931,
+      "n_act": 2,
+      "coverage": 0.896551724137931,
+      "coverage_per_killzone": {
+        "SB_AM": 0.9,
+        "SB_London": 1.0,
+        "SB_PM": 0.8181818181818182
+      },
+      "pr_auc": 0.6295977011494253,
+      "brier": 0.28069658809838016,
+      "brier_base_rate": 0.2497027348394768,
+      "base_rate": 0.5172413793103449,
+      "ece": 0.223280322066323,
+      "mcc": 0.1330992843749875,
+      "n": 29,
+      "n_trades": 2,
+      "cum_R": 0.9794437659032575,
+      "hit_rate": 1.0,
+      "payoff_ratio": Infinity,
+      "expectancy_R": 0.4897218829516288,
+      "sharpe_per_trade": 1.5154385826772057,
+      "max_drawdown_R": 0.0,
+      "cal_brier": 0.23313930123046864,
+      "cal_brier_scope": "val_heldout",
+      "cal_scope": "val_expanding",
+      "cal_method": "isotonic",
+      "cal_brier_candidates": null,
+      "cal_n": 745,
+      "val_n": 23,
+      "proba_nunique": 29,
+      "proba_cal_nunique": 8,
+      "constant_model": false,
+      "warnings": [],
+      "best_iteration": 32
+    }
+  ],
+  "dsr": 0.9999999954687877,
+  "base_rate_win": 0.4381551362683438,
+  "pooled_oos_pr_auc": 0.5714956423663423,
+  "pooled_oos_pr_auc_ci": [
+    0.4735257960025247,
+    0.6761634418843473
+  ],
+  "overfit": {
+    "pbo": 0.392,
+    "pbo_n_configs": 1000,
+    "pbo_n_test_blocks": 4,
+    "n_trials": 45
+  },
+  "dsr_corrected": 0.32972392607656736,
+  "dsr_corrected_detail": {
+    "pooled": {
+      "dsr": 0.32972392607656736,
+      "sr": 0.13706640973756923,
+      "n_obs": 51,
+      "n_trials": 45,
+      "skew": 6.698599495866128,
+      "kurt": 46.89059726572432,
+      "var_sr_hat": 0.005831097683369258,
+      "sr_star": 0.17071711558273214
+    },
+    "kz_SB_AM": {
+      "dsr": 0.38106987868675424,
+      "sr": 0.15595866300318223,
+      "n_obs": 42,
+      "n_trials": 45,
+      "skew": 6.149669193372205,
+      "kurt": 39.236409122190445,
+      "var_sr_hat": 0.006509829976528037,
+      "sr_star": 0.1803793131343528
+    },
+    "kz_SB_PM": {
+      "dsr": 0.007382362648751968,
+      "sr": -0.07220188944754558,
+      "n_obs": 9,
+      "n_trials": 45,
+      "skew": 1.9245652839034872,
+      "kurt": 5.353943084150051,
+      "var_sr_hat": 0.12718129433465714,
+      "sr_star": 0.7972848765794704
+    }
+  },
+  "dsr_naive_artifact": 0.9999999954687877,
+  "cost_model": {
+    "SB_AM": 0.029295853241727007,
+    "SB_London": 0.19319227230911282,
+    "SB_PM": 0.03549845750750155
+  },
+  "n_configs_effective": 45,
+  "cost_sweep": [
+    {
+      "cost_R": 0.0,
+      "n": 51,
+      "n_trades": 48,
+      "cum_R": 43.254444428002365,
+      "hit_rate": 0.6666666666666666,
+      "payoff_ratio": 1.851701388375074,
+      "expectancy_R": 0.901134258916716,
+      "sharpe_per_trade": 0.978824319323366,
+      "max_drawdown_R": -5.110993582866129,
+      "breakeven_cost_R": 0.8481263613333797,
+      "expectancy_ci": [
+        -0.23048442881775852,
+        2.8504997925526987
+      ],
+      "expectancy_ci_lower": -0.23048442881775852,
+      "expectancy_ci_upper": 2.8504997925526987
+    },
+    {
+      "cost_R": 0.02,
+      "n": 51,
+      "n_trades": 51,
+      "cum_R": 42.23444442800233,
+      "hit_rate": 0.6274509803921569,
+      "payoff_ratio": 2.1246841501298173,
+      "expectancy_R": 0.8281263613333797,
+      "sharpe_per_trade": 0.9557673108195776,
+      "max_drawdown_R": -5.29099358286615,
+      "breakeven_cost_R": 0.8481263613333797,
+      "expectancy_ci": [
+        -0.24646998608631748,
+        2.664605626476406
+      ],
+      "expectancy_ci_lower": -0.24646998608631748,
+      "expectancy_ci_upper": 2.664605626476406
+    },
+    {
+      "cost_R": 0.05,
+      "n": 51,
+      "n_trades": 51,
+      "cum_R": 40.70444442800241,
+      "hit_rate": 0.6274509803921569,
+      "payoff_ratio": 2.019606276054655,
+      "expectancy_R": 0.7981263613333799,
+      "sharpe_per_trade": 0.9211433444016743,
+      "max_drawdown_R": -5.560993582866111,
+      "breakeven_cost_R": 0.8481263613333797,
+      "expectancy_ci": [
+        -0.27646998608631757,
+        2.6346056264764073
+      ],
+      "expectancy_ci_lower": -0.27646998608631757,
+      "expectancy_ci_upper": 2.6346056264764073
+    },
+    {
+      "cost_R": 0.1,
+      "n": 51,
+      "n_trades": 51,
+      "cum_R": 38.15444442800235,
+      "hit_rate": 0.5294117647058824,
+      "payoff_ratio": 2.7687571301851404,
+      "expectancy_R": 0.74812636133338,
+      "sharpe_per_trade": 0.863436733705169,
+      "max_drawdown_R": -6.173610225376173,
+      "breakeven_cost_R": 0.8481263613333797,
+      "expectancy_ci": [
+        -0.32646998608631755,
+        2.5846056264764066
+      ],
+      "expectancy_ci_lower": -0.32646998608631755,
+      "expectancy_ci_upper": 2.5846056264764066
+    },
+    {
+      "cost_R": 0.2,
+      "n": 51,
+      "n_trades": 51,
+      "cum_R": 33.054444428002334,
+      "hit_rate": 0.37254901960784315,
+      "payoff_ratio": 4.360582424307914,
+      "expectancy_R": 0.6481263613333796,
+      "sharpe_per_trade": 0.7480235123121581,
+      "max_drawdown_R": -8.987088391538165,
+      "breakeven_cost_R": 0.8481263613333797,
+      "expectancy_ci": [
+        -0.4264699860863175,
+        2.484605626476407
+      ],
+      "expectancy_ci_lower": -0.4264699860863175,
+      "expectancy_ci_upper": 2.484605626476407
+    },
+    {
+      "cost_R": 0.5,
+      "n": 51,
+      "n_trades": 51,
+      "cum_R": 42.47948845114239,
+      "hit_rate": 0.6274509803921569,
+      "payoff_ratio": 2.1411221320590785,
+      "expectancy_R": 0.8329311461008304,
+      "sharpe_per_trade": 0.9612990347201598,
+      "max_drawdown_R": -5.252128828852548,
+      "breakeven_cost_R": 27.907678448562493,
+      "per_killzone": {
+        "SB_AM": {
+          "cost_R": 0.5,
+          "n_trades": 42,
+          "expectancy_R": 1.0416399954210307,
+          "cum_R": 43.74887980768332,
+          "hit_rate": 0.7142857142857143
+        },
+        "SB_PM": {
+          "cost_R": 0.5,
+          "n_trades": 9,
+          "expectancy_R": -0.14104348406010414,
+          "cum_R": -1.2693913565409374,
+          "hit_rate": 0.2222222222222222
+        }
+      },
+      "expectancy_ci": [
+        -0.24185649455208932,
+        2.6692756381183473
+      ],
+      "expectancy_ci_lower": -0.24185649455208932,
+      "expectancy_ci_upper": 2.6692756381183473,
+      "cost_R_multiplier": true
+    },
+    {
+      "cost_R": 1.0,
+      "n": 51,
+      "n_trades": 51,
+      "cum_R": 41.70453247428232,
+      "hit_rate": 0.6274509803921569,
+      "payoff_ratio": 2.0854371880900398,
+      "expectancy_R": 0.8177359308682809,
+      "sharpe_per_trade": 0.9437485771853366,
+      "max_drawdown_R": -5.393264074838996,
+      "breakeven_cost_R": 27.907678448562493,
+      "per_killzone": {
+        "SB_AM": {
+          "cost_R": 1.0,
+          "n_trades": 42,
+          "expectancy_R": 1.026992068800167,
+          "cum_R": 43.13366688960701,
+          "hit_rate": 0.7142857142857143
+        },
+        "SB_PM": {
+          "cost_R": 1.0,
+          "n_trades": 9,
+          "expectancy_R": -0.15879271281385493,
+          "cum_R": -1.4291344153246945,
+          "hit_rate": 0.2222222222222222
+        }
+      },
+      "expectancy_ci": [
+        -0.25724300301786107,
+        2.653945649760287
+      ],
+      "expectancy_ci_lower": -0.25724300301786107,
+      "expectancy_ci_upper": 2.653945649760287,
+      "cost_R_multiplier": true
+    },
+    {
+      "cost_R": 2.0,
+      "n": 51,
+      "n_trades": 51,
+      "cum_R": 40.15462052056227,
+      "hit_rate": 0.6274509803921569,
+      "payoff_ratio": 1.979895150635208,
+      "expectancy_R": 0.7873455004031817,
+      "sharpe_per_trade": 0.9086490583713555,
+      "max_drawdown_R": -5.675534566811855,
+      "breakeven_cost_R": 27.907678448562493,
+      "per_killzone": {
+        "SB_AM": {
+          "cost_R": 2.0,
+          "n_trades": 42,
+          "expectancy_R": 0.9976962155584398,
+          "cum_R": 41.903241053454465,
+          "hit_rate": 0.7142857142857143
+        },
+        "SB_PM": {
+          "cost_R": 2.0,
+          "n_trades": 9,
+          "expectancy_R": -0.19429117032135657,
+          "cum_R": -1.7486205328922095,
+          "hit_rate": 0.2222222222222222
+        }
+      },
+      "expectancy_ci": [
+        -0.28801601994940473,
+        2.6232856730441667
+      ],
+      "expectancy_ci_lower": -0.28801601994940473,
+      "expectancy_ci_upper": 2.6232856730441667,
+      "cost_R_multiplier": true
+    }
+  ],
+  "per_year": {
+    "2024": 44.055430606882716,
+    "2025": -0.9299475482996724,
+    "2026": 0.12896136941933412
+  },
+  "positive_year_fraction": 0.6666666666666666
+}
