@@ -108,6 +108,15 @@ record `ret_R` (trade-signed), `mfe_R/mae_R`, `bars_held`, `entry_price`, `killz
   combined; see §7). Files are `labels_<symbol>_<suffix>.parquet`
   with a decodable suffix (`labels.variant_spec` / `suffix_for_spec`; legacy
   `variant_suffix_meta` still returns the 3-tuple) — see §7 below.
+- **W20 variant axes (ADR-0015, owner spec 2026-12-17; all off by default)**: `kzall`
+  (all-day, killzone=None — the `--job kz-control` eval arms; window lever),
+  `dr<pts>`/`drw<pts>` (`min_dol_range_pts`, day/week pool; filter lever, plus the
+  `w45_slsweep_tpdol_dr10` / `w60_slsweep_tpdol_dr10` extra_combos), entry modes
+  `etick1` (`tick1`: limit at FVG edge + 1·`tick_size_pts` toward price) and
+  `ote62`/`ote705`/`ote79` (fib retracement of the displacement swing, OTE window
+  08:30-11:00 NY masks events outside), and `fvgbody`/`fvgwick`
+  (`fvg_invalidate="bodyclose"` — invalidate only on a body close beyond the FVG far
+  edge; `"wick"` on any wick). Entry modes and invalidation ride the entry lever.
 
 ## Training features
 `train.select_feature_cols` drops **exact-name** price levels (`Open/High/Low/Close/Volume/ATR`,
@@ -131,6 +140,12 @@ future-mutation leak test over the whole `pipeline.build_features`
    (nearest opposing DoL − close)/ATR (R = ATR under the default SL=1×ATR),
    `has_dol_within_2R` (TP feasibility under the 2R label), `eq_high/low_count`,
    `dist_eq_high/low_atr`, `htf_fvg_dist_buy/sell_atr`.
+   **W20 (ADR-0015, spec 2.2)** also emits the DOL **pool range** columns `dol_range_day_pts`
+   (prior NY session High−Low, in price points) and `dol_range_week_pts` (prior ISO week High−Low),
+   both via `shift(1)` on the daily/weekly period frame — completed periods only, so a bar at
+   `t` never sees the current session/week. These feed the `dolrange` label filter
+   (`ConfluenceConfig.min_dol_range_pts`): the ICT minimum-trade framework is the pool's RANGE
+   (≥ 10 pts / 40 ticks on index futures, ES 1 pt = 4 ticks), not the entry-to-DoL distance.
 2. **Premium/discount** (`add_premium_discount`): `pd_pos = (close − range_low)/(range_high −
    range_low)` vs 0.5 over the current-session range (`pd_pos`), the NY-day range
    (`pd_pos_day`) and a rolling 20-bar range (`pd_pos_roll`); `pd_premium`/`pd_discount` flags

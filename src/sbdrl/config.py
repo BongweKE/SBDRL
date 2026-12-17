@@ -193,6 +193,30 @@ class ConfluenceConfig:
     # causal). Default 0 = OFF (keeps the current event set exactly; parallel to
     # min_move_atr, which covers the points/ATR form of the same ICT 10-pt minimum).
     min_dol_r: float = 0.0
+    # ---- W20 (ADR-0015, owner spec 2026-12-17 docs/research/inbox/ict-sb-validation-spec) ----
+    # Entry mechanics: entry_mode="tick<n>" places a limit-style entry at the FVG edge
+    # + n * tick_size_pts toward price (spec Part A: "long entry = limit at candle3 low
+    # + 1 tick"); entry_mode="ote62"/"ote705"/"ote79" enters at the 62%/70.5%/79% fib
+    # retracement of the displacement swing (sweep/MSS low -> FVG-bar high, bull mirrored)
+    # and masks events whose FVG bar is outside ote_window_ny (08:30-11:00 NY, spec 2.4).
+    tick_size_pts: float = 0.25  # ES 1 pt = 4 ticks -> 0.25 pt per tick
+    # FVG invalidation (spec 2.3: "wicks do the damage, bodies tell the story" — bodies must
+    # respect the FVG boundary, wicks may pierce): "none" (default = current behaviour,
+    # no invalidation check at entry), "wick" (any wick beyond the FVG far edge between the
+    # FVG bar and the entry bar invalidates), "bodyclose" (only a BODY CLOSE beyond the
+    # far edge invalidates). Applies to retrace-style entries only.
+    fvg_invalidate: str = "none"  # "none" | "wick" | "bodyclose"
+    # DOL-range framework (spec 2.2 — corrects the failed W16 mindol): the size of the
+    # draw-on-liquidity POOL's range (prior NY session high-low, or prior ISO week high-low,
+    # in price points — ES 1 pt = 4 ticks), NOT the distance from entry to the DoL.
+    # ``min_dol_range_pts`` > 0 drops events whose pool range at entry (entry-time columns
+    # ``dol_range_day_pts`` / ``dol_range_week_pts`` from features/ict_ext.add_dol_map,
+    # causal) is < the threshold (ICT: >= 10 pts / 40 ticks on index futures). 0 = OFF.
+    min_dol_range_pts: float = 0.0
+    dol_range_pool: str = "day"  # "day" (prior NY session H-L) | "week" (prior ISO week H-L)
+    # OTE entry window (spec 2.4): 08:30-11:00 NY as minutes-of-day [start, end);
+    # entry_mode "ote*" masks events whose FVG bar falls outside it (NY local, IANA tz).
+    ote_window_ny: tuple[int, int] = (510, 660)  # 08:30-11:00 NY
     # Event-scarcity window variants (ROUND6 item 4 / ROUND7 week-6): LEGACY alias kept for
     # backward compatibility — the source of truth is now ``VariantsConfig`` below. When
     # ``enable_window_variants`` is on, the pipeline also labels ``window_variants``
@@ -232,6 +256,10 @@ class VariantCombo:
     entry_mode: str | None = None  # None = ConfluenceConfig.entry_mode
     min_separation: int | None = None  # None = ConfluenceConfig.min_separation
     min_dol_r: float | None = None  # None = ConfluenceConfig.min_dol_r (W16 mindol filter)
+    # W20 (ADR-0015): dolrange filter cells — pool RANGE >= k points (spec 2.2), suffix
+    # token dr<pts> (day pool) / drw<pts> (week pool); gated by enable_filter_variants.
+    min_dol_range_pts: float | None = None  # None = ConfluenceConfig.min_dol_range_pts
+    dol_range_pool: str | None = None  # None = ConfluenceConfig.dol_range_pool ("day"|"week")
 
     def __post_init__(self) -> None:
         if self.tp_mode == "R":  # alias for the default fixed-R TP mode "2R"
@@ -307,8 +335,19 @@ class VariantsConfig:
     )  # "2R" (fixed R) = default, "dol" = DoL, "dol_r" = DoL capped at tp_r*R
     label_modes: tuple[str, ...] = ("hit", "sign_ret_R", "mfe_sign")  # "hit" = default
     # W9-B entry / separation axes:
-    entry_modes: tuple[str, ...] = ("fvg_retrace", "fvg_bar")  # "fvg_retrace" = default
+    # W20 (ADR-0015) adds the spec entry modes: "tick1" (limit at FVG edge + 1 tick toward
+    # price, spec Part A) and "ote62"/"ote79" (62%/79% fib retracement of the displacement
+    # swing inside 08:30-11:00 NY, spec 2.4). "fvg_retrace" = default.
+    entry_modes: tuple[str, ...] = ("fvg_retrace", "fvg_bar", "tick1", "ote62", "ote79")
     min_separations: tuple[int, ...] = (10, 5)  # 10 = default
+    # W20 (ADR-0015): FVG-invalidation axis (spec 2.3) — emitted under the ENTRY lever;
+    # "bodyclose" = invalidate only on a body close beyond the FVG far edge (suffix fvgbody).
+    fvg_invalidations: tuple[str, ...] = ("bodyclose",)
+    # W20 (ADR-0015): dolrange filter axis (spec 2.2, corrects W16 mindol) — pool RANGE >=
+    # k points, emitted under the FILTER lever as standalone suffixes dr<pts> (prior NY
+    # session H-L) / drw<pts> (prior ISO week H-L).
+    dol_range_pts: tuple[float, ...] = (10.0,)  # ICT index-futures minimum: 10 pts (40 ticks ES)
+    dol_range_pools: tuple[str, ...] = ("day", "week")
     # W11 combo cells (ROUND12_ES, branch fix/w11-combos): the two winning axes
     # combined — confluence window 45/60 (on ES w45 won: PBO 0.003, all killzone CIs
     # clear, exp@0.1R +0.455 CI>0) x the barrier cross (slsweep_tpdol won on ES:
@@ -375,6 +414,17 @@ class VariantsConfig:
         VariantCombo(
             window=60, tp_r=1.5, sl_mode="sweep_extreme", tp_mode="dol_r", min_dol_r=2.0
         ),  # w60_tp15_slsweep_tpdolr_mdol20
+        # W20 (ADR-0015, spec 2.2): dolrange cells on the pre-registered W16 label cells —
+        # DOL pool RANGE >= 10 pts (prior NY session H-L; ES 1 pt = 4 ticks), suffix token
+        # dr10. The pool-range form of the ICT minimum-trade framework (the W16 mindol
+        # distance axis failed — this re-tests the correct quantity). Emitted only when
+        # the window + barrier + filter levers are all on.
+        VariantCombo(
+            window=45, sl_mode="sweep_extreme", tp_mode="dol", min_dol_range_pts=10.0
+        ),  # w45_slsweep_tpdol_dr10
+        VariantCombo(
+            window=60, sl_mode="sweep_extreme", tp_mode="dol", min_dol_range_pts=10.0
+        ),  # w60_slsweep_tpdol_dr10
     )
     enable_window_variants: bool = False  # write labels_w<w>.parquet for w != default window
     enable_vertical_variants: bool = False  # write labels_v<v>.parquet for v != default vertical
@@ -382,6 +432,10 @@ class VariantsConfig:
     enable_entry_variants: bool = False  # write labels_entrybar.parquet etc.
     enable_separation_variants: bool = False  # write labels_sep5.parquet etc.
     enable_filter_variants: bool = False  # W16 (ADR-0013): write the mindol filter combos
+    # W20 (ADR-0015): the filter lever also emits the dolrange cells (dr<pts>/drw<pts>
+    # standalones + the w45/w60_slsweep_tpdol_dr10 extra_combos); the window lever emits
+    # the all-day "kzall" set (killzone=None — the kz-control eval arms); the entry lever
+    # emits the tick1/ote62/ote79 entry modes and the fvgbody (body-close invalidation) cell.
 
 
 @dataclass(frozen=True)

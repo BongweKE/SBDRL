@@ -2,6 +2,55 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## W20 spec-driven levers code PR — 2026-12-17 — branch `fix/w20-impl` (ADR-0015)
+Implements the owner-supplied ICT SB validation spec
+(`docs/research/inbox/ict-sb-validation-spec-2026-12-17.md`). **All new axes are off by
+default — default `labels_<symbol>.parquet`, cost sweeps and gate output are byte-identical**
+(regression-tested).
+- **Killzone control (spec Part C-2)**: new `kzall` label variant (all-day, `killzone=None`)
+  + new eval module `src/sbdrl/eval/kz_control.py` + Modal CPU job `--job kz-control
+  --run-id X --symbol Y`: joins the all-day `labels_<SYM>_kzall.parquet` to the run's OOS
+  parquet by `event_time`, splits acts into INSIDE vs OUTSIDE SB-window arms (NY time of day
+  03-04/10-11/14-15, IANA tz), gate-style metrics per arm (cost sweep at the run's realistic
+  per-kz cost + day-block CIs). Writes `artifacts/oos_predictions_kz_{inside,outside}.parquet`
+  (gate via `--oos`), `artifacts/kz_control_summary.json`, and a `kz_control` section in
+  `metrics.json` (existing keys untouched).
+- **9:30-gap claim (spec Part A/B-3/C-1)**: new `src/sbdrl/eval/gap930.py` + Modal CPU job
+  `--job gap930 --symbol ES`: per NY session `gap = open(09:30) − prev NY session last bar
+  close` (documented settlement choice), CE = 50% of gap, "touched by 10:00 NY" hit-rate per
+  "large" threshold (top-quartile |gap|; |gap| ≥ k·ATR(14), k ∈ {0.25, 0.5, 1.0}) with Wilson
+  95% CI + the ~70% claim verdict → `runs/gap930_<SYM>.json`. Pure claim validation — no
+  trading, no labels, no model.
+- **`dolrange` label axis (spec 2.2)**: `ConfluenceConfig.min_dol_range_pts` +
+  `dol_range_pool` ("day"/"week") + new causal features `dol_range_day_pts` /
+  `dol_range_week_pts` (`features/ict_ext.add_dol_map`, completed periods only) — the DOL
+  **pool range** ≥ k points (10 pts ES = 40 ticks), NOT the entry-to-DoL distance (the W16
+  `mindol` axis tested the wrong quantity and failed). Suffixes `dr10`/`drw10` + extra_combos
+  `w45_slsweep_tpdol_dr10` / `w60_slsweep_tpdol_dr10` under the filter lever
+  (`--job features --variants`).
+- **FVG invalidation + entry mechanics (spec 2.3 / Part A)**: `ConfluenceConfig.fvg_invalidate`
+  (`none` default | `wick` | `bodyclose` — bodies must respect the FVG boundary, wicks may
+  pierce; suffixes `fvgwick`/`fvgbody`, entry lever); entry modes `tick<n>` (limit at FVG edge
+  + n·`tick_size_pts` toward price, suffix `etick<n>`) and `ote62`/`ote705`/`ote79` (fib
+  retracement of the displacement swing, OTE window 08:30-11:00 NY masks events outside;
+  suffixes `ote62`/`ote705`/`ote79`).
+- **Fill-probability haircut (spec Part B-7)**: `p_fill` in `sbdrl.eval.costs`
+  (`apply_cost_R` / `cost_sweep` / `cost_sweep_with_ci`) — EV haircut `strat = p_fill·(net)` on
+  retrace/limit fills; scalar or per-event Series; default None/1.0 = byte-identical. Gate
+  flag `--fill-prob P` applies it on the `--oos` recompute path (sweep rows, per-kz CIs, sized
+  advisory, per_year/oos_trading gross) and stamps `fill_prob`.
+- **ADR-0015** (`docs/adrs/0015-w20-spec-driven-levers.md`) + docs: strategy.md spec
+  cross-ref, evaluation.md W20 jobs contract (`kz_control` section, `gap930_<SYM>.json`,
+  `--fill-prob`), features.md `dol_range_*` columns + W20 variant axes, plans/W18.md W20
+  checkbox.
+- Tests: new `tests/test_w20.py` (20 tests: suffix round-trips, tick/OTE/body-close/dolrange/
+  kzall known answers, filter-lever gating, future-mutation no-lookahead over all W20 axes,
+  `p_fill` byte-identical default + haircuts, gate `--fill-prob` (1.0 identical / 0.5 halved /
+  invalid rejected), kz_control arms + parquets + metrics merge, gap930 table/thresholds/
+  Wilson CI/JSON, `dol_range_*` causality, Modal wiring); `tests/test_labels.py` constants
+  updated for the new matrix cells (59 keys with window/entry levers on; dr cells need the
+  filter lever). No Modal jobs run by this PR.
+
 ## W19 pooled multi-symbol code PR — 2026-12-17 — branch `fix/w19-impl` (ADR-0014)
 - **Pooled multi-symbol training (W18 §4.1, pre-registered; ROUND19 §5.1)** — one pooled GBM on
   ES + NAS100USD with a `symbol` one-hot, aimed at the gate v2 `n_trades ≥ 300` excl-London gap

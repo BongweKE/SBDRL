@@ -14,6 +14,15 @@ at bars <= T must be bit-identical). Groups:
    them) plus scale-free distances: ``dist_dol_buy_R``/``dist_dol_sell_R``/``dist_dol_R``
    (= (nearest opposing DoL - close)/ATR; with the default SL=1xATR, ATR == R) and
    ``has_dol_within_2R`` (TP feasibility given the 2R label).
+   W20 (ADR-0015, spec 2.2) additionally emits the DOL **pool range** columns
+   ``dol_range_day_pts`` (prior NY session high-low, in price points) and
+   ``dol_range_week_pts`` (prior ISO-week high-low) — both from completed periods only
+   (``shift(1)`` on the daily/weekly frame), so a bar at ``t`` only sees pools of
+   sessions/weeks that closed strictly before ``t``. These feed the ``dolrange``
+   label filter (``ConfluenceConfig.min_dol_range_pts``): the ICT minimum-trade
+   framework is the size of the pool's RANGE (>= 10 pts / 40 ticks on index futures),
+   NOT the distance from entry to the DoL (the W16 ``mindol`` axis tested the wrong
+   quantity and failed).
 2. ``add_premium_discount`` — ``pd_pos = (close - rolling_low)/(rolling_high -
    rolling_low)`` vs 0.5 over the current-session range (``pd_pos``), the NY-day range
    (``pd_pos_day``) and a rolling N-bar range (``pd_pos_roll``), plus premium/discount
@@ -125,6 +134,24 @@ def add_dol_map(df: pd.DataFrame, atr: pd.Series, fcfg: FeatureConfig) -> pd.Dat
     a = np.where(np.isfinite(a) & (a > 0), a, np.nan)  # ATR==0 -> NaN, never inf
     c = close.to_numpy(dtype=float)
 
+    # ---- W20 (ADR-0015, spec 2.2): DOL pool RANGE columns (causal, completed periods) ----
+    # dol_range_day_pts[t]  = prior NY session high - low   (the "10 pts / 40 ticks" pool)
+    # dol_range_week_pts[t] = prior ISO week high - low
+    # Both use shift(1) on the period frame, so only periods closed strictly before the
+    # current one are visible at t (same causal pattern as prev_dh/prev_dl above).
+    date, _hour, _sess = _ny_parts(df)
+    daily = df.groupby(date).agg(dh=("High", "max"), dl=("Low", "min"))
+    day_range = (daily["dh"] - daily["dl"]).shift(1)
+    dol_range_day = date.map(day_range).astype(float)
+    ny_idx = df.index if df.index.tz is not None else df.index.tz_localize("UTC")
+    wk = ny_idx.tz_convert("America/New_York").isocalendar()
+    week_key = pd.Series(
+        wk["year"].astype(str).to_numpy() + "-W" + wk["week"].astype(str).to_numpy(), index=df.index
+    )
+    weekly = df.groupby(week_key).agg(wh=("High", "max"), wl=("Low", "min"))
+    week_range = (weekly["wh"] - weekly["wl"]).shift(1)
+    dol_range_week = week_key.map(week_range).astype(float)
+
     # ---- equal high/low clusters (confirmed swing pivots only — causal) ----
     lb = fcfg.dol_equal_lookback
     tol = fcfg.dol_equal_tol_atr * atr
@@ -158,6 +185,8 @@ def add_dol_map(df: pd.DataFrame, atr: pd.Series, fcfg: FeatureConfig) -> pd.Dat
     dol_sell = sell_cand.max(axis=1)
 
     out = pd.DataFrame({"dol_buy": dol_buy, "dol_sell": dol_sell}, index=df.index)
+    out["dol_range_day_pts"] = dol_range_day.to_numpy(dtype=float)  # W20 dolrange (spec 2.2)
+    out["dol_range_week_pts"] = dol_range_week.to_numpy(dtype=float)  # W20 dolrange (week pool)
     dist_buy = (dol_buy.to_numpy(dtype=float) - c) / a
     dist_sell = (c - dol_sell.to_numpy(dtype=float)) / a
     out["dist_dol_buy_R"] = dist_buy

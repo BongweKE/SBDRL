@@ -272,6 +272,82 @@ pre-registered and counted in the Holm ledger (N = M = 36/42, W16.md §5.2). No 
 trading. Causality is enforced by 1h-granularity future-mutation tests + DST known answers
 (`tests/test_ts_bias.py`).
 
+## W20 additive sections (ADR-0015) — owner spec levers: `kz_control`, `gap930`, `--fill-prob`
+
+Two new CPU jobs (BASE_IMAGE, 1800 s caps), additive on all previous ones (none modified), plus a
+gate flag. All default-off / byte-identical unless invoked (ADR-0015):
+
+- `--job kz-control --run-id <id> --symbol ES [--labels-file labels_ES_kzall.parquet]`
+  (`eval/kz_control.py::run_kz_control`, CPU): the **killzone control** (spec Part C-2). Joins the
+  run's `artifacts/oos_predictions.parquet` to the **all-day** label file
+  `labels_<SYM>_kzall.parquet` (the `kzall` variant, `killzone=None`, from
+  `--job features --variants`) by `event_time`, masks events by **NY time of day**
+  (03-04 / 10-11 / 14-15, IANA tz — `in_sb_window_mask`), and computes gate-style metrics per arm
+  (the `--oos` machinery: cost sweep at the run's per-killzone realistic cost + day-block bootstrap
+  CIs) for acts INSIDE vs OUTSIDE the SB windows. Writes gate-compatible
+  `artifacts/oos_predictions_kz_{inside,outside}.parquet` (same schema + `in_sb_window`),
+  `artifacts/kz_control_summary.json`, and merges a `kz_control` section into the run's
+  `metrics.json` (existing keys untouched):
+
+```jsonc
+{
+  "kz_control": {                  // eval/kz_control.py::run_kz_control — inside-vs-outside arms
+    "run_id": "…", "labels_path": "…labels_ES_kzall.parquet",
+    "join": "oos_predictions.parquet joined to the all-day (kzall) label file by event_time",
+    "window_mask": {"killzones_ny": {"SB_London": [3, 4], "SB_AM": [10, 11], "SB_PM": [14, 15]},
+                    "rule": "event_time NY time-of-day inside any SB window (start <= hour < end)"},
+    "arms": {"inside":  {"n_events": …, "n_acted": …, "act_rate": …,
+                         "parquet": "artifacts/oos_predictions_kz_inside.parquet",
+                         "cost_sweep": […], "realistic_cost_row": {…cost_R == 1.0…},
+                         "oos_trading_gross": {…}},
+             "outside": {…same…}}}
+  }
+}
+```
+
+  Gate an arm: `PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json
+  --profile v2 --oos runs/<run_id>/artifacts/oos_predictions_kz_inside.parquet`.
+  Interpretation: inside arm clears and outside does not → the time constraint adds genuine edge
+  (falsifiability). Needs a run trained on the `kzall` labels for a non-empty outside arm.
+- `--job gap930 --symbol ES [--dataset syncster-data/historical-market-data] [--gap-years 2016,…]`
+  (`eval/gap930.py::run_gap930`, CPU): the **9:30 opening-gap claim** (spec Part A/B-3/C-1),
+  standalone — NO trading, no labels, no model. Per NY session: `open930` = open of the first
+  bar with NY time >= 09:30; `gap = open930 − prev_close` with **prev_close = the prior NY
+  session's last 1m bar close** (documented choice — covers both the 16:00-close and
+  17:00-settle readings on the 1m frame); CE = `prev_close + 0.5·gap`; touched = any bar with NY
+  time in [09:30, 10:00] touches the CE. Per "large" threshold (top-quartile |gap|;
+  |gap| >= k·ATR(14) at 09:30 for k in {0.25, 0.5, 1.0}) the hit-rate of "CE touched by 10:00"
+  with a **Wilson 95% CI**, plus the ~70% claim verdict. Writes `/runs/gap930_<SYM>.json`:
+
+```jsonc
+{
+  "symbol": "ES", "n_sessions": …, "prev_close_choice": "prior NY session's last 1m bar close",
+  "open_choice": "first bar with NY time >= 09:30", "ce_definition": "prev_close + 0.5*gap",
+  "touch_window": "NY time in [09:30, 10:00] inclusive",
+  "gap_stats": {"mean_abs": …, "q75": …, …},
+  "thresholds": {"top_quartile_abs_gap": {"n_sessions": …, "n_touched": …, "hit_rate": …,
+                  "ci95_lower": …, "ci95_upper": …}, "abs_gap_ge_0.25_atr": {…}, …},
+  "claim_70pct_by_1000": {"text": "large 09:30 NY gap vs prior settlement -> 50% CE touched by
+    10:00 NY ~70%", "per_threshold_vs_0.70": {…}}
+}
+```
+- `--fill-prob P` (gate flag, default **1.0 = off = byte-identical**): on the `--oos` recompute
+  path only, applies the **limit-fill probability EV haircut** (`sbdrl.eval.costs` `p_fill`, spec
+  Part B-7): every acted retrace/limit entry's net is scaled by `P` (`strat = P·(ret − cost·|dpos|)`;
+  a limit order that fills with probability `P` realizes `P`× net — the spread is paid only on a
+  fill). Threaded through `cost_sweep_with_ci` rows, the per-kz bootstrap CIs, the sized advisory,
+  and the gross `per_year`/`oos_trading` series; the filtered metrics get a `fill_prob` stamp and
+  a note. Example: `python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --oos
+  runs/<run_id>/artifacts/oos_predictions.parquet --fill-prob 0.8`. In code:
+  `cost_sweep_with_ci(ret_R, pos, dpos=pos.abs(), p_fill=0.8)` (`p_fill=None`/1.0 = unchanged).
+
+W20 label-variant axes (all off by default; see docs/features.md §Labels and ADR-0015):
+`kzall` (all-day, killzone=None), `dr<pts>`/`drw<pts>` (`dolrange`: DOL pool RANGE ≥ k points,
+spec 2.2 — corrects the failed W16 `mindol` distance axis; combos `w45_slsweep_tpdol_dr10` /
+`w60_slsweep_tpdol_dr10`), `etick<n>` (`tick<n>` limit entry at FVG edge + n ticks), `ote62`/
+`ote705`/`ote79` (fib entries, OTE window 08:30-11:00 NY), `fvgbody`/`fvgwick` (body-close vs wick
+invalidation, spec 2.3). Emitted by `--job features --variants` like the other axes.
+
 ## Act rule (week-5, ROUND6 diagnosis items 1+2)
 
 - **One rule, identical per fold and in the aggregate:** act iff the conformal set is the singleton

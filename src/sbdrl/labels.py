@@ -47,6 +47,29 @@ tp_r cells are non-degenerate (uncapped ``"dol"`` ignores ``tp_r``). When the ca
 ``tp_source="dol_r"`` and the TP ``ret_R`` is exactly ``tp_r``; when the DoL is nearer
 than the cap, ``tp_source="dol"`` and ``ret_R = dist/risk`` as before. The cap uses only
 the entry-time DoL level and entry-time risk — no post-entry information (ADR-0009).
+
+W20 (ADR-0015, owner spec docs/research/inbox/ict-sb-validation-spec-2026-12-17.md) adds
+four more variant axes, all entry-time/causal, all OFF by default (the default
+``labels_<sym>.parquet`` stays byte-identical):
+- ``all_day`` (suffix ``kzall``): confluence events WITHOUT the killzone constraint
+  (``killzone=None`` — the FVG bar and the sweep/MSS members may sit outside every SB
+  window). This is the all-day label file the ``--job kz-control`` eval splits into
+  inside-window vs outside-window arms (spec Part C-2).
+- ``min_dol_range_pts`` / ``dol_range_pool`` (suffix ``dr<pts>`` day pool, ``drw<pts>``
+  week pool; spec 2.2): drop events whose DOL **pool range** at entry (prior NY session
+  high-low / prior ISO week high-low, in price points — ``dol_range_day_pts`` /
+  ``dol_range_week_pts`` from ``features/ict_ext.add_dol_map``, causal) is < the threshold
+  (ICT: >= 10 pts / 40 ticks on index futures, ES 1 pt = 4 ticks). This re-tests the
+  correct quantity — the W16 ``mindol`` distance axis tested the wrong one and failed.
+- entry modes ``tick<n>`` (suffix ``etick<n>``; spec Part A: limit entry at the FVG edge
+  + n·``tick_size_pts`` toward price) and ``ote62``/``ote705``/``ote79`` (suffix
+  ``ote62``/``ote705``/``ote79``; spec 2.4: entry at the 62%/70.5%/79% fib retracement of
+  the displacement swing sweep/MSS-low -> FVG-bar-high, bull mirrored; events whose FVG
+  bar is outside the OTE window 08:30-11:00 NY are masked).
+- ``fvg_invalidate`` (suffix ``fvgbody``/``fvgwick``; spec 2.3): invalidation check between
+  the FVG bar and the entry bar — ``bodyclose`` invalidates only on a BODY close beyond
+  the FVG far edge ("wicks do the damage, bodies tell the story"), ``wick`` on any wick
+  beyond it, ``none`` (default) keeps the current behaviour.
 """
 
 from __future__ import annotations
@@ -81,6 +104,45 @@ _LABEL_MODE_TOKEN = {"hit": "labhit", "sign_ret_R": "labret", "mfe_sign": "labmf
 _LABEL_MODE_FROM_TOKEN = {v: k for k, v in _LABEL_MODE_TOKEN.items()}
 _ENTRY_MODE_TOKEN = {"fvg_retrace": "entryretrace", "fvg_bar": "entrybar"}
 _ENTRY_MODE_FROM_TOKEN = {v: k for k, v in _ENTRY_MODE_TOKEN.items()}
+# W20 (ADR-0015): FVG-invalidation axis tokens (spec 2.3) and OTE fib levels (spec 2.4).
+_FVG_INVAL_TOKEN = {"wick": "fvgwick", "bodyclose": "fvgbody"}
+_FVG_INVAL_FROM_TOKEN = {v: k for k, v in _FVG_INVAL_TOKEN.items()}
+_OTE_LEVELS = {"ote62": 0.62, "ote705": 0.705, "ote79": 0.79}  # suffix token -> fib retracement
+
+
+def entry_mode_token(mode: str) -> str:
+    """Suffix token for an entry_mode (W20: also ``tick<n>`` -> ``etick<n>`` and the OTE
+    modes -> their own token, e.g. ``ote62``)."""
+    if mode in _ENTRY_MODE_TOKEN:
+        return _ENTRY_MODE_TOKEN[mode]
+    if mode.startswith("tick") and mode[4:].isdigit():
+        return f"etick{mode[4:]}"
+    if mode in _OTE_LEVELS:
+        return mode
+    raise ValueError(f"unknown entry_mode {mode!r}")
+
+
+def entry_mode_from_token(token: str) -> str:
+    """Inverse of :func:`entry_mode_token`."""
+    if token in _ENTRY_MODE_FROM_TOKEN:
+        return _ENTRY_MODE_FROM_TOKEN[token]
+    if token.startswith("etick") and token[5:].isdigit():
+        return f"tick{token[5:]}"
+    if token in _OTE_LEVELS:
+        return token
+    raise ValueError(f"unknown entry_mode token {token!r}")
+
+
+def is_retrace_mode(entry_mode: str) -> bool:
+    """True for retrace-style entries that need the FVG zone columns and post-FVG bars:
+    ``fvg_retrace`` (default), W20 ``tick<n>`` and ``ote*`` (vs ``fvg_bar``)."""
+    return (
+        entry_mode == "fvg_retrace"
+        or (entry_mode.startswith("tick") and entry_mode[4:].isdigit())
+        or entry_mode in _OTE_LEVELS
+    )
+
+
 # suffix token for each non-default tp_mode ("2R" is the default -> no token; any other
 # fixed-R mode encodes as "tpr"). W15-a1: "dol_r" (capped DoL, "dol_cap" alias) -> "tpdolr".
 _TP_MODE_TOKEN = {"dol": "tpdol", "dol_r": "tpdolr", "dol_cap": "tpdolr"}
@@ -108,15 +170,25 @@ class VariantSpec:
     entry_mode: str | None = None
     min_separation: int | None = None
     min_dol_r: float | None = None  # W16 (ADR-0013): ICT min-trade filter in R units
+    # W20 (ADR-0015, owner spec 2026-12-17):
+    all_day: bool = False  # True -> killzone=None: events outside every SB window too ("kzall")
+    min_dol_range_pts: float | None = (
+        None  # spec 2.2: DOL pool RANGE >= k points (dr<pts>/drw<pts>)
+    )
+    dol_range_pool: str | None = None  # "day" (prior NY session H-L) | "week" (prior ISO week)
+    fvg_invalidate: str | None = None  # spec 2.3: "none" | "wick" | "bodyclose"
 
 
 def suffix_for_spec(spec: VariantSpec, cfg: Config, base_window: int) -> str:
     """Encode a VariantSpec as a decodable file suffix (canonical token order:
-    ``w<w> v<v> tp<r> slsweep|slatr tpdol|tpr lab* entry* sep<n> mdol<r*10>``; the
-    all-default spec encodes as ``""`` -> ``labels.parquet``)."""
+    ``w<w> v<v> tp<r> slsweep|slatr tpdol|tpr lab* entry* sep<n> mdol<r*10> dr<pts>|drw<pts>
+    fvgwick|fvgbody etick<n>|ote<p> kzall``; the all-default spec encodes as ``""`` ->
+    ``labels.parquet``)."""
     if spec.killzone:
         return spec.killzone  # per-killzone sets are standalone suffixes
     tokens: list[str] = []
+    if spec.all_day:  # W20 (ADR-0015): killzone=None all-day set
+        tokens.append("kzall")
     if spec.window != base_window:
         tokens.append(f"w{spec.window}")
     if spec.vertical_bars != cfg.barrier.vertical_bars:
@@ -134,14 +206,27 @@ def suffix_for_spec(spec: VariantSpec, cfg: Config, base_window: int) -> str:
             raise ValueError(f"unknown label_mode {spec.label_mode!r}")
         tokens.append(_LABEL_MODE_TOKEN[spec.label_mode])
     if spec.entry_mode is not None and spec.entry_mode != cfg.confluence.entry_mode:
-        if spec.entry_mode not in _ENTRY_MODE_TOKEN:
-            raise ValueError(f"unknown entry_mode {spec.entry_mode!r}")
-        tokens.append(_ENTRY_MODE_TOKEN[spec.entry_mode])
+        tokens.append(entry_mode_token(spec.entry_mode))  # W20: tick<n>/ote* too
     if spec.min_separation is not None and spec.min_separation != cfg.confluence.min_separation:
         tokens.append(f"sep{spec.min_separation}")
     if spec.min_dol_r is not None and abs(spec.min_dol_r - cfg.confluence.min_dol_r) > 1e-9:
         # W16 (ADR-0013): mindol token, e.g. min_dol_r=2.0 -> "mdol20"
         tokens.append(f"mdol{int(round(spec.min_dol_r * 10))}")
+    if (
+        spec.min_dol_range_pts is not None
+        and abs(spec.min_dol_range_pts - cfg.confluence.min_dol_range_pts) > 1e-9
+    ):
+        # W20 (ADR-0015, spec 2.2): dolrange token, e.g. 10 pts day pool -> "dr10",
+        # week pool -> "drw10"
+        pts = int(round(spec.min_dol_range_pts))
+        pool = spec.dol_range_pool or cfg.confluence.dol_range_pool
+        if pool not in ("day", "week"):
+            raise ValueError(f"unknown dol_range_pool {pool!r} (expected 'day'|'week')")
+        tokens.append(f"drw{pts}" if pool == "week" else f"dr{pts}")
+    if spec.fvg_invalidate is not None and spec.fvg_invalidate != cfg.confluence.fvg_invalidate:
+        if spec.fvg_invalidate not in _FVG_INVAL_TOKEN:
+            raise ValueError(f"unknown fvg_invalidate {spec.fvg_invalidate!r}")
+        tokens.append(_FVG_INVAL_TOKEN[spec.fvg_invalidate])
     return "_".join(tokens)
 
 
@@ -162,13 +247,28 @@ def variant_spec(suffix: str, cfg: Config, base_window: int) -> VariantSpec:
     tp_r = sl_mode = tp_mode = label_mode = entry_mode = None
     min_separation: int | None = None
     min_dol_r: float | None = None
+    # W20 (ADR-0015)
+    all_day = False
+    min_dol_range_pts: float | None = None
+    dol_range_pool: str | None = None
+    fvg_invalidate: str | None = None
     for token in suffix.split("_"):
-        if token.startswith("w") and token[1:].isdigit():
+        if token == "kzall":  # W20 (ADR-0015): all-day set (killzone=None)
+            all_day = True
+        elif token.startswith("w") and token[1:].isdigit():
             window = int(token[1:])
         elif token.startswith("v") and token[1:].isdigit():
             vertical = int(token[1:])
         elif token.startswith("mdol") and token[4:].isdigit():  # W16 (ADR-0013) mindol
             min_dol_r = int(token[4:]) / 10.0
+        elif token.startswith("drw") and token[3:].isdigit():  # W20 dolrange, week pool
+            min_dol_range_pts = float(int(token[3:]))
+            dol_range_pool = "week"
+        elif token.startswith("dr") and token[2:].isdigit():  # W20 dolrange, day pool
+            min_dol_range_pts = float(int(token[2:]))
+            dol_range_pool = "day"
+        elif token in _FVG_INVAL_FROM_TOKEN:  # W20 (ADR-0015): fvgbody / fvgwick
+            fvg_invalidate = _FVG_INVAL_FROM_TOKEN[token]
         elif token.startswith("tp"):
             rest = token[2:]
             if rest == "dol":
@@ -187,8 +287,12 @@ def variant_spec(suffix: str, cfg: Config, base_window: int) -> VariantSpec:
             sl_mode = "atr"
         elif token in _LABEL_MODE_FROM_TOKEN:
             label_mode = _LABEL_MODE_FROM_TOKEN[token]
-        elif token in _ENTRY_MODE_FROM_TOKEN:
-            entry_mode = _ENTRY_MODE_FROM_TOKEN[token]
+        elif (
+            token in _ENTRY_MODE_FROM_TOKEN
+            or (token.startswith("etick") and token[5:].isdigit())
+            or token in _OTE_LEVELS
+        ):
+            entry_mode = entry_mode_from_token(token)  # W20: etick<n> / ote<p> too
         elif token.startswith("sep") and token[3:].isdigit():
             min_separation = int(token[3:])
         else:
@@ -203,6 +307,10 @@ def variant_spec(suffix: str, cfg: Config, base_window: int) -> VariantSpec:
         entry_mode=entry_mode,
         min_separation=min_separation,
         min_dol_r=min_dol_r,
+        all_day=all_day,
+        min_dol_range_pts=min_dol_range_pts,
+        dol_range_pool=dol_range_pool,
+        fvg_invalidate=fvg_invalidate,
     )
 
 
@@ -217,6 +325,11 @@ def find_confluence_events(
     min_move_atr: float | None = None,
     min_dol_r: float | None = None,
     cfg: ConfluenceConfig | None = None,
+    all_day: bool | None = None,
+    min_dol_range_pts: float | None = None,
+    dol_range_pool: str | None = None,
+    fvg_invalidate: str | None = None,
+    tick_size_pts: float | None = None,
 ) -> pd.DataFrame:
     """Confluence events with strict causal order sweep < MSS < FVG inside the killzone.
 
@@ -236,6 +349,29 @@ def find_confluence_events(
     direction +1, ``dist_dol_sell_R`` for -1 — entry-time values from ``add_dol_map``,
     causal); needs those columns when > 0. NaN distance (no DoL on that side) = infinitely
     far -> the event is kept.
+
+    W20 (ADR-0015, owner spec 2026-12-17) — all default-off, entry-time/causal only:
+    - ``all_day=True``: killzone=None — the killzone constraint is lifted entirely (FVG
+      bar and, with ``require_killzone_members`` forced off, the sweep/MSS members may
+      sit outside every SB window); events carry their ``killzone`` name ("" outside).
+    - ``min_dol_range_pts`` > 0 (spec 2.2, ``dolrange``): drops events whose DOL **pool
+      range** at the entry bar < the threshold — ``dol_range_day_pts`` (prior NY session
+      H-L) or ``dol_range_week_pts`` (prior ISO week H-L, ``dol_range_pool``) from
+      ``add_dol_map``. NaN range (no completed prior period) keeps the event. Needs the
+      column when > 0.
+    - entry_mode ``tick<n>`` (spec Part A): limit-style entry at the FVG edge + n·
+      ``tick_size_pts`` toward price — bull trigger ``top + n*tick`` (first j with
+      ``Low[j] <= trigger``, fill ``min(Close[j], trigger)``), bear mirrored with
+      ``bot - n*tick`` / ``max(Close[j], trigger)``.
+    - entry_mode ``ote62``/``ote705``/``ote79`` (spec 2.4): entry at the fib retracement of
+      the displacement swing — bull: swing_lo = min(Low[s], Low[m]), swing_hi =
+      High[t], trigger ``level = swing_hi - p*(swing_hi - swing_lo)``, first j with
+      ``Low[j] <= level``, fill ``min(Close[j], level)``; bear mirrored. Events whose
+      FVG bar is outside the OTE window (``ConfluenceConfig.ote_window_ny`` =
+      08:30-11:00 NY, minutes-of-day, IANA tz) are masked.
+    - ``fvg_invalidate`` (spec 2.3): for retrace-style entries, any bar in (t, entry]
+      with a wick beyond the FVG far edge (``wick``) or a BODY close beyond it
+      (``bodyclose``) invalidates the event; ``none`` (default) keeps current behaviour.
     """
     cfg = cfg or ConfluenceConfig()
     window = cfg.window if window is None else int(window)
@@ -244,22 +380,46 @@ def find_confluence_events(
     retrace_bars = cfg.retrace_bars if retrace_bars is None else int(retrace_bars)
     min_move_atr = cfg.min_move_atr if min_move_atr is None else float(min_move_atr)
     min_dol_r = cfg.min_dol_r if min_dol_r is None else float(min_dol_r)
+    all_day = False if all_day is None else bool(all_day)
+    min_dol_range_pts = (
+        cfg.min_dol_range_pts if min_dol_range_pts is None else float(min_dol_range_pts)
+    )
+    dol_range_pool = cfg.dol_range_pool if dol_range_pool is None else dol_range_pool
+    fvg_invalidate = cfg.fvg_invalidate if fvg_invalidate is None else fvg_invalidate
+    tick_size_pts = cfg.tick_size_pts if tick_size_pts is None else float(tick_size_pts)
     if require_killzone_members is None:
         require_killzone_members = cfg.require_killzone_members
+    if all_day:  # W20 kzall: lift the killzone constraint entirely (members included)
+        require_killzone_members = False
 
     req = ["sweep_BSL", "sweep_SSL", "MSS_up", "MSS_down", "fvg_bull", "fvg_bear"]
-    if entry_mode == "fvg_retrace":
+    if is_retrace_mode(entry_mode):
         req += ["fvg_bull_bot", "fvg_bull_top", "fvg_bear_bot", "fvg_bear_top"]
     missing = [c for c in req if c not in df.columns]
     if missing:
         raise KeyError(f"missing detector columns: {missing}")
-    if entry_mode not in ("fvg_retrace", "fvg_bar"):
+    if entry_mode != "fvg_bar" and not is_retrace_mode(entry_mode):
         raise ValueError(f"unknown entry_mode {entry_mode!r}")
+    if fvg_invalidate not in ("none", "wick", "bodyclose"):
+        raise ValueError(f"unknown fvg_invalidate {fvg_invalidate!r}")
+    if dol_range_pool not in ("day", "week"):
+        raise ValueError(f"unknown dol_range_pool {dol_range_pool!r} (expected 'day'|'week')")
     in_kz = (
-        df[killzone_col].astype(bool).to_numpy()
-        if killzone_col in df.columns
-        else np.ones(len(df), dtype=bool)
+        np.ones(len(df), dtype=bool)
+        if all_day
+        else (
+            df[killzone_col].astype(bool).to_numpy()
+            if killzone_col in df.columns
+            else np.ones(len(df), dtype=bool)
+        )
     )
+    # W20 OTE window mask (spec 2.4): 08:30-11:00 NY as minutes-of-day on the IANA tz.
+    ote_mask: np.ndarray | None = None
+    if entry_mode in _OTE_LEVELS:
+        idx = df.index if df.index.tz is not None else df.index.tz_localize("UTC")
+        ny = idx.tz_convert("America/New_York")
+        mod = ny.hour.to_numpy() * 60 + ny.minute.to_numpy()
+        ote_mask = (mod >= cfg.ote_window_ny[0]) & (mod < cfg.ote_window_ny[1])
     n = len(df)
     pos = np.arange(n)
     high = df["High"].to_numpy()
@@ -282,6 +442,8 @@ def find_confluence_events(
         for t in fvg_pos:
             if not in_kz[t]:
                 continue
+            if ote_mask is not None and not ote_mask[t]:  # W20 OTE window 08:30-11:00 NY
+                continue
             mi = np.searchsorted(mss_pos, t, side="left") - 1  # last MSS strictly before t
             if mi < 0:
                 continue
@@ -297,20 +459,52 @@ def find_confluence_events(
             bot, top = df[bot_col].iloc[t], df[top_col].iloc[t]
             if pd.isna(bot) or pd.isna(top):
                 continue
-            if entry_mode == "fvg_retrace":
+            if entry_mode == "fvg_bar":  # entry at the close of the FVG bar
+                entry_pos, entry_price = t, close[t]
+            else:  # retrace-style entry: fvg_retrace / W20 tick<n> / ote*
+                # trigger level + fill rule per entry mode (all entry-time/causal)
+                if entry_mode == "fvg_retrace":
+                    trig = top if direction == 1 else bot
+                elif entry_mode.startswith("tick"):  # W20 spec Part A: edge + n ticks toward price
+                    n_ticks = int(entry_mode[4:])
+                    trig = (
+                        top + n_ticks * tick_size_pts
+                        if direction == 1
+                        else bot - n_ticks * tick_size_pts
+                    )
+                else:  # W20 spec 2.4: OTE fib retracement of the displacement swing
+                    p = _OTE_LEVELS[entry_mode]
+                    if direction == 1:
+                        swing_lo = min(low[s], low[m])
+                        swing_hi = high[t]
+                        trig = swing_hi - p * (swing_hi - swing_lo)
+                    else:
+                        swing_hi = max(high[s], high[m])
+                        swing_lo = low[t]
+                        trig = swing_lo + p * (swing_hi - swing_lo)
                 entry_pos, entry_price = -1, np.nan
                 hi = min(t + retrace_bars, n - 1)
                 for j in range(t + 1, hi + 1):
-                    if direction == 1 and low[j] <= top:  # retrace down into bullish gap
-                        entry_pos, entry_price = j, min(close[j], top)
+                    if direction == 1 and low[j] <= trig:  # retrace down to the trigger
+                        entry_pos, entry_price = j, min(close[j], trig)
                         break
-                    if direction == -1 and high[j] >= bot:  # retrace up into bearish gap
-                        entry_pos, entry_price = j, max(close[j], bot)
+                    if direction == -1 and high[j] >= trig:  # retrace up to the trigger
+                        entry_pos, entry_price = j, max(close[j], trig)
                         break
                 if entry_pos < 0:
-                    continue  # no retrace into the FVG within retrace_bars -> no trade
-            else:  # fvg_bar: entry at the close of the FVG bar
-                entry_pos, entry_price = t, close[t]
+                    continue  # no retrace to the trigger within retrace_bars -> no trade
+                if fvg_invalidate != "none":  # W20 spec 2.3: FVG invalidation before entry
+                    invalid = False
+                    for j in range(t + 1, entry_pos + 1):
+                        if direction == 1:
+                            pierced = low[j] < bot if fvg_invalidate == "wick" else close[j] < bot
+                        else:
+                            pierced = high[j] > top if fvg_invalidate == "wick" else close[j] > top
+                        if pierced:
+                            invalid = True
+                            break
+                    if invalid:
+                        continue  # FVG invalidated before the entry -> no trade
             if min_move_atr > 0:  # ICT min-move filter: |entry - sweep extreme| >= k * ATR
                 if "ATR" not in df.columns:
                     raise KeyError("ATR column required when min_move_atr > 0")
@@ -326,6 +520,15 @@ def find_confluence_events(
                 d_dol = df[dol_col].iloc[entry_pos]
                 if pd.notna(d_dol) and d_dol < min_dol_r:
                     continue  # opposing DoL too close -> truncated-payoff trade, drop
+            if min_dol_range_pts > 0:  # W20 (spec 2.2) dolrange: pool RANGE >= k points
+                dr_col = "dol_range_day_pts" if dol_range_pool == "day" else "dol_range_week_pts"
+                if dr_col not in df.columns:
+                    raise KeyError(
+                        f"{dr_col} column required when min_dol_range_pts > 0 (add_dol_map output)"
+                    )
+                r = df[dr_col].iloc[entry_pos]
+                if pd.notna(r) and r < min_dol_range_pts:
+                    continue  # DOL pool range too small -> framework fails, drop the event
             events.append(
                 {
                     "entry_pos": entry_pos,
@@ -546,9 +749,11 @@ def variant_suffix_meta(suffix: str, cfg: Config, base_window: int) -> tuple[int
     ``variant_spec``. Grammar (tokens joined by ``_``, any subset):
     ``w<w>`` window, ``v<v>`` vertical, ``tp<r*10>`` tp_r, ``slsweep|slatr`` sl_mode,
     ``tpdol|tpdolr|tpr`` tp_mode ("dol" | "dol_r" capped-DoL W15-a1 | fixed-R),
-    ``labhit|labret|labmfe`` label_mode, ``entrybar|entryretrace``
-    entry_mode, ``sep<n>`` min_separation, ``mdol<r*10>`` min_dol_r (W16 mindol filter),
-    or a standalone ``SB_<killzone>``.
+    ``labhit|labret|labmfe`` label_mode, ``entrybar|entryretrace`` entry_mode,
+    ``sep<n>`` min_separation, ``mdol<r*10>`` min_dol_r (W16 mindol filter),
+    W20 (ADR-0015): ``dr<pts>``/``drw<pts>`` min_dol_range_pts (day/week pool),
+    ``fvgbody``/``fvgwick`` fvg_invalidate, ``etick<n>``/``ote62``/``ote705``/``ote79``
+    entry modes, ``kzall`` all_day — or a standalone ``SB_<killzone>``.
     """
     spec = variant_spec(suffix, cfg, base_window)
     return spec.window, spec.vertical_bars, spec.killzone
@@ -591,6 +796,14 @@ def _combo_axis_families(combo, cfg: Config, base_window: int) -> set[str]:
         fams.add("separation")
     if combo.min_dol_r is not None and abs(float(combo.min_dol_r) - c.min_dol_r) > 1e-9:
         fams.add("filter")  # W16 (ADR-0013) mindol
+    # W20 (ADR-0015): dolrange pool-range axis rides the same filter lever
+    if (
+        combo.min_dol_range_pts is not None
+        and abs(float(combo.min_dol_range_pts) - c.min_dol_range_pts) > 1e-9
+    ):
+        fams.add("filter")
+    if combo.dol_range_pool is not None and combo.dol_range_pool != c.dol_range_pool:
+        fams.add("filter")
     return fams
 
 
@@ -634,6 +847,9 @@ def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
         kz_w = int(v.killzone_window)  # per-killzone sets at the killzone window
         for kz in KILLZONE_COLS:
             add(VariantSpec(window=kz_w, vertical_bars=b.vertical_bars, killzone=kz))
+        # W20 (ADR-0015): the all-day set (killzone=None, suffix "kzall") at the base
+        # window — the label file the kz-control eval splits into inside/outside arms
+        add(VariantSpec(window=base_window, vertical_bars=b.vertical_bars, all_day=True))
     if v.enable_vertical_variants:
         for vb in v.verticals:
             vb = int(vb)
@@ -661,7 +877,17 @@ def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
     if v.enable_entry_variants:
         for em in v.entry_modes:
             if em != c.entry_mode:
+                # W20 (ADR-0015): entry_modes now also carry tick1 / ote62 / ote79
                 add(VariantSpec(window=base_window, vertical_bars=b.vertical_bars, entry_mode=em))
+        # W20 (ADR-0015, spec 2.3): FVG-invalidation axis (body-close variant), emitted
+        # under the entry lever (it modifies the retrace entry mechanics)
+        for fi in v.fvg_invalidations:
+            if fi != c.fvg_invalidate:
+                add(
+                    VariantSpec(
+                        window=base_window, vertical_bars=b.vertical_bars, fvg_invalidate=fi
+                    )
+                )
     if v.enable_separation_variants:
         for ms in v.min_separations:
             ms = int(ms)
@@ -669,6 +895,21 @@ def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
                 add(
                     VariantSpec(
                         window=base_window, vertical_bars=b.vertical_bars, min_separation=ms
+                    )
+                )
+    if v.enable_filter_variants:
+        # W20 (ADR-0015, spec 2.2): standalone dolrange cells dr<pts> (day pool) /
+        # drw<pts> (week pool) per threshold in dol_range_pts x dol_range_pools
+        for pts in v.dol_range_pts:
+            for pool in v.dol_range_pools:
+                if abs(float(pts) - c.min_dol_range_pts) < 1e-9 and pool == c.dol_range_pool:
+                    continue  # the default cell is labels.parquet
+                add(
+                    VariantSpec(
+                        window=base_window,
+                        vertical_bars=b.vertical_bars,
+                        min_dol_range_pts=float(pts),
+                        dol_range_pool=pool,
                     )
                 )
     for combo in v.extra_combos:  # arbitrary compound cells (W11: window x barrier + sep5)
@@ -686,6 +927,8 @@ def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
                 entry_mode=combo.entry_mode,
                 min_separation=int(combo.min_separation) if combo.min_separation else None,
                 min_dol_r=combo.min_dol_r,  # W16 (ADR-0013) mindol
+                min_dol_range_pts=combo.min_dol_range_pts,  # W20 (ADR-0015) dolrange
+                dol_range_pool=combo.dol_range_pool,
             )
         )
     return specs
@@ -739,13 +982,18 @@ def label_variant_sets(
     b, c = cfg.barrier, cfg.confluence
     specs = _variant_specs(cfg, base_window)
 
-    events_cache: dict[tuple[int, str, int, float], pd.DataFrame] = {}
+    events_cache: dict[tuple, pd.DataFrame] = {}
 
     def events_for(spec: VariantSpec) -> pd.DataFrame:
         entry_mode = spec.entry_mode if spec.entry_mode is not None else c.entry_mode
         min_sep = spec.min_separation if spec.min_separation is not None else c.min_separation
         min_dol = spec.min_dol_r if spec.min_dol_r is not None else c.min_dol_r
-        key = (spec.window, entry_mode, min_sep, min_dol)
+        min_dr = (
+            spec.min_dol_range_pts if spec.min_dol_range_pts is not None else c.min_dol_range_pts
+        )
+        pool = spec.dol_range_pool if spec.dol_range_pool is not None else c.dol_range_pool
+        inval = spec.fvg_invalidate if spec.fvg_invalidate is not None else c.fvg_invalidate
+        key = (spec.window, entry_mode, min_sep, min_dol, min_dr, pool, inval, bool(spec.all_day))
         if key not in events_cache:
             events_cache[key] = find_confluence_events(
                 features,
@@ -754,6 +1002,10 @@ def label_variant_sets(
                 entry_mode=entry_mode,
                 min_separation=min_sep,
                 min_dol_r=min_dol,  # W16 (ADR-0013) mindol filter
+                all_day=spec.all_day,  # W20 (ADR-0015) kzall
+                min_dol_range_pts=min_dr,  # W20 dolrange (spec 2.2)
+                dol_range_pool=pool,
+                fvg_invalidate=inval,  # W20 (spec 2.3)
             )
         ev = events_cache[key]
         if spec.killzone:

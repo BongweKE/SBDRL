@@ -161,6 +161,17 @@ def _label_summary(
         ),
         "min_move_atr": float(c.min_move_atr),
         "min_dol_r": float(spec.min_dol_r if spec.min_dol_r is not None else c.min_dol_r),
+        # W20 (ADR-0015) spec axes echo
+        "all_day": bool(spec.all_day),
+        "min_dol_range_pts": float(
+            spec.min_dol_range_pts if spec.min_dol_range_pts is not None else c.min_dol_range_pts
+        ),
+        "dol_range_pool": spec.dol_range_pool
+        if spec.dol_range_pool is not None
+        else c.dol_range_pool,
+        "fvg_invalidate": spec.fvg_invalidate
+        if spec.fvg_invalidate is not None
+        else c.fvg_invalidate,
         "tp_r": float(spec.tp_r if spec.tp_r is not None else b.tp_r),
         "sl_mode": spec.sl_mode if spec.sl_mode is not None else b.sl_mode,
         "tp_mode": spec.tp_mode if spec.tp_mode is not None else b.tp_mode,
@@ -190,6 +201,12 @@ def _spec_axis_families(spec: VariantSpec, cfg: Config, base_window: int) -> set
         fams.add("separation")
     if spec.min_dol_r is not None:
         fams.add("filter")  # W16 (ADR-0013) mindol
+    if spec.all_day:
+        fams.add("window")  # W20 (ADR-0015) kzall: time axis
+    if spec.min_dol_range_pts is not None or spec.dol_range_pool is not None:
+        fams.add("filter")  # W20 (ADR-0015) dolrange
+    if spec.fvg_invalidate is not None:
+        fams.add("entry")  # W20 (ADR-0015) FVG invalidation rides the entry lever
     return fams
 
 
@@ -264,6 +281,10 @@ def run_features_and_labels(
         "label_modes": list(cfg.variants.label_modes),
         "entry_modes": list(cfg.variants.entry_modes),
         "min_separations": list(cfg.variants.min_separations),
+        # W20 (ADR-0015)
+        "fvg_invalidations": list(cfg.variants.fvg_invalidations),
+        "dol_range_pts": list(cfg.variants.dol_range_pts),
+        "dol_range_pools": list(cfg.variants.dol_range_pools),
         "extra_combos": [asdict(c) for c in cfg.variants.extra_combos],
         "enable_window_variants": cfg.variants.enable_window_variants,
         "enable_vertical_variants": cfg.variants.enable_vertical_variants,
@@ -293,13 +314,15 @@ def run_features_and_labels(
         entry["suffix"] = suffix
         if spec.killzone is not None:
             killzone_variants[spec.killzone] = entry
+        elif spec.all_day:  # W20 (ADR-0015): the all-day (killzone=None) "kzall" set
+            killzone_variants["kzall"] = entry
         elif len(_spec_axis_families(spec, cfg, base_window)) >= 2:
             # compound cell overriding >= 2 axes: legacy w45_v30 and the W11 extra_combos
             # (w45_slsweep_tpdol, w45_slsweep, w45_tpdol, w60_slsweep_tpdol, w45_sep5,
             # w60_sep5)
             combo_variants[suffix] = entry
-        elif spec.entry_mode is not None:
-            entry_variants[suffix] = entry
+        elif spec.entry_mode is not None or spec.fvg_invalidate is not None:
+            entry_variants[suffix] = entry  # W20: etick*/ote*/fvgbody ride the entry lever
         elif spec.min_separation is not None:
             separation_variants[suffix] = entry
         elif spec.label_mode is not None:

@@ -100,6 +100,31 @@ Best instruments: NQ / ES index futures, major FX (GBPUSD, EURUSD), XAUUSD. Our 
     Denser per-fold event sets are the point: ROUND7 found only 35–56 train events per fold
     (858 events / 145 folds), which made the GBM a constant predictor.
 
+## W20 — owner validation spec (2026-12-17) cross-reference
+The owner's formal spec `docs/research/inbox/ict-sb-validation-spec-2026-12-17.md` (ADR-0015)
+is implemented as label/eval levers on top of the above; all are **off by default** so
+`labels_<symbol>.parquet` stays byte-identical:
+- **Killzones**: window constrains setup+entry only (already true — events are indexed at the
+  entry bar inside the window; labels may resolve beyond it). The inside-vs-outside control is
+  the `kzall` all-day label variant + the `--job kz-control` eval (arms split by NY time of day
+  03-04/10-11/14-15) — does the time constraint add edge? (spec Part C-2).
+- **Minimum trade framework**: the DOL **pool range** (prior NY session H-L, or prior ISO week
+  H-L; `dol_range_day_pts`/`dol_range_week_pts` features) must be >= threshold (10 pts ES =
+  40 ticks) — label filter `min_dol_range_pts`, suffixes `dr10`/`drw10` + combos
+  `w45_slsweep_tpdol_dr10`/`w60_slsweep_tpdol_dr10` (spec 2.2; corrects the failed W16 `mindol`
+  distance axis).
+- **FVG geometry**: bodies must respect the FVG boundary, wicks may pierce — invalidation on
+  body close beyond the boundary/CE: `fvg_invalidate="bodyclose"` (suffix `fvgbody`; `wick`
+  also available), spec 2.3. Entry may be limit-style at candle3-low + 1 tick:
+  `entry_mode="tick1"` (suffix `etick1`, tick = `tick_size_pts`, 0.25 pt ES).
+- **OTE**: `entry_mode="ote62"/"ote705"/"ote79"` (suffixes `ote62`/`ote705`/`ote79`) — entry at
+  the 62%/70.5%/79% fib retracement of the displacement swing, window 08:30-11:00 NY (spec 2.4).
+- **9:30 opening gap claim**: large 09:30 NY gap vs prior settlement -> 50% CE hit by 10:00
+  ~70%: validated standalone (no trading) by `--job gap930` -> `runs/gap930_<SYM>.json`
+  (spec Part A/B-3/C-1).
+- **Fill realism**: limit fills are touch-sensitive — `p_fill` EV haircut in `eval/costs.py`
+  (default 1.0 = unchanged) and gate `--fill-prob P` (spec Part B-7).
+
 ## Caution (from research, docs/research/inbox/ml-research.md §1)
 Standalone FVG win rate on 1-min data collapses toward ~50% after costs — **the confluence
 (sweep+MSS+FVG+killzone+DoL) is the hypothesis**, not the FVG alone. Set realistic targets and
