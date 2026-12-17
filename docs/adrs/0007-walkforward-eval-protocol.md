@@ -222,3 +222,49 @@ and the test windows, so a val-fit quantile under-covers OOS regardless of group
   coverage-by-year keys present, per-killzone OOS coverage ≥ 0.85, ACI variant); synthetic n≈600
   `cal_method="auto"` run asserting `selected_counts` sums to n_folds with keys ⊆ {isotonic, platt}
   and per-fold min-val-Brier selection. No Modal run from this branch.
+
+## Amendment 2026-12-17 (W13, branch `fix/w13-final`) — killzone-filtered gate + per-killzone expectancy checks + min_act_rate passthrough
+
+ROUND13 evidence (ES futures, net of the realistic per-killzone cost AM 0.112R / PM 0.125R /
+London 1.2R, `sbdrl.eval.costs.ES_COST_MODEL_R`): AM +0.268R (n=84, CI −0.012..+0.506),
+PM +0.158R (n=38), **London −1.040R (n=79, CI significantly negative)**. The advisor is
+therefore **killzone-filtered (AM/PM only on ES)** and needs more acted trades
+(gate n_trades ≥ 300). Decisions (implemented in `scripts/eval_gate.py`,
+`src/sbdrl/train.py` (kwargs only), `src/sbdrl/cli.py`, `modal_app/app.py`;
+tests in `tests/test_eval_gate.py`, `tests/test_train.py`; contract in
+`docs/evaluation.md`):
+
+- **Gate v2 gains `--exclude-killzones` (comma list, default empty) and `--oos
+  <oos_predictions.parquet>`** (`scripts/eval_gate.py::apply_killzone_filter`). With `--oos`
+  the cost sweep (same grid, per-killzone multiplier costs, plus a per-killzone by-day
+  block-bootstrap CI at the `cost_R == 1.0` realistic-cost row), `per_killzone`
+  classification, `per_year` / `positive_year_fraction`, `acted_rule` / `oos_trading` are
+  **recomputed on the filtered event set** from the parquet with the same
+  `sbdrl.eval.costs` / `sbdrl.eval.metrics` implementations as the eval job (event level:
+  `dpos = |pos|`, one round trip per acted event); the filtered metrics are stamped with
+  `killzone_filter: {excluded, source: "oos:…", …}`. Without `--oos`, the `per_killzone`
+  dict and each `cost_sweep` row's `per_killzone` breakdown are filtered and the pooled row
+  fields re-aggregated (n_trades-weighted); pooled CIs / `per_year` are not recomputable from
+  rows alone and a printed note says so. The default gate path stays **pure stdlib** (the
+  `--oos` path lazily adds the repo `src/` to `sys.path` and imports pandas/numpy).
+  Matrix mode applies the same filter per run.
+- **Per-killzone expectancy checks at the realistic cost** (v2 checks #14/#15): each
+  killzone on the `cost_sweep[1.0]` row's `per_killzone` breakdown must have
+  `expectancy_R >= 0.05R` **and** `expectancy_ci_lower > 0`, reported per killzone, with
+  the summary check **`per_kz_expectancy>=2/3`** (≥ 2/3 of the killzones present after
+  `--exclude-killzones` — e.g. 2/2 of {AM, PM} when London is excluded). A missing
+  per-kz breakdown or per-kz CI is an explicit FAIL (never a pass).
+- **`min_act_rate` passthrough for the n ≥ 300 gate**: `train_advisor(min_act_rate=…)`
+  (default 0.10, already the pooled-tuning feasibility floor, recorded in
+  `config.json` + `metrics.json["tuning"]`) is now exposed end-to-end —
+  `sbdrl train --min-act-rate 0.30` (cli.py) and the Modal train job
+  `--min-act-rate` (modal_app/app.py) — so runs can target higher act rates.
+- **Eval-job cost fix** (`modal_app/app.py::evaluate`): the cost sweep now passes
+  `dpos=acted["pos"].abs()` at event level (one round trip per acted event, per the
+  `docs/evaluation.md` cost contract); previously the default `|Δpos|` charged cost only
+  on position transitions inside the acted frame.
+- **Tests**: `tests/test_eval_gate.py` (parse list, row-based filter + re-aggregation,
+  per-kz expectancy 2/3 semantics, `--oos` recompute incl. per-kz CI and London-negative
+  unfiltered case, CLI with/without `--oos`, exit 2 on unreadable `--oos`),
+  `tests/test_train.py` (min_act_rate default 0.10 + recorded passthrough + tuner floor),
+  `tests/test_advisor.py` (see ADR-0010 amendment). No Modal run from this branch.

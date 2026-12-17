@@ -294,13 +294,29 @@ def passing_metrics_v2() -> dict:
                 "expectancy_ci": [0.03, 0.13],
                 "expectancy_ci_lower": 0.03,
                 "per_killzone": {
-                    "SB_AM": {"n_trades": 200, "expectancy_R": 0.09, "cum_R": 18.0, "cost_R": 1.0},
-                    "SB_PM": {"n_trades": 120, "expectancy_R": 0.07, "cum_R": 8.4, "cost_R": 1.0},
+                    "SB_AM": {
+                        "n_trades": 200,
+                        "expectancy_R": 0.09,
+                        "cum_R": 18.0,
+                        "cost_R": 1.0,
+                        "expectancy_ci": [0.04, 0.14],
+                        "expectancy_ci_lower": 0.04,
+                    },
+                    "SB_PM": {
+                        "n_trades": 120,
+                        "expectancy_R": 0.07,
+                        "cum_R": 8.4,
+                        "cost_R": 1.0,
+                        "expectancy_ci": [0.03, 0.11],
+                        "expectancy_ci_lower": 0.03,
+                    },
                     "SB_London": {
                         "n_trades": 80,
                         "expectancy_R": 0.07,
                         "cum_R": 5.6,
                         "cost_R": 1.0,
+                        "expectancy_ci": [0.02, 0.12],
+                        "expectancy_ci_lower": 0.02,
                     },
                 },
             },
@@ -632,3 +648,181 @@ def test_v2_on_committed_es_w45_fails_known_round12_gaps():
     assert any(n.startswith("pooled_pr_auc_ci_lower>base") for n in passed)
     assert any(n.startswith("breakeven_cost_R>=") for n in passed)
     assert any(n.startswith("constant_model_folds<") for n in passed)
+
+
+# ---------------------------------------------------------------------------
+# W13 (ROUND13): --exclude-killzones / --oos killzone-filtered gate + per-kz
+# expectancy checks at the realistic cost (per_kz_expectancy>=2/3)
+# ---------------------------------------------------------------------------
+
+
+def test_parse_killzone_list():
+    assert eval_gate.parse_killzone_list("") == []
+    assert eval_gate.parse_killzone_list(None) == []
+    assert eval_gate.parse_killzone_list("SB_London, SB_AM") == ["SB_London", "SB_AM"]
+    assert eval_gate.parse_killzone_list(["SB_PM"]) == ["SB_PM"]
+
+
+def test_exclude_killzones_row_filter_without_oos():
+    """No --oos: per_killzone dict + cost_sweep[].per_killzone are filtered and the pooled
+    row fields re-aggregated from the remaining killzones (n_trades-weighted)."""
+    m = passing_metrics_v2()
+    m2, notes = eval_gate.apply_killzone_filter(m, "SB_London")
+    assert notes and "killzone filter" in notes[0]
+    assert set(m2["per_killzone"]) == {"SB_AM", "SB_PM"}
+    row1 = next(r for r in m2["cost_sweep"] if r["cost_R"] == 1.0)
+    assert set(row1["per_killzone"]) == {"SB_AM", "SB_PM"}
+    assert row1["n_trades"] == 320  # 200 AM + 120 PM
+    assert row1["cum_R"] == pytest.approx(18.0 + 8.4)
+    assert row1["expectancy_R"] == pytest.approx((0.09 * 200 + 0.07 * 120) / 320)
+    assert m2["killzone_filter"]["excluded"] == ["SB_London"]
+    assert m2["killzone_filter"]["source"] == "metrics-rows"
+    # original dict untouched (deep copy)
+    assert "SB_London" in m["per_killzone"]
+    # v2 on the filtered metrics: per-kz expectancy checks cover only AM/PM, summary 2/2
+    checks = eval_gate.evaluate(m2, profile="v2", cost_model=ES_COSTS)
+    by = {c.name: c for c in checks}
+    assert "per_kz_expectancy.SB_London@1.0R(exp>=0.05R,ci>0)" not in by
+    assert by["per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)"].ok
+    assert by["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"].ok
+    assert by["per_kz_expectancy>=2/3"].ok
+    # London no longer required in the cost-model coverage check
+    assert by["cost_model_covers_killzones"].ok
+
+
+def test_per_kz_expectancy_summary_2of3_semantics():
+    """Summary per_kz_expectancy>=2/3 passes at 2/3 killzones passing, fails below; a
+    missing per-kz breakdown on the realistic-cost row is an explicit FAIL."""
+    m = passing_metrics_v2()
+    m["cost_sweep"][2]["per_killzone"]["SB_London"]["expectancy_R"] = 0.01  # fails exp>=0.05R
+    by = {c.name: c for c in eval_gate.evaluate(m, profile="v2", cost_model=ES_COSTS)}
+    assert not by["per_kz_expectancy.SB_London@1.0R(exp>=0.05R,ci>0)"].ok
+    assert by["per_kz_expectancy>=2/3"].ok  # AM + PM = 2/3
+
+    m2 = passing_metrics_v2()
+    m2["cost_sweep"][2]["per_killzone"]["SB_London"]["expectancy_R"] = 0.01
+    m2["cost_sweep"][2]["per_killzone"]["SB_PM"]["expectancy_ci_lower"] = -0.01
+    m2["cost_sweep"][2]["per_killzone"]["SB_PM"]["expectancy_ci"] = [-0.01, 0.11]
+    by2 = {c.name: c for c in eval_gate.evaluate(m2, profile="v2", cost_model=ES_COSTS)}
+    assert not by2["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"].ok
+    assert not by2["per_kz_expectancy>=2/3"].ok  # only 1/3 pass
+
+    m3 = passing_metrics_v2()
+    m3["cost_sweep"][2].pop("per_killzone")
+    by3 = {c.name: c for c in eval_gate.evaluate(m3, profile="v2", cost_model=ES_COSTS)}
+    assert not by3["per_kz_expectancy>=2/3"].ok
+    assert "per-killzone breakdown" in by3["per_kz_expectancy>=2/3"].detail
+
+
+def _synthetic_oos_parquet(tmp_path: Path) -> Path:
+    """120 OOS events (40 days x 3 killzones), all acted, pos=1. AM ret +0.5R, PM +0.4R,
+    London -1.5R — at the ES realistic cost (AM 0.112R / PM 0.125R / London 1.2R) only
+    London is net negative (ROUND13 shape)."""
+    import pandas as pd
+
+    days = pd.date_range("2024-01-02", periods=40, freq="1D", tz="UTC")
+    ts, rows = [], []
+    for d in days:
+        for j, (kz, ret) in enumerate((("SB_AM", 0.5), ("SB_PM", 0.4), ("SB_London", -1.5))):
+            ts.append(d + pd.Timedelta(hours=9 + j))
+            rows.append(
+                {
+                    "y": 1.0,
+                    "proba_raw": 0.7,
+                    "proba_cal": 0.7,
+                    "act": True,
+                    "pos": 1.0,
+                    "conformal_covered": 1.0,
+                    "fold": 0,
+                    "direction": 1,
+                    "ret_R": ret,
+                    "killzone": kz,
+                }
+            )
+    df = pd.DataFrame(rows, index=pd.DatetimeIndex(ts, name="utc"))
+    df.loc[df.index[::2], "y"] = 0.0  # mixed labels so PR-AUC is defined
+    df.loc[df.index[::2], "proba_cal"] = 0.4
+    df.loc[df.index[::2], "proba_raw"] = 0.4
+    p = tmp_path / "oos_predictions.parquet"
+    df.to_parquet(p)
+    return p
+
+
+def test_recompute_from_oos_excludes_killzone(tmp_path):
+    """With --oos the gate recomputes cost_sweep (same grid + per-kz bootstrap CI at the
+    realistic-cost row), per_killzone, per_year/positive_year_fraction and acted_rule on the
+    FILTERED event set from oos_predictions.parquet."""
+    oos_path = _synthetic_oos_parquet(tmp_path)
+    m = passing_metrics_v2()
+    m["cost_model"] = dict(ES_COSTS)
+    m2, notes = eval_gate.apply_killzone_filter(m, "SB_London", oos_path=str(oos_path))
+    assert any("recomputed from" in n for n in notes)
+    kf = m2["killzone_filter"]
+    assert kf["excluded"] == ["SB_London"] and kf["source"].startswith("oos:")
+    assert kf["n_events_oos_total"] == 120 and kf["n_events_oos_kept"] == 80
+    assert set(m2["per_killzone"]) == {"SB_AM", "SB_PM"}
+    row1 = next(r for r in m2["cost_sweep"] if abs(r["cost_R"] - 1.0) < 1e-9)
+    assert row1["n_trades"] == 80
+    assert set(row1["per_killzone"]) == {"SB_AM", "SB_PM"}
+    am = row1["per_killzone"]["SB_AM"]
+    assert am["expectancy_R"] == pytest.approx(0.5 - 0.112, abs=1e-9)  # event-level dpos=|pos|
+    assert am["expectancy_ci_lower"] is not None and am["expectancy_ci_lower"] > 0
+    assert row1["expectancy_R"] == pytest.approx((40 * (0.5 - 0.112) + 40 * (0.4 - 0.125)) / 80)
+    assert m2["acted_rule"]["n_trades"] == 80
+    assert m2["positive_year_fraction"] is not None and m2["per_year"]
+    checks = eval_gate.evaluate(m2, profile="v2", cost_model=ES_COSTS)
+    by = {c.name: c for c in checks}
+    assert by["per_kz_expectancy>=2/3"].ok
+    assert "per_kz_expectancy.SB_London@1.0R(exp>=0.05R,ci>0)" not in by
+
+    # unfiltered recompute keeps London, whose per-kz expectancy check FAILS (net -2.7R)
+    m3, _ = eval_gate.apply_killzone_filter(m, [], oos_path=str(oos_path))
+    row1u = next(r for r in m3["cost_sweep"] if abs(r["cost_R"] - 1.0) < 1e-9)
+    assert row1u["per_killzone"]["SB_London"]["expectancy_R"] == pytest.approx(-1.5 - 1.2)
+    by3 = {c.name: c for c in eval_gate.evaluate(m3, profile="v2", cost_model=ES_COSTS)}
+    assert not by3["per_kz_expectancy.SB_London@1.0R(exp>=0.05R,ci>0)"].ok
+    assert by3["per_kz_expectancy>=2/3"].ok  # AM + PM still 2/3
+
+
+def test_cli_exclude_killzones_with_and_without_oos(tmp_path, capsys):
+    m = passing_metrics_v2()
+    m["cost_model"] = dict(ES_COSTS)
+    p = write(tmp_path, m)
+    oos = _synthetic_oos_parquet(tmp_path)
+    costs = tmp_path / "costs.json"
+    costs.write_text(json.dumps(ES_COSTS))
+
+    rc = eval_gate.main(
+        [
+            str(p),
+            "--profile",
+            "v2",
+            "--costs",
+            str(costs),
+            "--exclude-killzones",
+            "SB_London",
+            "--oos",
+            str(oos),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc in (0, 1)
+    assert "[note] killzone filter" in out and "recomputed from" in out
+    assert "[PASS] per_kz_expectancy>=2/3" in out
+    assert "per_kz_expectancy.SB_London" not in out
+
+    rc2 = eval_gate.main(
+        [str(p), "--profile", "v2", "--costs", str(costs), "--exclude-killzones", "SB_London"]
+    )
+    out2 = capsys.readouterr().out
+    assert rc2 in (0, 1)
+    assert "killzone filter" in out2 and "row-based" in out2
+    assert "per_kz_expectancy.SB_London" not in out2
+    assert "per_kz_expectancy>=2/3" in out2
+
+    # unreadable --oos -> exit 2
+    rc3 = eval_gate.main(
+        [str(p), "--exclude-killzones", "SB_London", "--oos", str(tmp_path / "nope.parquet")]
+    )
+    capsys.readouterr()
+    assert rc3 == 2

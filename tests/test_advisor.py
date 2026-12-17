@@ -377,3 +377,102 @@ def test_cli_advise_and_model_card_smoke(tmp_path):
     # missing both modes -> usage error
     res = RUNNER.invoke(app, ["advise"])
     assert res.exit_code != 0
+
+
+# ---- W13 (ROUND13): --killzones list filter + filtered provenance expectancy -------
+
+
+def test_resolve_killzones_helper():
+    from sbdrl.advisor import _resolve_killzones
+
+    assert _resolve_killzones(None, None) is None
+    assert _resolve_killzones("SB_AM", None) == ["SB_AM"]
+    assert _resolve_killzones(None, "SB_AM,SB_PM") == ["SB_AM", "SB_PM"]
+    assert _resolve_killzones("SB_AM", ["SB_PM", "SB_AM"]) == ["SB_AM", "SB_PM"]
+    assert _resolve_killzones(None, "") is None
+
+
+def test_es_killzone_recommendation_constants():
+    """ROUND13: London is a no-trade zone on ES at realistic cost (1.2R); ES runs
+    should advise --killzones SB_AM,SB_PM."""
+    from sbdrl.advisor import ES_NO_TRADE_KILLZONES, ES_RECOMMENDED_KILLZONES
+
+    assert ES_NO_TRADE_KILLZONES == ("SB_London",)
+    assert set(ES_RECOMMENDED_KILLZONES) == {"SB_AM", "SB_PM"}
+    assert not set(ES_RECOMMENDED_KILLZONES) & set(ES_NO_TRADE_KILLZONES)
+
+
+def test_load_run_advice_killzones_list_filter_and_filtered_provenance(tmp_path):
+    run_dir = _synthetic_run_dir(tmp_path)
+    sheet = load_run_advice(run_dir, killzones="SB_AM,SB_PM")
+    assert set(sheet.advice["killzone"]) <= {"SB_AM", "SB_PM"}
+    assert len(sheet.advice) == 2  # the SB_London row is dropped
+    prov = sheet.provenance
+    assert prov["killzones_filter"] == ["SB_AM", "SB_PM"]
+    fp = prov["filtered_expectancy"]
+    assert fp["killzones"] == ["SB_AM", "SB_PM"]
+    assert fp["n_events_oos_total"] == 3 and fp["n_events_oos_filtered"] == 2
+    # headline provenance fields are replaced by the FILTERED values; unfiltered kept
+    assert prov["n_trades"] == fp["at_run_cost"]["n_trades"] == 1  # only the acted SB_AM row
+    assert prov["expectancy_R"] == pytest.approx(2.0)  # ret_R=2.0 at cost 0 (config has no cost)
+    assert prov["unfiltered"]["n_trades"] == 17
+    # synthetic metrics carry no cost_model -> no realistic-cost block
+    assert "at_realistic_cost_R" not in fp
+    # per-killzone breakdown of the filtered acted set
+    assert set(fp["per_killzone"]) == {"SB_AM"}
+
+
+def test_load_run_advice_filtered_provenance_at_realistic_cost(tmp_path):
+    """With a cost_model in metrics.json the filtered provenance also carries the
+    realistic per-killzone cost block (gate cost_sweep[1.0] semantics, dpos=|pos|)."""
+    run_dir = _synthetic_run_dir(tmp_path)
+    m = json.loads((run_dir / "metrics.json").read_text())
+    m["cost_model"] = {"SB_AM": 0.112, "SB_PM": 0.125, "SB_London": 1.2}
+    (run_dir / "metrics.json").write_text(json.dumps(m))
+    sheet = load_run_advice(run_dir, killzones=["SB_AM", "SB_PM"])
+    fp = sheet.provenance["filtered_expectancy"]
+    assert "at_realistic_cost_R" in fp
+    assert set(fp["at_realistic_cost_R_per_killzone"]) == {"SB_AM"}  # only AM has an acted row
+    am = fp["at_realistic_cost_R_per_killzone"]["SB_AM"]
+    assert am["expectancy_R"] == pytest.approx(2.0 - 0.112)  # one round trip at 0.112R
+    assert am["cost_R"]["per_killzone_multiplier"] == 1.0
+    assert fp["blended_cost_R"] == pytest.approx(0.112)
+    # single --killzone still works and is equivalent
+    sheet1 = load_run_advice(run_dir, killzone="SB_AM")
+    assert sheet1.provenance["killzones_filter"] == ["SB_AM"]
+    assert len(sheet1.advice) == 2
+
+
+def test_advise_bars_killzones_list_filter(tmp_path):
+    feats = _synthetic_features(tmp_path)
+    bundle = _synthetic_bar_bundle(tmp_path)
+    sheet = advise_bars(feats, bundle, killzones="SB_AM,SB_PM")
+    assert len(sheet.advice) == 3  # the 3 SB_AM bars; outside bar not emitted
+    assert set(sheet.advice["killzone"]) == {"SB_AM"}
+    assert sheet.provenance["killzones_filter"] == ["SB_AM", "SB_PM"]
+    assert sheet.provenance["n_scored_bars"] == 3
+    # a killzone with no bars -> empty sheet
+    sheet_lon = advise_bars(feats, bundle, killzones="SB_London")
+    assert len(sheet_lon.advice) == 0
+    assert sheet_lon.provenance["n_scored_bars"] == 0
+
+
+def test_cli_advise_killzones_and_train_min_act_rate(tmp_path):
+    run_dir = _synthetic_run_dir(tmp_path)
+    out = tmp_path / "advice_kz.parquet"
+    res = RUNNER.invoke(
+        app,
+        ["advise", "--run-dir", str(run_dir), "--killzones", "SB_AM,SB_PM", "--out", str(out)],
+    )
+    assert res.exit_code == 0, res.output
+    adv = pd.read_parquet(out)
+    assert set(adv["killzone"]) == {"SB_AM"}
+    prov = json.loads(out.with_suffix(".provenance.json").read_text())
+    assert prov["killzones_filter"] == ["SB_AM", "SB_PM"]
+    assert "filtered_expectancy" in prov
+    assert prov["filtered_expectancy"]["n_events_oos_total"] == 3
+
+    # W13: train exposes --min-act-rate (passthrough to train_advisor, default 0.10)
+    res = RUNNER.invoke(app, ["train", "--help"])
+    assert res.exit_code == 0, res.output
+    assert "--min-act-rate" in res.output

@@ -39,10 +39,28 @@ docs/council/ROUND5_COUNCIL.md P1; ADR-0007 amendment 2026-03-30). Checks
 (:func:`holm_adjust`) family-wise verdict across the matrix, a matrix PBO note
 (per-run PBO vs the 0.35 matrix bar) and the DSR N=M check (v2).
 
+``--exclude-killzones SB_London`` (comma list, default empty) + ``--oos
+runs/<run_id>/artifacts/oos_predictions.parquet`` (W13 killzone-filtered
+advisor gate, ROUND13): the cost sweep / expectancy / n_trades / positive-year
+checks are computed on the FILTERED event set (killzones not in the exclude
+list). With ``--oos`` the gate recomputes them from the parquet itself
+(cost_sweep rows at the same grid + per-killzone CI at the realistic-cost row,
+per_killzone classification, per_year/positive_year_fraction, acted_rule — this
+path lazily imports pandas/numpy and the repo's ``src/``, the default path stays
+pure stdlib); without ``--oos`` it filters the ``per_killzone`` dict and each
+``cost_sweep`` row's ``per_killzone`` breakdown, re-aggregating the pooled
+n_trades/cum_R/expectancy_R/hit_rate from the remaining killzones (pooled CIs
+and per_year are NOT recomputable from rows alone — a note says so). v2
+additionally reports per-killzone expectancy at the realistic cost
+(``exp >= 0.05R AND ci_lower > 0`` per killzone) with the summary check
+``per_kz_expectancy>=2/3`` (>= 2/3 of the killzones present after filtering).
+
 Exit codes: 0 = all checks PASS, 1 = at least one FAIL (incl. missing keys), 2 = input unreadable.
 
 Usage:
     python scripts/eval_gate.py [runs/<run_id>/metrics.json] [--profile v1|v2] [--costs costs.json]
+    python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --costs evals/es_costs.json \
+        --exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet
     python scripts/eval_gate.py --matrix matrix.json --profile v2   # per-run + Holm family-wise
 
 The metrics.json key contract is documented in docs/evaluation.md.
@@ -83,6 +101,10 @@ V2_GATE_COST_MULT = (
 V2_BREAKEVEN_MIN_R = 0.20
 V2_POSITIVE_YEARS_MIN = 0.60  # was 0.70 in v1
 V2_CONSTANT_FOLD_MAX = 0.50  # constant_model_folds < 50% of folds
+V2_PER_KZ_PASS_FRACTION = 2.0 / 3.0  # W13: per-kz expectancy summary 'per_kz_expectancy>=2/3'
+# stdlib mirror of sbdrl.eval.costs.DEFAULT_COST_GRID_R (the gate stays pure stdlib;
+# only the --oos recompute path imports the ML stack, lazily)
+DEFAULT_SWEEP_GRID_R = (0.0, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0)
 PBO_MAX_MATRIX = 0.35  # matrix bar (primary stays PBO_MAX = 0.10)
 HOLM_ALPHA_DEFAULT = 0.05
 _Z975 = 1.959963984540054  # two-sided 95% normal quantile (CI -> p derivation in run_p_value)
@@ -440,6 +462,266 @@ def cost_model_from_metrics(metrics: dict, costs_path: str | None = None) -> dic
     return {}
 
 
+# ---- W13 killzone filter (--exclude-killzones / --oos, ROUND13) -----------------
+
+
+def parse_killzone_list(raw: str | list | None) -> list[str]:
+    """Parse a comma-separated killzone list (``"SB_AM,SB_PM"``) into a clean list."""
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        return [str(k).strip() for k in raw if str(k).strip()]
+    return [k.strip() for k in str(raw).split(",") if k.strip()]
+
+
+def _filter_metrics_rows(metrics: dict, exclude: list[str]) -> tuple[dict, list[str]]:
+    """Killzone filter WITHOUT --oos: filter the ``per_killzone`` dict and each
+    ``cost_sweep`` row's ``per_killzone`` breakdown, re-aggregating the pooled row
+    fields (n_trades / cum_R / expectancy_R / hit_rate, n_trades-weighted) from the
+    remaining killzones. Pooled CIs and per_year cannot be recomputed from rows
+    alone — the notes say so (rerun with --oos for an exact filtered recompute).
+    """
+    import copy
+
+    m = copy.deepcopy(metrics)
+    excl = set(exclude)
+    notes: list[str] = []
+    if not excl:
+        return m, notes
+    notes.append(
+        f"killzone filter (--exclude-killzones {sorted(excl)}), row-based: per_killzone dict and "
+        "cost_sweep[].per_killzone filtered; pooled row n_trades/cum_R/expectancy_R/hit_rate "
+        "re-aggregated from the remaining killzones; pooled expectancy_ci and per_year NOT "
+        "recomputable from rows alone (rerun with --oos <oos_predictions.parquet> for the exact "
+        "filtered event set)"
+    )
+    pk = m.get("per_killzone")
+    if isinstance(pk, dict):
+        for k in sorted(excl):
+            pk.pop(k, None)
+    # per-killzone OOS conformal coverage is also a per-kz dict — filter it too
+    pcov = m.get("conformal_coverage_oos_per_killzone")
+    if isinstance(pcov, dict):
+        for k in sorted(excl):
+            pcov.pop(k, None)
+    sweep = m.get("cost_sweep")
+    if isinstance(sweep, list):
+        for row in sweep:
+            if not isinstance(row, dict):
+                continue
+            row_pk = row.get("per_killzone")
+            if not isinstance(row_pk, dict) or not row_pk:
+                if "per_killzone" not in row:
+                    notes.append(
+                        f"cost_sweep row cost_R={row.get('cost_R')} has no per-killzone breakdown "
+                        "— left unfiltered"
+                    )
+                continue
+            remaining = {k: v for k, v in row_pk.items() if k not in excl}
+            for k in sorted(excl):
+                row_pk.pop(k, None)
+            if not remaining:
+                row["n_trades"] = 0
+                row["cum_R"] = 0.0
+                row["expectancy_R"] = None
+                row["hit_rate"] = None
+                continue
+            n_tot = sum(float(v.get("n_trades", 0) or 0) for v in remaining.values())
+            if n_tot > 0:
+                row["n_trades"] = int(round(n_tot))
+                row["cum_R"] = float(
+                    sum(float(v.get("cum_R", 0.0) or 0.0) for v in remaining.values())
+                )
+                row["expectancy_R"] = float(
+                    sum(
+                        float(v.get("expectancy_R", 0.0) or 0.0) * float(v.get("n_trades", 0) or 0)
+                        for v in remaining.values()
+                    )
+                    / n_tot
+                )
+                row["hit_rate"] = float(
+                    sum(
+                        float(v.get("hit_rate", 0.0) or 0.0) * float(v.get("n_trades", 0) or 0)
+                        for v in remaining.values()
+                    )
+                    / n_tot
+                )
+    m["killzone_filter"] = {
+        "excluded": sorted(excl),
+        "source": "metrics-rows",
+        "note": "row-based filter; pooled CIs / per_year not recomputed — use --oos for exact",
+    }
+    return m, notes
+
+
+def _recompute_from_oos(
+    metrics: dict, oos_path: str, exclude: list[str], costs_path: str | None
+) -> tuple[dict, list[str]]:
+    """Killzone filter WITH --oos: recompute cost_sweep / per_killzone classification /
+    per_year / positive_year_fraction / acted_rule on the filtered event set straight
+    from ``oos_predictions.parquet`` (killzones in ``exclude`` dropped).
+
+    Uses the SAME implementations as the eval job (``sbdrl.eval.costs.cost_sweep_with_ci``
+    with ``cost_R_by_killzone`` multiplier semantics, ``sbdrl.eval.metrics``), so the
+    recomputed rows are bit-comparable with the unfiltered run. This path lazily adds
+    the repo's ``src/`` to ``sys.path`` and imports pandas/numpy — the default gate
+    path stays pure stdlib.
+    """
+    import copy
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    src = str(root / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    try:
+        import numpy as np  # noqa: F401
+        import pandas as pd
+
+        from sbdrl.eval.costs import (
+            apply_cost_R,
+            cost_sweep_with_ci,
+            killzone_cost_series,
+        )
+        from sbdrl.eval.metrics import (
+            classification_metrics_with_ci,
+            expectancy_ci_by_day,
+            trading_metrics_R,
+        )
+    except ImportError as e:  # pragma: no cover - environment dependent
+        raise RuntimeError(
+            f"--oos recompute needs pandas/numpy and the sbdrl package (repo src/ is added to "
+            f"sys.path automatically): {e!r} — run with the project venv, e.g. "
+            "PYTHONPATH=src .venv/bin/python scripts/eval_gate.py ... --oos ..."
+        ) from e
+
+    m = copy.deepcopy(metrics)
+    excl = set(exclude)
+    notes: list[str] = []
+    oos = pd.read_parquet(oos_path)
+    if "killzone" not in oos.columns:
+        raise ValueError(f"{oos_path} has no 'killzone' column — cannot killzone-filter")
+    kz_all = oos["killzone"].astype(str)
+    kept = oos[~kz_all.isin(excl)]
+    notes.append(
+        f"killzone filter (--exclude-killzones {sorted(excl)}), recomputed from "
+        f"{oos_path}: {len(kept)}/{len(oos)} OOS events kept"
+    )
+    cmap = cost_model_from_metrics(metrics, costs_path)
+    # grid = the run's own sweep grid when present, else the default (contains 1.0)
+    sweep = metrics.get("cost_sweep")
+    grid = (
+        tuple(
+            sorted(
+                {
+                    float(e["cost_R"])
+                    for e in sweep
+                    if isinstance(e, dict) and _is_num(e.get("cost_R"))
+                }
+            )
+        )
+        if isinstance(sweep, list) and sweep
+        else DEFAULT_SWEEP_GRID_R
+    )
+    acted = kept[kept["act"].astype(bool)] if "act" in kept.columns else kept.iloc[0:0]
+    rows = cost_sweep_with_ci(
+        acted["ret_R"],
+        acted["pos"],
+        grid=grid,
+        dpos=acted["pos"].abs()
+        if len(acted)
+        else None,  # event level: one round trip per acted event
+        killzone=acted["killzone"] if len(acted) else None,
+        cost_R_by_killzone=cmap if (cmap and len(acted)) else None,
+    )
+    # per-killzone bootstrap CI at the realistic-cost row (cost_R == 1.0 multiplier)
+    if cmap and 1.0 in grid and len(acted):
+        base = killzone_cost_series(acted["killzone"], cmap, default=1.0)
+        for row in rows:
+            if abs(float(row["cost_R"]) - 1.0) > 1e-9:
+                continue
+            pk = row.get("per_killzone")
+            if not isinstance(pk, dict):
+                continue
+            for kz_name in list(pk):
+                sub = acted[acted["killzone"].astype(str) == kz_name]
+                if len(sub) == 0:
+                    continue
+                strat = apply_cost_R(
+                    sub["ret_R"],
+                    sub["pos"],
+                    0.0,
+                    dpos=sub["pos"].abs(),
+                    cost_per_event=base.reindex(sub.index),
+                )
+                lo, hi = expectancy_ci_by_day(pd.DatetimeIndex(sub.index), strat)
+                pk[kz_name]["expectancy_ci"] = [lo, hi]
+                pk[kz_name]["expectancy_ci_lower"] = lo
+                pk[kz_name]["expectancy_ci_upper"] = hi
+    m["cost_sweep"] = rows
+    # per-killzone classification metrics on the filtered event set
+    per_kz: dict = {}
+    if len(kept):
+        y = kept["y"].to_numpy()
+        p = kept["proba_cal"].to_numpy()
+        kz_kept = kept["killzone"].astype(str)
+        for kz_name in sorted(kz_kept.unique()):
+            mk = (kz_kept == kz_name).to_numpy()
+            if int(mk.sum()) <= 30:
+                continue
+            cm = classification_metrics_with_ci(
+                pd.DatetimeIndex(kept.index)[mk], y[mk], p[mk], pos_label=1
+            )
+            per_kz[kz_name] = {"n": int(mk.sum()), **cm}
+    m["per_killzone"] = per_kz
+    # per-year positivity + acted-rule stats on the filtered set (same gross-ret_R
+    # convention as the Modal eval job)
+    if len(acted):
+        yrs = pd.Series(acted["ret_R"].to_numpy(), index=pd.to_datetime(acted.index).year)
+        per_year = yrs.groupby(level=0).sum()
+        m["per_year"] = {int(a): float(b) for a, b in per_year.items()}
+        m["positive_year_fraction"] = float((per_year > 0).mean()) if len(per_year) else None
+        strat0 = pd.Series(acted["ret_R"].to_numpy(dtype=float), index=acted.index)
+        m["oos_trading"] = trading_metrics_R(strat0)
+        m["acted_rule"] = {
+            "n_trades": int(len(acted)),
+            "act_rate": float(len(acted) / len(kept)),
+            "n_events_oos": int(len(kept)),
+        }
+        m["n_acted_trades"] = int(len(acted))
+    m["killzone_filter"] = {
+        "excluded": sorted(excl),
+        "source": f"oos:{oos_path}",
+        "n_events_oos_total": int(len(oos)),
+        "n_events_oos_kept": int(len(kept)),
+        "n_acted_kept": int(len(acted)),
+    }
+    notes.append(
+        "recomputed on the filtered event set: cost_sweep (same grid, per-kz multiplier costs + "
+        "per-kz bootstrap CI at the cost_R==1.0 row), per_killzone classification, per_year / "
+        "positive_year_fraction, acted_rule / oos_trading"
+    )
+    return m, notes
+
+
+def apply_killzone_filter(
+    metrics: dict,
+    exclude: str | list | None,
+    oos_path: str | None = None,
+    costs_path: str | None = None,
+) -> tuple[dict, list[str]]:
+    """W13 entry point: apply ``--exclude-killzones`` to a parsed metrics dict.
+
+    With ``oos_path`` the filtered event set is recomputed exactly from
+    ``oos_predictions.parquet`` (:func:`_recompute_from_oos`); otherwise the
+    per_killzone/cost_sweep per-kz rows are filtered and re-aggregated
+    (:func:`_filter_metrics_rows`). Returns ``(metrics, notes)``.
+    """
+    excl = parse_killzone_list(exclude)
+    if oos_path:
+        return _recompute_from_oos(metrics, oos_path, excl, costs_path)
+    return _filter_metrics_rows(metrics, excl)
+
+
 def _logged_n_trials(metrics: dict) -> int | None:
     """N = number of searched configs logged in metrics (DSR's ``n_trials``; N=M in matrix mode).
 
@@ -725,6 +1007,58 @@ def _evaluate_v2(metrics: dict, cost_model: dict | None = None) -> list[Check]:
                 f"n_trades {nt} at realistic cost must be >= {N_TRADES_MIN}",
             )
 
+        # 3b. W13: per-killzone expectancy at the realistic cost — exp >= 0.05R AND
+        # ci_lower > 0 per killzone (on the post---exclude-killzones set), with the
+        # summary check per_kz_expectancy>=2/3 (>= 2/3 of the killzones present).
+        pk = row.get("per_killzone") if isinstance(row.get("per_killzone"), dict) else None
+        if not pk:
+            checks.append(
+                Check(
+                    "per_kz_expectancy>=2/3",
+                    False,
+                    None,
+                    "missing per-killzone breakdown on the cost_sweep[1.0] realistic-cost row — "
+                    "rerun the eval job with killzone=... (per-kz breakdown in the sweep) or the "
+                    "gate with --oos <oos_predictions.parquet> [--exclude-killzones ...]",
+                )
+            )
+        else:
+            n_pass = 0
+            parts = []
+            for name in sorted(pk):
+                e = pk[name] if isinstance(pk[name], dict) else {}
+                exp_k = e.get("expectancy_R")
+                lo_k = e.get("expectancy_ci_lower")
+                if lo_k is None and isinstance(e.get("expectancy_ci"), list) and e["expectancy_ci"]:
+                    lo_k = e["expectancy_ci"][0]
+                ok = (
+                    _is_num(exp_k)
+                    and float(exp_k) >= EXPECTANCY_MIN_R
+                    and _is_num(lo_k)
+                    and float(lo_k) > 0
+                )
+                n_pass += int(ok)
+                parts.append(
+                    f"{name}: exp={exp_k} ci_lo={lo_k} {'PASS' if ok else 'fail'}"
+                    + ("" if _is_num(lo_k) else " (missing per-kz CI — rerun with --oos)")
+                )
+                add(
+                    f"per_kz_expectancy.{name}@1.0R(exp>={EXPECTANCY_MIN_R}R,ci>0)",
+                    ok,
+                    exp_k,
+                    f"{name} at the realistic per-kz cost: expectancy_R {exp_k} must be >= "
+                    f"{EXPECTANCY_MIN_R}R and CI lower {lo_k} must be > 0",
+                )
+            need_k = max(1, math.ceil(V2_PER_KZ_PASS_FRACTION * len(pk)))
+            add(
+                "per_kz_expectancy>=2/3",
+                n_pass >= need_k,
+                n_pass,
+                f"per-killzone expectancy at realistic cost (exp>={EXPECTANCY_MIN_R}R AND "
+                f"ci_lower>0): {n_pass}/{len(pk)} killzones pass, need >= {need_k} "
+                f"(>= 2/3 of the {len(pk)} present after --exclude-killzones); " + "; ".join(parts),
+            )
+
     # 5. PBO (primary bar; the matrix bar PBO_MAX_MATRIX applies in --matrix mode)
     pbo = need_any(["overfit.pbo", "pbo"])
     if pbo is not None:
@@ -991,6 +1325,8 @@ def evaluate_matrix(
     profile: str = "v2",
     alpha: float | None = None,
     costs_path: str | None = None,
+    exclude_killzones: str | list | None = None,
+    oos_path: str | None = None,
 ) -> tuple[str, int]:
     """Matrix mode: per-run verdicts + Holm-adjusted family-wise verdict + matrix PBO note.
 
@@ -1032,6 +1368,19 @@ def evaluate_matrix(
             results.append({"name": name, "p_value": 1.0})
             run_rows.append((name, False, [], 1.0, f"unreadable: {e}", None, None))
             continue
+        kz_note = ""
+        excl = parse_killzone_list(exclude_killzones)
+        if excl or oos_path:
+            try:
+                metrics, kz_notes = apply_killzone_filter(
+                    metrics, excl, oos_path=oos_path, costs_path=costs_path
+                )
+                kz_note = f"; killzone filter: {kz_notes[0] if kz_notes else ''}"
+            except (RuntimeError, OSError, ValueError, KeyError) as e:
+                lines.append(f"[FAIL] {name}: killzone filter failed: {e}")
+                results.append({"name": name, "p_value": 1.0})
+                run_rows.append((name, False, [], 1.0, f"killzone filter failed: {e}", None, None))
+                continue
         cmap = cost_model_from_metrics(metrics, costs_path)
         checks = evaluate(metrics, profile=profile, cost_model=cmap)
         passed = all(c.ok for c in checks)
@@ -1047,7 +1396,7 @@ def evaluate_matrix(
         lines.append(
             f"[{'PASS' if passed else 'FAIL'}] {name}: {len(checks) - len(fails)}/{len(checks)} checks"
             + (f"; failing: {', '.join(fails)}" if fails else "")
-            + f"; p={p_val:.4g} (from {p_src}); logged N={n_tr}; pbo={pbo_val}"
+            + f"; p={p_val:.4g} (from {p_src}); logged N={n_tr}; pbo={pbo_val}{kz_note}"
         )
     holm = holm_adjust(results, alpha=alpha_f)
     lines.append("")
@@ -1107,13 +1456,17 @@ def evaluate_matrix(
     return "\n".join(lines), (0 if verdict else 1)
 
 
-def render(checks: list[Check], source: str, profile: str = "v1") -> str:
+def render(
+    checks: list[Check], source: str, profile: str = "v1", notes: list[str] | None = None
+) -> str:
     title = (
         "EVAL GATE (ROUND5 edge gate)"
         if profile == "v1"
         else "EVAL GATE v2 (ROUND11_next-phase §5 Tier-1)"
     )
     lines = [f"{title}, profile {profile} — {source}"]
+    for note in notes or []:
+        lines.append(f"[note] {note}")
     n_fail = 0
     for c in checks:
         tag = "PASS" if c.ok else "FAIL"
@@ -1162,10 +1515,33 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="family-wise alpha for Holm in --matrix mode (default 0.05)",
     )
+    ap.add_argument(
+        "--exclude-killzones",
+        default="",
+        help="W13 (ROUND13): comma-separated killzones to EXCLUDE from the gate — cost "
+        "sweep / expectancy / n_trades / positive-year are computed on the filtered event "
+        "set (e.g. --exclude-killzones SB_London for the AM/PM-only ES advisor; London is "
+        "no-trade on ES at 1.2R realistic cost). Default empty = all killzones",
+    )
+    ap.add_argument(
+        "--oos",
+        default=None,
+        help="W13: path to runs/<run_id>/artifacts/oos_predictions.parquet — with "
+        "--exclude-killzones, recompute cost_sweep (same grid + per-kz CI at the "
+        "realistic-cost row), per_killzone, per_year/positive_year_fraction and acted_rule "
+        "on the filtered event set from this parquet (lazily imports pandas/numpy + repo "
+        "src/; the default path stays pure stdlib). Without --oos the per_killzone dict and "
+        "cost_sweep[].per_killzone rows are filtered and re-aggregated instead",
+    )
     args = ap.parse_args(argv)
     if args.matrix:
         text, rc = evaluate_matrix(
-            args.matrix, profile=args.profile, alpha=args.alpha, costs_path=args.costs
+            args.matrix,
+            profile=args.profile,
+            alpha=args.alpha,
+            costs_path=args.costs,
+            exclude_killzones=args.exclude_killzones,
+            oos_path=args.oos,
         )
         print(text)
         return rc
@@ -1178,9 +1554,19 @@ def main(argv: list[str] | None = None) -> int:
     except (json.JSONDecodeError, OSError, ValueError) as e:
         print(f"EVAL GATE: cannot parse {path}: {e}", file=sys.stderr)
         return 2
+    kz_notes: list[str] = []
+    exclude = parse_killzone_list(args.exclude_killzones)
+    if exclude or args.oos:
+        try:
+            metrics, kz_notes = apply_killzone_filter(
+                metrics, exclude, oos_path=args.oos, costs_path=args.costs
+            )
+        except (RuntimeError, OSError, ValueError, KeyError) as e:
+            print(f"EVAL GATE: killzone filter failed: {e}", file=sys.stderr)
+            return 2
     cmap = cost_model_from_metrics(metrics, args.costs)
     checks = evaluate(metrics, profile=args.profile, cost_model=cmap)
-    print(render(checks, str(path), profile=args.profile))
+    print(render(checks, str(path), profile=args.profile, notes=kz_notes))
     return 0 if all(c.ok for c in checks) else 1
 
 
