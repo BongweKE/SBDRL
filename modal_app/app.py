@@ -964,7 +964,10 @@ def main(
     algo: str = "ppo",
     total_timesteps: int = 20000,
     seed: int = 42,
-    size_cap_R: float = 2.0,
+    # NB: modal's entrypoint CLI lowercases parameter names, so this must stay
+    # all-lowercase (a `size_cap_R` param arrives as `size_cap_r` and TypeErrors —
+    # found when W15b jobs failed post-merge; the remote fn keeps size_cap_R).
+    size_cap_r: float = 2.0,
     meta_timeout_s: int = META_TIMEOUT_S,
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
@@ -1048,7 +1051,7 @@ def main(
                 labels_file=labels_file,
                 total_timesteps=total_timesteps,
                 seed=seed,
-                size_cap_R=size_cap_R,
+                size_cap_R=size_cap_r,
                 timeout_s=meta_timeout_s,
             )
         )
