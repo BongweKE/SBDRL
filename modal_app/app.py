@@ -915,7 +915,7 @@ def ts_bias(
     return summary
 
 
-@app.function(**_common(None, BASE_IMAGE, timeout=TS_EVAL_TIMEOUT_S))  # CPU
+@app.function(**_common(None, TRAIN_IMAGE, timeout=TS_EVAL_TIMEOUT_S))  # CPU; TRAIN_IMAGE for pinned statsmodels (ts_bias import)
 def ts_arms(
     run_id: str,
     symbol: str = "",
