@@ -33,6 +33,9 @@ modal run modal_app/app.py --job eda
 modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S        # resumable GPU train (see below)
 modal run modal_app/app.py --job gpu-check --gpu T4                          # tiny: assert GPU wiring
 modal run modal_app/app.py --job eval  --run-id <run_id>
+# W15b (ADR-0012), on an existing W15a run:
+modal run modal_app/app.py --job ts-eval --run-id <run_id> --symbol ES                  # CPU: TS filters on OOS events
+modal run modal_app/app.py --job meta-train --run-id <run_id> --algo ppo --gpu L40S --symbol ES   # GPU 4h cap: meta-labeler
 ```
 - **Multi-symbol datasets (ROUND11 W9):** `--dataset/--symbol` resolve through the
   `HF_DATASETS` registry in `modal_app/app.py`. Besides the `mt4_csv` SPX/NSX entries it now

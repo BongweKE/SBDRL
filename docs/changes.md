@@ -2,6 +2,29 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## W15b code PR — 2026-12-17 — branch `fix/w15b-impl` (ADR-0012)
+- **ts-eval (W15-b2)**: new `src/sbdrl/eval/ts_filters.py` — expanding pre-event GARCH(1,1)
+  (`scipy.optimize` MLE), ARIMA(1,0,1) (CSS) and 2-state Gaussian HMM (numpy Baum-Welch) filters
+  at confluence events only, all fits on bars strictly before the event (future-mutation tested);
+  new Modal CPU job `--job ts-eval --run-id <id> --symbol ES` (BASE_IMAGE, 1800 s) writes
+  `artifacts/ts_filters.parquet` + `artifacts/ts_eval_summary.json` and merges a `ts_eval`
+  section into the run's `metrics.json` (per-killzone precision/expectancy of "TS filter AND GBM
+  act" vs "GBM act only", no existing keys touched). No new image deps (`scipy>=1.11` now declared
+  in `requirements.txt`; scipy already pinned in `requirements-modal.txt` image-base).
+- **meta-train (W15-b1)**: new `src/sbdrl/meta.py` — ADR-0002-compliant PPO (Discrete
+  {abstain, 0.5R, 1R, 2R}) / discrete-SAC meta-labeler implemented from scratch in numpy (no
+  sb3/torch pin added; TRAIN_IMAGE reused) on the frozen per-fold GBM signals of an existing run
+  (`--run-id`): train blocks replayed through `/models/<exp>/model.pkl`, expanding calibrator +
+  pooled Mondrian conformal refit, state `[p_cal, set size, cost_R, kz one-hot, dist_dol_R]`,
+  reward = net R after cost (abstain 0), sizes clipped to `[0, cap_R]`; trained on train folds
+  only, evaluated on the OOS acted set (meta never originates a trade). New Modal GPU job
+  `--job meta-train --run-id <id> --algo {ppo,sac} --gpu L40S` (4 h cap) writes
+  `runs/<run_id>-meta-<algo>/` (gate-compatible oos parquet with `act`/`pos`/`size`/
+  `meta_action`) + `meta_metrics` section in the base run's `metrics.json`.
+- Tests: `tests/test_ts_filters.py` (known answers, future-mutation causality, comparison math,
+  run merge), `tests/test_meta.py` (reward/cost accounting, sizing bounds [0, cap], PPO/SAC
+  smoke, replay + e2e meta-train on a synthetic run).
+
 ## W15a code PR — 2026-12-17 — branch `fix/w15a-impl` (ADR-0011)
 - **Labels/variants (W15-a1)**: new capped-DoL TP mode `tp_mode="dol_r"` (`"dol_cap"` alias;
   TP = min(DoL, `tp_r`·R), `tp_source="dol_r"` + `ret_R == tp_r` exactly when capped; suffix

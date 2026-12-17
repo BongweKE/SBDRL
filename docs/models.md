@@ -143,3 +143,30 @@ W11 adds three things (all recorded, all default-safe):
   Modal `sbdrl-runs` Volume / `sbdrl-models` Volume. W&B only if the team grows.
 - Model versions are tracked separately from code SemVer in `docs/models.md` + `docs/changes.md`;
   the serving app pins `MODEL_VERSION`.
+
+## W15b layers on top of the frozen GBM (ADR-0012, W15.md §5–§6)
+
+Two eval-side layers consume an existing run's `artifacts/oos_predictions.parquet` and never change
+the signal path; both write additive sections into the run's `metrics.json` (`ts_eval`,
+`meta_metrics`) — no existing key is overwritten.
+
+- **TS filter baselines (`--job ts-eval`, CPU; `src/sbdrl/eval/ts_filters.py`)**: at confluence
+  events only, expanding **pre-event** fits (bars strictly before the event, ADR-0009) of
+  GARCH(1,1) (cumulative-σ forecast / ATR = `garch_cumvol_R`), ARIMA(1,0,1) (forecast cumulative
+  abnormal return; sign agreement = `car_agree`) and a 2-state Gaussian HMM (high-vol posterior =
+  `hmm_regime`). Hand-rolled on numpy/`scipy.optimize` — no new image deps. Reported per killzone
+  + pooled: precision/expectancy of "TS filter AND GBM act" vs "GBM act only"
+  (`gbm_act_only`/`garch_highvol`/`car_agree`/`hmm_highvol`/`all_three`), net of the realistic
+  per-killzone cost. Filters only — never standalone trading.
+- **RL meta-labeler/sizer (`--job meta-train`, GPU L40S 4 h cap; `src/sbdrl/meta.py`)**:
+  ADR-0002-compliant — the GBM stays the signal; the meta only **filters/sizes** on the OOS acted
+  set. Each fold's train block is replayed through the stored frozen fold model to get `p_cal`
+  (expanding-tail calibrator + pooled Mondrian conformal refit, alignment-asserted), state =
+  `[p_cal, conformal set size, cost_R, killzone one-hot, dist_dol_R]`, action = Discrete
+  {abstain, 0.5R, 1R, 2R} (sizes clipped to `[0, cap_R]`, default 2R), reward = net R after cost
+  (abstain = 0). PPO (clipped + GAE) and discrete SAC are implemented from scratch in numpy —
+  sb3/torch are not in `requirements-modal.txt` and were deliberately not added (the job reuses
+  TRAIN_IMAGE; the env is a contextual bandit, `gamma=0`). Trained on train folds only; evaluated
+  on the OOS acted set (`meta_act = act & size > 0` — never originates a trade). Output:
+  `runs/<run_id>-meta-<algo>/` with gate-compatible `oos_predictions.parquet`
+  (`act`/`pos`/`size`/`meta_action`) + `metrics.json["meta_metrics"]` in the base run.

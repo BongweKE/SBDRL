@@ -181,6 +181,36 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
 }
 ```
 
+## W15b additive sections (ADR-0012) — `ts_eval` / `meta_metrics`
+
+Written by the Modal jobs `--job ts-eval` / `--job meta-train` into an existing run's
+`metrics.json` as NEW sections (never overwriting existing keys; absent = not run, the gate
+treats a missing key as not-gated, never as passed):
+
+```jsonc
+{
+  "ts_eval": {                       // eval/ts_filters.py::run_ts_eval — TS filter baselines at
+    "run_id": "…", "horizon": 60,    // confluence events ONLY (no standalone trading); all fits
+    "n_events_oos": …, "n_acted_gbm": …, "n_filters_computed": …,   // strictly pre-event (bars < t)
+    "comparison": {"pr_auc_oos": …,  // filter-invariant, reported once
+                   "variants": {"gbm_act_only": {"pooled": {"n_trades", "precision",
+                     "expectancy_R", "expectancy_ci", "cum_R", "hit_rate", "payoff_ratio",
+                     "sharpe_per_trade"}, "per_killzone": {"SB_AM": {…}, …}},
+                     "garch_highvol": {…}, "car_agree": {…}, "hmm_highvol": {…},
+                     "all_three": {…}}}}},   // expectancy net of realistic per-kz cost (×1.0)
+  "meta_metrics": {                  // meta.py::run_meta_train — ADR-0002 filter/sizer on frozen
+    "ppo": {"run_id": "<base>-meta-ppo", "base_run_id": "…", "algo": "ppo",   // signals; meta acts
+             "size_cap_R": 2.0, "action_sizes_R": [0, 0.5, 1, 2],              // ONLY on the OOS
+             "action_distribution_oos": {"0": …, "1": …, "2": …, "3": …},     // acted set
+             "n_train_events": …, "oos_comparison": {"pr_auc_oos": …, "variants":
+               {"gbm_act_only": {…}, "meta_acted": {…}}}}                      // sized, cost×size
+  }
+}
+```
+Artifacts: `artifacts/ts_filters.parquet`, `artifacts/ts_eval_summary.json`, and
+`runs/<run_id>-meta-<algo>/artifacts/oos_predictions.parquet` (adds `meta_action` + `size`; `act`/
+`pos` set by the meta — gate-compatible via `--job eval --run-id <run_id>-meta-<algo>`).
+
 ## Act rule (week-5, ROUND6 diagnosis items 1+2)
 
 - **One rule, identical per fold and in the aggregate:** act iff the conformal set is the singleton
