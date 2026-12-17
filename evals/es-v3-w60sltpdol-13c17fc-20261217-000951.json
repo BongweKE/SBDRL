@@ -7020,6 +7020,132 @@
       ],
       "expectancy_ci_lower": -0.11005703391027509,
       "expectancy_ci_upper": 0.33030444142854337
+    },
+    {
+      "cost_R": 0.5,
+      "n": 200,
+      "n_trades": 191,
+      "cum_R": 10.44281972940382,
+      "hit_rate": 0.581151832460733,
+      "payoff_ratio": 0.8118165854441566,
+      "expectancy_R": 0.054674448845046214,
+      "sharpe_per_trade": 0.5049580143504339,
+      "max_drawdown_R": -18.516582085985647,
+      "breakeven_cost_R": 0.6680826741335725,
+      "per_killzone": {
+        "SB_AM": {
+          "cost_R": 0.5,
+          "n_trades": 68,
+          "expectancy_R": 0.17016147060384373,
+          "cum_R": 11.57098000106137,
+          "hit_rate": 0.6764705882352942
+        },
+        "SB_London": {
+          "cost_R": 0.5,
+          "n_trades": 79,
+          "expectancy_R": -0.031080120787810223,
+          "cum_R": -2.4553295422370103,
+          "hit_rate": 0.569620253164557
+        },
+        "SB_PM": {
+          "cost_R": 0.5,
+          "n_trades": 44,
+          "expectancy_R": 0.030162937967715096,
+          "cum_R": 1.3271692705794624,
+          "hit_rate": 0.45454545454545453
+        }
+      },
+      "expectancy_ci": [
+        -0.16960759251841048,
+        0.28155798822736655
+      ],
+      "expectancy_ci_lower": -0.16960759251841048,
+      "expectancy_ci_upper": 0.28155798822736655,
+      "cost_R_multiplier": true
+    },
+    {
+      "cost_R": 1.0,
+      "n": 200,
+      "n_trades": 191,
+      "cum_R": -20.621713790288677,
+      "hit_rate": 0.5602094240837696,
+      "payoff_ratio": 0.6389001608457793,
+      "expectancy_R": -0.10796708790727064,
+      "sharpe_per_trade": -0.9230317647368684,
+      "max_drawdown_R": -33.98126243629837,
+      "breakeven_cost_R": 0.6680826741335725,
+      "per_killzone": {
+        "SB_AM": {
+          "cost_R": 1.0,
+          "n_trades": 68,
+          "expectancy_R": 0.14041525773742625,
+          "cum_R": 9.548237526144987,
+          "hit_rate": 0.6470588235294118
+        },
+        "SB_London": {
+          "cost_R": 1.0,
+          "n_trades": 79,
+          "expectancy_R": -0.3804472093954051,
+          "cum_R": -30.05532954223701,
+          "hit_rate": 0.5569620253164557
+        },
+        "SB_PM": {
+          "cost_R": 1.0,
+          "n_trades": 44,
+          "expectancy_R": -0.002605040322651479,
+          "cum_R": -0.11462177419666597,
+          "hit_rate": 0.4318181818181818
+        }
+      },
+      "expectancy_ci": [
+        -0.36061583768886785,
+        0.12861073425275327
+      ],
+      "expectancy_ci_lower": -0.36061583768886785,
+      "expectancy_ci_upper": 0.12861073425275327,
+      "cost_R_multiplier": true
+    },
+    {
+      "cost_R": 2.0,
+      "n": 200,
+      "n_trades": 191,
+      "cum_R": -82.75078082967372,
+      "hit_rate": 0.5235602094240838,
+      "payoff_ratio": 0.46285253334220505,
+      "expectancy_R": -0.43325016141190426,
+      "sharpe_per_trade": -2.9008474263505035,
+      "max_drawdown_R": -83.808727119571,
+      "breakeven_cost_R": 0.6680826741335725,
+      "per_killzone": {
+        "SB_AM": {
+          "cost_R": 2.0,
+          "n_trades": 68,
+          "expectancy_R": 0.0809228320045913,
+          "cum_R": 5.502752576312209,
+          "hit_rate": 0.5588235294117647
+        },
+        "SB_London": {
+          "cost_R": 2.0,
+          "n_trades": 79,
+          "expectancy_R": -1.0791813866105946,
+          "cum_R": -85.25532954223698,
+          "hit_rate": 0.5569620253164557
+        },
+        "SB_PM": {
+          "cost_R": 2.0,
+          "n_trades": 44,
+          "expectancy_R": -0.06814099690338468,
+          "cum_R": -2.998203863748925,
+          "hit_rate": 0.4090909090909091
+        }
+      },
+      "expectancy_ci": [
+        -0.7655970338603698,
+        -0.15203565358858556
+      ],
+      "expectancy_ci_lower": -0.7655970338603698,
+      "expectancy_ci_upper": -0.15203565358858556,
+      "cost_R_multiplier": true
     }
   ],
   "per_year": {
@@ -7034,5 +7160,10 @@
     "2025": -1.4032206954167026,
     "2026": -3.524480214621357
   },
-  "positive_year_fraction": 0.6
+  "positive_year_fraction": 0.6,
+  "cost_model": {
+    "SB_AM": 0.11237458193979934,
+    "SB_London": 1.2,
+    "SB_PM": 0.12537313432835906
+  }
 }
