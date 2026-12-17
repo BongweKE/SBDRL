@@ -633,8 +633,9 @@ def features_pool(
         feats[s] = pd.read_parquet(fp)
         labs[s] = pd.read_parquet(lp)
     feats_pool, labels_pool, report = build_pool(feats, labs, syms)
-    out_features = processed / pool_features_name(label_suffix)
-    out_labels = processed / pool_labels_name(label_suffix)
+    syms = tuple(s.strip() for s in symbols.split(",") if s.strip())
+    out_features = processed / pool_features_name(label_suffix, symbols=syms)
+    out_labels = processed / pool_labels_name(label_suffix, symbols=syms)
     feats_pool.to_parquet(out_features)
     labels_pool.to_parquet(out_labels)
     # merged pool cost model: per-symbol summaries' cost_model under each symbol
