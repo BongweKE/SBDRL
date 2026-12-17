@@ -756,8 +756,17 @@ def run_meta_train(
 
     processed = Path(paths.processed)
     symbol = symbol or "ES"
-    features_path = Path(features_path or processed / f"features_{symbol}.parquet")
-    labels_path = Path(labels_path or processed / f"labels_{symbol}.parquet")
+    # W15b: prefer the run's recorded input files (config.json) over CLI defaults —
+    # a run trained on labels_ES_w45_slsweep_tpdol.parquet must be replayed on exactly
+    # that file, else fold-spec counts misalign (111 rebuilt vs 112 stored).
+    features_name = cfg_json.get("features_file") or (
+        Path(features_path).name if features_path else f"features_{symbol}.parquet"
+    )
+    labels_name = cfg_json.get("labels_file") or (
+        Path(labels_path).name if labels_path else f"labels_{symbol}.parquet"
+    )
+    features_path = processed / features_name
+    labels_path = processed / labels_name
 
     replay = replay_run_signals(run_dir, paths.models, features_path, labels_path, exp=exp)
     frame = replay["frame"]

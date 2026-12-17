@@ -638,6 +638,10 @@ def train_advisor(
         "config.json",
         {
             "exp": exp,
+            # W15b: downstream jobs (meta-train/ts-eval) replay the run's exact inputs —
+            # record the resolved file names so they don't have to guess from defaults.
+            "features_file": Path(features_path).name,
+            "labels_file": Path(labels_path).name,
             "n_events": int(len(X)),
             "n_features": int(X.shape[1]),
             "train_size_days": train_size_days,
