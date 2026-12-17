@@ -141,6 +141,12 @@ class FeatureConfig:
         ("1h", 12),
         ("4h", 6),
     )  # (timeframe, HTF bars back) for slope_<tf>_atr
+    # W16 idea 2 (ADR-0013): HTF/session reference features (features/htf.py) —
+    # last-3-sessions OHLC distances, weekly/monthly opens, previous-3-weeks highs/lows,
+    # all ATR-scaled and 'htf_'-prefixed, completed periods only (strictly causal).
+    # Default ON; the off arm is the train-side `--extra-drop-cols htf_` prefix drop
+    # (select_feature_cols), so features and train-days are never confounded (W15c lesson).
+    enable_htf_ref_features: bool = True
 
 
 @dataclass(frozen=True)
@@ -182,6 +188,11 @@ class ConfluenceConfig:
     # |entry - sweep extreme| < min_move_atr * ATR(entry). Default 0 = OFF (keeps the
     # current event set exactly; ICT's own minimum is 10 pts ES ~ 4R at the AM ATR).
     min_move_atr: float = 0.0
+    # W16 idea 3 (ADR-0013): ICT minimum-trade filter in R units — drop events whose
+    # opposing-DoL distance at entry < min_dol_r * ATR (entry-time dist_dol_*_R only,
+    # causal). Default 0 = OFF (keeps the current event set exactly; parallel to
+    # min_move_atr, which covers the points/ATR form of the same ICT 10-pt minimum).
+    min_dol_r: float = 0.0
     # Event-scarcity window variants (ROUND6 item 4 / ROUND7 week-6): LEGACY alias kept for
     # backward compatibility — the source of truth is now ``VariantsConfig`` below. When
     # ``enable_window_variants`` is on, the pipeline also labels ``window_variants``
@@ -206,6 +217,10 @@ class VariantCombo:
     suffix token and round-trips through ``labels.suffix_for_spec`` / ``variant_spec``.
     ``tp_mode="dol_cap"`` is accepted as an alias of the W15 capped-DoL mode ``"dol_r"``
     (TP = min(DoL, tp_r*R); both encode to the ``tpdolr`` suffix token).
+    W16 (ADR-0013): ``min_dol_r`` overrides ``ConfluenceConfig.min_dol_r`` — the ICT
+    minimum-trade filter (drop events whose opposing-DoL distance at entry < min_dol_r·R);
+    combos using it encode with the ``mdol<r*10>`` suffix token and need the
+    ``enable_filter_variants`` lever.
     """
 
     window: int | None = None  # confluence window (None = ConfluenceConfig.window)
@@ -216,6 +231,7 @@ class VariantCombo:
     label_mode: str | None = None  # None = BarrierConfig.label_mode
     entry_mode: str | None = None  # None = ConfluenceConfig.entry_mode
     min_separation: int | None = None  # None = ConfluenceConfig.min_separation
+    min_dol_r: float | None = None  # None = ConfluenceConfig.min_dol_r (W16 mindol filter)
 
     def __post_init__(self) -> None:
         if self.tp_mode == "R":  # alias for the default fixed-R TP mode "2R"
@@ -270,9 +286,9 @@ class VariantsConfig:
     {file: n_events} map and a top-level ``label_mode_counts`` {mode: label_distribution}.
     Defaults keep current behaviour: all enable flags False -> only window 30 + vertical
     60 are written (``labels.parquet`` stays byte-compatible; the W11 default combos are
-    not emitted). Flip per run via ``sbdrl features --variants`` (ALL axes), Modal
-    ``--job features --variants`` + ``SBDRL_VARIANTS=all``, or env ``SBDRL_VARIANTS``
-    (see apply_env_overrides).
+    not emitted). Flip per run via ``sbdrl features --variants`` (ALL axes, incl. the W16
+    ``filter``/mindol axis), Modal ``--job features --variants`` + ``SBDRL_VARIANTS=all``,
+    or env ``SBDRL_VARIANTS`` (see apply_env_overrides).
     """
 
     windows: tuple[int, ...] = (30, 45, 60, 90)  # confluence windows to label (30 = default)
@@ -347,12 +363,25 @@ class VariantsConfig:
         VariantCombo(
             window=60, tp_r=2.0, sl_mode="sweep_extreme", tp_mode="dol_r"
         ),  # w60_slsweep_tpdolr
+        # W16 idea 3 (ADR-0013): mindol filter cells (opposing-DoL distance at entry >= 2R,
+        # suffix token mdol20) on the pre-registered W16 label cells; emitted only when the
+        # window + barrier + filter levers are all on (labels._variant_specs).
+        VariantCombo(
+            window=45, sl_mode="sweep_extreme", tp_mode="dol", min_dol_r=2.0
+        ),  # w45_slsweep_tpdol_mdol20
+        VariantCombo(
+            window=60, sl_mode="sweep_extreme", tp_mode="dol_r", min_dol_r=2.0
+        ),  # w60_slsweep_tpdolr_mdol20
+        VariantCombo(
+            window=60, tp_r=1.5, sl_mode="sweep_extreme", tp_mode="dol_r", min_dol_r=2.0
+        ),  # w60_tp15_slsweep_tpdolr_mdol20
     )
     enable_window_variants: bool = False  # write labels_w<w>.parquet for w != default window
     enable_vertical_variants: bool = False  # write labels_v<v>.parquet for v != default vertical
     enable_barrier_variants: bool = False  # write the tp_r x sl_mode x tp_mode cross + label modes
     enable_entry_variants: bool = False  # write labels_entrybar.parquet etc.
     enable_separation_variants: bool = False  # write labels_sep5.parquet etc.
+    enable_filter_variants: bool = False  # W16 (ADR-0013): write the mindol filter combos
 
 
 @dataclass(frozen=True)
@@ -411,8 +440,8 @@ def apply_env_overrides(cfg: Config) -> Config:
     variants per Modal run without a code change.
 
     ``SBDRL_VARIANTS``: unset/``0``/``off`` -> config flags unchanged; ``1``/``all``/``true``
-    -> ALL variant axes (window, vertical, barrier, entry, separation);
-    ``windows``/``verticals``/``barrier``/``entry``/``separation`` -> only that axis
+    -> ALL variant axes (window, vertical, barrier, entry, separation, filter — W16 mindol);
+    ``windows``/``verticals``/``barrier``/``entry``/``separation``/``filter`` -> only that axis
     (comma-separated combos allowed, e.g. ``windows,barrier``). Applied in
     ``pipeline.run_features_and_labels`` so CLI, Modal and env all funnel through one
     place (the Modal container reads it like any other env var).
@@ -423,7 +452,7 @@ def apply_env_overrides(cfg: Config) -> Config:
     parts = {p.strip() for p in raw.split(",") if p.strip()}
     all_axes = parts & {"1", "all", "true"}
     axes = parts - {"1", "all", "true"}
-    known = {"windows", "verticals", "barrier", "entry", "separation"}
+    known = {"windows", "verticals", "barrier", "entry", "separation", "filter"}
     axes = axes & known
     if not all_axes and not axes:
         return cfg
@@ -441,5 +470,6 @@ def apply_env_overrides(cfg: Config) -> Config:
             enable_barrier_variants=v.enable_barrier_variants or on("barrier"),
             enable_entry_variants=v.enable_entry_variants or on("entry"),
             enable_separation_variants=v.enable_separation_variants or on("separation"),
+            enable_filter_variants=v.enable_filter_variants or on("filter"),
         ),
     )

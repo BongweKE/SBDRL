@@ -33,6 +33,13 @@ the two ROUND12 winning axes combined; W15-a1 adds the 10 new TP:SL-sweep cells
 tp_r {1.0,1.5,2.0} x window {45,60} x exit {slsweep, slsweep+dol_r}), each with a
 decodable file suffix (``variant_spec`` / ``suffix_for_spec``).
 
+W16 idea 3 (ADR-0013) adds the ``mindol`` filter axis: ``ConfluenceConfig.min_dol_r``
+(default 0 = off) drops events whose opposing-DoL distance at entry
+(``dist_dol_buy_R`` / ``dist_dol_sell_R``, entry-time only — causal) is < min_dol_r; combos
+carrying it encode with the ``mdol<r*10>`` suffix token (e.g. ``mdol20`` = 2.0R) and are
+emitted only when ``VariantsConfig.enable_filter_variants`` is on (default OFF ->
+byte-compatible ``labels_<sym>.parquet``).
+
 W15-a1 (docs/plans/W15.md §2) adds the capped-DoL TP mode ``tp_mode="dol_r"``
 (``"dol_cap"`` accepted as an alias): TP at the opposing DoL level **capped at
 ``tp_r * risk``** — ``tp_price = clip(dol_level, entry ± tp_r·risk)`` — so the tpdol x
@@ -100,12 +107,13 @@ class VariantSpec:
     label_mode: str | None = None
     entry_mode: str | None = None
     min_separation: int | None = None
+    min_dol_r: float | None = None  # W16 (ADR-0013): ICT min-trade filter in R units
 
 
 def suffix_for_spec(spec: VariantSpec, cfg: Config, base_window: int) -> str:
     """Encode a VariantSpec as a decodable file suffix (canonical token order:
-    ``w<w> v<v> tp<r> slsweep|slatr tpdol|tpr lab* entry* sep<n>``; the all-default
-    spec encodes as ``""`` -> ``labels.parquet``)."""
+    ``w<w> v<v> tp<r> slsweep|slatr tpdol|tpr lab* entry* sep<n> mdol<r*10>``; the
+    all-default spec encodes as ``""`` -> ``labels.parquet``)."""
     if spec.killzone:
         return spec.killzone  # per-killzone sets are standalone suffixes
     tokens: list[str] = []
@@ -131,6 +139,9 @@ def suffix_for_spec(spec: VariantSpec, cfg: Config, base_window: int) -> str:
         tokens.append(_ENTRY_MODE_TOKEN[spec.entry_mode])
     if spec.min_separation is not None and spec.min_separation != cfg.confluence.min_separation:
         tokens.append(f"sep{spec.min_separation}")
+    if spec.min_dol_r is not None and abs(spec.min_dol_r - cfg.confluence.min_dol_r) > 1e-9:
+        # W16 (ADR-0013): mindol token, e.g. min_dol_r=2.0 -> "mdol20"
+        tokens.append(f"mdol{int(round(spec.min_dol_r * 10))}")
     return "_".join(tokens)
 
 
@@ -150,11 +161,14 @@ def variant_spec(suffix: str, cfg: Config, base_window: int) -> VariantSpec:
     window, vertical = base_window, b.vertical_bars
     tp_r = sl_mode = tp_mode = label_mode = entry_mode = None
     min_separation: int | None = None
+    min_dol_r: float | None = None
     for token in suffix.split("_"):
         if token.startswith("w") and token[1:].isdigit():
             window = int(token[1:])
         elif token.startswith("v") and token[1:].isdigit():
             vertical = int(token[1:])
+        elif token.startswith("mdol") and token[4:].isdigit():  # W16 (ADR-0013) mindol
+            min_dol_r = int(token[4:]) / 10.0
         elif token.startswith("tp"):
             rest = token[2:]
             if rest == "dol":
@@ -188,6 +202,7 @@ def variant_spec(suffix: str, cfg: Config, base_window: int) -> VariantSpec:
         label_mode=label_mode,
         entry_mode=entry_mode,
         min_separation=min_separation,
+        min_dol_r=min_dol_r,
     )
 
 
@@ -200,6 +215,7 @@ def find_confluence_events(
     retrace_bars: int | None = None,
     require_killzone_members: bool | None = None,
     min_move_atr: float | None = None,
+    min_dol_r: float | None = None,
     cfg: ConfluenceConfig | None = None,
 ) -> pd.DataFrame:
     """Confluence events with strict causal order sweep < MSS < FVG inside the killzone.
@@ -215,6 +231,11 @@ def find_confluence_events(
     is kept and recorded). ``min_move_atr`` (default ``ConfluenceConfig.min_move_atr``,
     0 = off) drops events whose |entry - sweep extreme| < min_move_atr * ATR(entry) — the
     ICT minimum-move filter (ROUND11 diagnosis item 1); needs an ``ATR`` column when > 0.
+    ``min_dol_r`` (W16 idea 3, ADR-0013; default ``ConfluenceConfig.min_dol_r``, 0 = off)
+    drops events whose OPPOSING-DoL distance at entry < min_dol_r (``dist_dol_buy_R`` for
+    direction +1, ``dist_dol_sell_R`` for -1 — entry-time values from ``add_dol_map``,
+    causal); needs those columns when > 0. NaN distance (no DoL on that side) = infinitely
+    far -> the event is kept.
     """
     cfg = cfg or ConfluenceConfig()
     window = cfg.window if window is None else int(window)
@@ -222,6 +243,7 @@ def find_confluence_events(
     entry_mode = cfg.entry_mode if entry_mode is None else entry_mode
     retrace_bars = cfg.retrace_bars if retrace_bars is None else int(retrace_bars)
     min_move_atr = cfg.min_move_atr if min_move_atr is None else float(min_move_atr)
+    min_dol_r = cfg.min_dol_r if min_dol_r is None else float(min_dol_r)
     if require_killzone_members is None:
         require_killzone_members = cfg.require_killzone_members
 
@@ -295,6 +317,15 @@ def find_confluence_events(
                 sweep_extreme = low[s] if direction == 1 else high[s]
                 if abs(entry_price - sweep_extreme) < min_move_atr * df["ATR"].iloc[entry_pos]:
                     continue  # move into the entry too small -> drop the event
+            if min_dol_r > 0:  # W16 mindol: opposing-DoL distance at entry >= k (R units)
+                dol_col = "dist_dol_buy_R" if direction == 1 else "dist_dol_sell_R"
+                if dol_col not in df.columns:
+                    raise KeyError(
+                        f"{dol_col} column required when min_dol_r > 0 (add_dol_map output)"
+                    )
+                d_dol = df[dol_col].iloc[entry_pos]
+                if pd.notna(d_dol) and d_dol < min_dol_r:
+                    continue  # opposing DoL too close -> truncated-payoff trade, drop
             events.append(
                 {
                     "entry_pos": entry_pos,
@@ -516,7 +547,8 @@ def variant_suffix_meta(suffix: str, cfg: Config, base_window: int) -> tuple[int
     ``w<w>`` window, ``v<v>`` vertical, ``tp<r*10>`` tp_r, ``slsweep|slatr`` sl_mode,
     ``tpdol|tpdolr|tpr`` tp_mode ("dol" | "dol_r" capped-DoL W15-a1 | fixed-R),
     ``labhit|labret|labmfe`` label_mode, ``entrybar|entryretrace``
-    entry_mode, ``sep<n>`` min_separation, or a standalone ``SB_<killzone>``.
+    entry_mode, ``sep<n>`` min_separation, ``mdol<r*10>`` min_dol_r (W16 mindol filter),
+    or a standalone ``SB_<killzone>``.
     """
     spec = variant_spec(suffix, cfg, base_window)
     return spec.window, spec.vertical_bars, spec.killzone
@@ -529,6 +561,7 @@ _COMBO_AXIS_FLAG = {
     "barrier": "enable_barrier_variants",  # tp_r / sl_mode / tp_mode / label_mode
     "entry": "enable_entry_variants",
     "separation": "enable_separation_variants",
+    "filter": "enable_filter_variants",  # W16 (ADR-0013): min_dol_r (mindol)
 }
 
 
@@ -556,6 +589,8 @@ def _combo_axis_families(combo, cfg: Config, base_window: int) -> set[str]:
         fams.add("entry")
     if combo.min_separation is not None and int(combo.min_separation) != c.min_separation:
         fams.add("separation")
+    if combo.min_dol_r is not None and abs(float(combo.min_dol_r) - c.min_dol_r) > 1e-9:
+        fams.add("filter")  # W16 (ADR-0013) mindol
     return fams
 
 
@@ -650,6 +685,7 @@ def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
                 label_mode=combo.label_mode,
                 entry_mode=combo.entry_mode,
                 min_separation=int(combo.min_separation) if combo.min_separation else None,
+                min_dol_r=combo.min_dol_r,  # W16 (ADR-0013) mindol
             )
         )
     return specs
@@ -703,15 +739,21 @@ def label_variant_sets(
     b, c = cfg.barrier, cfg.confluence
     specs = _variant_specs(cfg, base_window)
 
-    events_cache: dict[tuple[int, str, int], pd.DataFrame] = {}
+    events_cache: dict[tuple[int, str, int, float], pd.DataFrame] = {}
 
     def events_for(spec: VariantSpec) -> pd.DataFrame:
         entry_mode = spec.entry_mode if spec.entry_mode is not None else c.entry_mode
         min_sep = spec.min_separation if spec.min_separation is not None else c.min_separation
-        key = (spec.window, entry_mode, min_sep)
+        min_dol = spec.min_dol_r if spec.min_dol_r is not None else c.min_dol_r
+        key = (spec.window, entry_mode, min_sep, min_dol)
         if key not in events_cache:
             events_cache[key] = find_confluence_events(
-                features, cfg=c, window=spec.window, entry_mode=entry_mode, min_separation=min_sep
+                features,
+                cfg=c,
+                window=spec.window,
+                entry_mode=entry_mode,
+                min_separation=min_sep,
+                min_dol_r=min_dol,  # W16 (ADR-0013) mindol filter
             )
         ev = events_cache[key]
         if spec.killzone:

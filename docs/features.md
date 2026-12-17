@@ -248,6 +248,35 @@ post-T-mutated, T chosen so even the v60 horizon is pre-cut). The train-window l
 `Volume=0`); `dol_buy/dol_sell/swing_high/swing_low` keep their exact names so
 `train.DROP_COLS` drops them as price levels.
 
+## 8. HTF/session reference features (`features/htf.py`, W16 idea 2 — ADR-0013)
+
+Wired in `pipeline.build_features` right after `add_overnight_features`, behind
+`FeatureConfig.enable_htf_ref_features` (default ON; the features on/off arm is the
+train-side `--extra-drop-cols htf_` prefix drop in `select_feature_cols`, so features and
+train-days are never confounded — W15c lesson). Complements (does not duplicate)
+`add_htf_context` / `add_overnight_features` / `add_dol_map`: the missing pieces of the
+ICT draw-on-liquidity hierarchy. All emitted columns carry the `htf_` prefix; raw price
+LEVELS (`htf_sess_{open,high,low}_{1,2,3}`, `htf_week_open`, `htf_prev3w_high/low`,
+`htf_month_open`) go to `train.DROP_COLS`; only the scale-free `*_atr` distances survive
+`select_feature_cols`.
+
+- **Last-3-sessions OHLC**: session segment ids from `microstructure.session_segments`
+  (flags of the bar's OWN time -> causal), segment aggregates `shift(k)`-ed on the session
+  frame for k = 1..3 (COMPLETED sessions only) -> `htf_dist_sess_{open,high,low}_{k}_atr`,
+  plus `htf_range_3sess_atr` = (max high − min low over the last 3 completed sessions)/ATR.
+- **Weekly frame** (ISO week of the NY date): `htf_dist_week_open_atr` (raw `htf_week_open`,
+  last completed week's open) and previous-3-weeks extremes `htf_dist_w3_{high,low}_atr`
+  (rolling(3) max/min over the shifted weekly frame) with raw `htf_prev3w_high/low`.
+- **Monthly frame** (NY month): `htf_dist_month_open_atr` (raw `htf_month_open`).
+
+Week/month boundaries are computed in America/New_York via the IANA tz (ADR-0003) —
+DST-aware known-answer tests pin the 2024-03-10 spring-forward (NY midnight = 04:00 UTC)
+and 2024-11-03 fall-back (05:00 UTC) week flips. Nothing in this module uses volume, so the
+SPX CFD `Volume=0` case is unaffected (the volume-gated microstructure block auto-skips
+there). All groups are covered by future-mutation leak tests through
+`pipeline.build_features` (volume on and off) plus known answers at session/week/month
+boundaries (`tests/test_features.py`, W16 block).
+
 ## Engineering notes
 - Detectors are pure functions of OHLCV, unit-tested with known answers + future-mutation
   leak tests; feature matrix cached to `data/processed/features.parquet`.

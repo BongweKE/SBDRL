@@ -211,6 +211,67 @@ Artifacts: `artifacts/ts_filters.parquet`, `artifacts/ts_eval_summary.json`, and
 `runs/<run_id>-meta-<algo>/artifacts/oos_predictions.parquet` (adds `meta_action` + `size`; `act`/
 `pos` set by the meta — gate-compatible via `--job eval --run-id <run_id>-meta-<algo>`).
 
+## W16 additive sections (ADR-0013) — 1h TS-bias filter arms + `ts_arms`
+
+Two new CPU jobs, additive on the W15b ones (`ts-eval` / `meta-train` untouched):
+
+- `--job ts-bias --symbol ES --dataset syncster-data/historical-market-data
+  [--features-file features_ES.parquet] [--refit-sessions 5] [--max-blocks 500]`
+  (`eval/ts_bias.py::run_ts_bias_features`, 3600 s cap, CPU): resamples the cached 1m
+  features parquet to **NY-hour-aligned 1h blocks** (UTC index -> America/New_York ->
+  `resample("1h", closed="left", label="left")` on the tz-aware index so DST is handled by
+  the IANA tz; empty overnight/weekend bins dropped; stored back in UTC), then computes the
+  expanding per-block bias table (`expanding_bias_table`: refit at the first block of every
+  `refit_sessions` sessions, expanding window capped at `max_blocks` closed blocks, fits use
+  ONLY blocks with label strictly before the refit block's open; per fit: ADF/KPSS -> d in
+  {0,1}, ARIMA(p,d,q) p,q in {0,1,2} by min AIC / BIC tie-break (pinned statsmodels) ->
+  `bias_1h_sign` = sign of the 1-block return forecast + `bias_1h_strength`, GARCH(1,1) vs
+  EGARCH(1,1) by AIC (hand-rolled MLE on pinned scipy, GARCH reuses
+  `ts_filters.garch11_fit_predict`) -> `garch_sigma_fc` + `vol_regime` (high/low vs the
+  model's unconditional sigma), HAR-RV(1,5,22) cross-check, audit columns
+  `arima_order/aic/bic/d`, `garch_aic/model`). The bias frame is merged onto the 1m index
+  with `shift(1)` + `merge_asof(direction="backward")` — the identical causal contract as
+  `temporal.add_htf_context`: a 1m bar `t` carries the bias of the last 1h block that
+  closed at or before `t`. Writes `/data/processed/features_<sym>_h1.parquet` (features +
+  `h1_bias`, `h1_bias_conf`, `h1_vol_regime`, `h1_garch_sigma_fc`, `h1_har_rv_fc`, audit
+  `h1_*` columns), `/data/processed/ts_bias_1h_<sym>.parquet` (per-block frame) and
+  `/runs/ts_bias_summary_<sym>.json`. (Image note: the job runs on TRAIN_IMAGE, not
+  BASE_IMAGE, because statsmodels is pinned in the image-train section of
+  requirements-modal.txt; the job itself is CPU-only.)
+- `--job ts-arms --run-id <id> --symbol ES [--features-file features_ES_h1.parquet]
+  [--arms none,same,opp] [--mindol-r 2.0]` (`eval/ts_bias.py::run_ts_arms`, 1800 s, CPU):
+  applies the 3 pre-registered arms to the run's **frozen** OOS act rule — `none` = identity,
+  `same` = `act AND sign(h1_bias) == direction`, `opp` = `act AND sign == -direction`
+  (sanity control) — plus the `mindol<k>` arms (`act AND opposing-DoL distance at entry >=
+  mindol_r`, entry-time `dist_dol_*_R`), writing gate-compatible
+  `artifacts/oos_predictions_bias_<arm>.parquet` and
+  `artifacts/oos_predictions_mindol<k>_bias_<arm>.parquet` (same schema, `act` AND-ed) plus
+  `artifacts/ts_arms_summary.json`, and merging a `ts_arms` section into the run's
+  `metrics.json` (existing keys untouched):
+
+```jsonc
+{
+  "ts_arms": {                       // eval/ts_bias.py::run_ts_arms — deterministic post-hoc
+    "run_id": "…", "arms": ["none","same","opp"], "mindol_r": 2.0,
+    "n_bias_nan_at_events": …,      // events before the first closed block (sign 0 -> excluded
+                                     // from same/opp, kept in none)
+    "counts": {"n_events": …, "n_acted_base": …,
+               "arms": {"none": {"n_rows": …, "n_acted": …},
+                        "same": {…}, "opp": {…},
+                        "mindol20_none": {…}, "mindol20_same": {…}, "mindol20_opp": {…}}}}
+  }
+}
+```
+
+Gate each arm through the existing `--oos` path (same as the W13 killzone filter):
+`PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2
+--exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions_bias_same.parquet`
+(and `_bias_opp`, `oos_predictions_mindol20_bias_*`). The bias is a **filter on the frozen
+GBM act rule, never a co-signal** (ADR-0002); arms and the mindol threshold are
+pre-registered and counted in the Holm ledger (N = M = 36/42, W16.md §5.2). No standalone
+trading. Causality is enforced by 1h-granularity future-mutation tests + DST known answers
+(`tests/test_ts_bias.py`).
+
 ## Act rule (week-5, ROUND6 diagnosis items 1+2)
 
 - **One rule, identical per fold and in the aggregate:** act iff the conformal set is the singleton

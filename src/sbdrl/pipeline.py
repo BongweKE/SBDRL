@@ -47,6 +47,7 @@ from sbdrl.data.loaders import ingest_symbol, load_cached
 from sbdrl.data.news import add_news_flags, load_news_events
 from sbdrl.data.sessions import add_killzone_flags, add_session_flags, add_time_features
 from sbdrl.eval.costs import cost_model_per_killzone
+from sbdrl.features.htf import add_htf_ref_features
 from sbdrl.features.ict import (
     detect_fvg,
     detect_liquidity_sweeps,
@@ -109,6 +110,12 @@ def build_features(
     df = add_htf_context(df, cfg.features.htf_timeframes)
     # W15-a4 (f): overnight range/gap vs the previous (completed) session, in ATR units
     df = add_overnight_features(df)
+    # W16 idea 2 (ADR-0013): HTF/session reference features (last-3-sessions OHLC, weekly/
+    # monthly opens, prev-3-weeks H/L — all ATR-scaled, 'htf_'-prefixed, completed periods
+    # only). Behind FeatureConfig.enable_htf_ref_features (default ON); the off arm is the
+    # train-side `--extra-drop-cols htf_` prefix drop, not a second features run.
+    if cfg.features.enable_htf_ref_features:
+        df = pd.concat([df, add_htf_ref_features(df, df["ATR"])], axis=1)
     # Enriched DoL map (prev-day/week/session H/L + equal-H/L clusters + HTF FVG levels)
     # replaces the plain draw_on_liquidity_levels: same dol_buy/dol_sell names (still in
     # train.DROP_COLS) plus the week-5 scale-free distance features (ROUND6 item 3.1).
@@ -153,6 +160,7 @@ def _label_summary(
             spec.min_separation if spec.min_separation is not None else c.min_separation
         ),
         "min_move_atr": float(c.min_move_atr),
+        "min_dol_r": float(spec.min_dol_r if spec.min_dol_r is not None else c.min_dol_r),
         "tp_r": float(spec.tp_r if spec.tp_r is not None else b.tp_r),
         "sl_mode": spec.sl_mode if spec.sl_mode is not None else b.sl_mode,
         "tp_mode": spec.tp_mode if spec.tp_mode is not None else b.tp_mode,
@@ -180,6 +188,8 @@ def _spec_axis_families(spec: VariantSpec, cfg: Config, base_window: int) -> set
         fams.add("entry")
     if spec.min_separation is not None:
         fams.add("separation")
+    if spec.min_dol_r is not None:
+        fams.add("filter")  # W16 (ADR-0013) mindol
     return fams
 
 
@@ -260,6 +270,7 @@ def run_features_and_labels(
         "enable_barrier_variants": cfg.variants.enable_barrier_variants,
         "enable_entry_variants": cfg.variants.enable_entry_variants,
         "enable_separation_variants": cfg.variants.enable_separation_variants,
+        "enable_filter_variants": cfg.variants.enable_filter_variants,  # W16 mindol
     }
     window_variants: dict[str, dict] = {}
     vertical_variants: dict[str, dict] = {}

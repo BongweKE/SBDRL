@@ -2,6 +2,48 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## W16 code PR — 2026-12-17 — branch `fix/w16-impl` (ADR-0013)
+- **HTF/session reference features (W16 idea 2)**: new `src/sbdrl/features/htf.py`
+  (`add_htf_ref_features`) — last-3-sessions OHLC distances (`htf_dist_sess_{open,high,low}_{1,2,3}_atr`),
+  `htf_range_3sess_atr`, weekly open + prev-3-weeks H/L (`htf_dist_week_open_atr`,
+  `htf_dist_w3_{high,low}_atr`), monthly open (`htf_dist_month_open_atr`); all `htf_`-prefixed,
+  ATR-scaled, completed periods only (session frame = `session_segments`, week/month in
+  America/New_York per ADR-0003), wired in `pipeline.build_features` behind
+  `FeatureConfig.enable_htf_ref_features` (default ON). Raw levels go to `train.DROP_COLS`;
+  the features on/off arm is the new train-side `--extra-drop-cols` prefix drop
+  (`select_feature_cols(df, extra_drop_cols=("htf_",))`, recorded in `config.json`), so no
+  second features run is needed. Nothing volume-based -> SPX `Volume=0` unaffected. Tests:
+  session/week/month known answers incl. DST week flips, future-mutation through
+  `build_features` (volume on/off), DROP_COLS/prefix-drop tests.
+- **1h TS-bias filter layer (W16 idea 1)**: new `src/sbdrl/eval/ts_bias.py` —
+  `resample_1h_ny` (NY-hour-aligned 1h bars resampled from the 1m frame on the tz-aware NY
+  index, empty bins dropped, stored UTC; DST handled by the IANA tz), `adf_kpss_d`,
+  `fit_arima_grid` (ARIMA(p,d,q), p,q in {0,1,2}, min AIC / BIC tie-break, pinned
+  statsmodels), `garch11_mle` (reuses `ts_filters.garch11_fit_predict` + its NLL for the
+  AIC) vs `egarch11_mle` (hand-rolled, pinned scipy) by AIC, `har_rv_fc` (HAR(1,5,22)),
+  `expanding_bias_table` (refit every 5 sessions, <= 500-block expanding windows, fits on blocks
+  strictly before the refit block), `merge_bias_causal` (shift(1) + merge_asof — the
+  `add_htf_context` contract) producing `h1_bias` / `h1_bias_conf` / `h1_vol_regime` on the
+  1m frame, and `apply_arms` (none/same/opp + mindol arms on the frozen OOS act rule,
+  ADR-0002 filter-only). New Modal CPU jobs `--job ts-bias --symbol ES` (writes
+  `features_<sym>_h1.parquet`, `ts_bias_1h_<sym>.parquet`, summary; TRAIN_IMAGE because
+  statsmodels is pinned in image-train) and `--job ts-arms --run-id <id>` (writes
+  `oos_predictions_bias_<arm>.parquet` / `oos_predictions_mindol<k>_bias_<arm>.parquet` +
+  `ts_arms_summary.json`, merges a `ts_arms` section into metrics.json). Train branch gains
+  `--extra-drop-cols`. `ts_filters.py` / `meta.py` untouched. Tests: `tests/test_ts_bias.py`
+  (DST known answers, AR/ARCH known answers, 1h-granularity future-mutation, shift(1) merge
+  known answer, arm row counts, run drivers).
+- **`mindol` label axis (W16 idea 3)**: `ConfluenceConfig.min_dol_r` (default 0 = off) drops
+  events whose opposing-DoL distance at entry (`dist_dol_*_R`, entry-time only) < k;
+  `VariantSpec`/`VariantCombo.min_dol_r` + suffix token `mdol<r*10>` (e.g. `mdol20`) +
+  `VariantsConfig.enable_filter_variants` (default off; `--variants` /
+  `SBDRL_VARIANTS=all|filter` turns it on) + 3 new `extra_combos`
+  (`w45_slsweep_tpdol_mdol20`, `w60_slsweep_tpdolr_mdol20`, `w60_tp15_slsweep_tpdolr_mdol20`).
+  Default runs stay byte-compatible (`labels_<sym>.parquet` only). W16 evaluates mindol
+  eval-side via the ts-arms `mindol<k>` arms (zero GPU); the label variant exists for
+  reproducible W17 retrains. Tests: suffix round-trip + matrix cells, mindol drop known
+  answers, future-mutation over the mdol suffixes.
+
 ## W15b code PR — 2026-12-17 — branch `fix/w15b-impl` (ADR-0012)
 - **ts-eval (W15-b2)**: new `src/sbdrl/eval/ts_filters.py` — expanding pre-event GARCH(1,1)
   (`scipy.optimize` MLE), ARIMA(1,0,1) (CSS) and 2-state Gaussian HMM (numpy Baum-Welch) filters

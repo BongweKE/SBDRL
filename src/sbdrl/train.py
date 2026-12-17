@@ -143,6 +143,7 @@ from sbdrl.eval.sizing import (
     sized_pnl_R,
 )
 from sbdrl.eval.walkforward import anchored_walk_forward, purged_embargoed_folds
+from sbdrl.features.htf import HTF_REF_RAW_COLS
 from sbdrl.models.calibration import (
     ALPHA_EFF_MIN,
     CAL_METHODS,
@@ -194,6 +195,9 @@ DROP_COLS = {
     "prev_sess_low",
     "prev_sess_close",
 }
+# W16 idea 2 (ADR-0013): raw HTF/session reference LEVELS from features/htf.py (the
+# scale-free *_atr distances survive as features)
+DROP_COLS |= set(HTF_REF_RAW_COLS)
 HTF_LEVEL_SUFFIXES = ("open", "high", "low", "close")
 
 # Week-6 (ROUND7 root cause): the GBM defaults are FOLD-SIZE-AWARE and live in
@@ -210,14 +214,26 @@ WIN_CLASS_IDX = 2
 
 
 def select_feature_cols(
-    df: pd.DataFrame, htf_timeframes: tuple[str, ...] = ("15min", "1h", "4h", "1D")
+    df: pd.DataFrame,
+    htf_timeframes: tuple[str, ...] = ("15min", "1h", "4h", "1D"),
+    extra_drop_cols: tuple[str, ...] = (),
 ) -> list[str]:
-    """Numeric feature columns, dropping exact-name price levels (incl. HTF OHLC levels)."""
+    """Numeric feature columns, dropping exact-name price levels (incl. HTF OHLC levels)
+    plus any column whose name STARTS WITH one of ``extra_drop_cols`` (W16:
+    ``--extra-drop-cols htf_`` drops the whole htf_ group for the features on/off arm —
+    the off arm is a train-side prefix drop, not a second features run)."""
     drop = set(DROP_COLS)
     for tf in htf_timeframes:
         for s in HTF_LEVEL_SUFFIXES:
             drop.add(f"htf_{tf}_{s}")
-    return [c for c in df.columns if c not in drop and pd.api.types.is_numeric_dtype(df[c])]
+    extra = tuple(p for p in extra_drop_cols if p)
+    return [
+        c
+        for c in df.columns
+        if c not in drop
+        and not (extra and any(c.startswith(p) for p in extra))
+        and pd.api.types.is_numeric_dtype(df[c])
+    ]
 
 
 def strategy_pnl_R(
@@ -281,12 +297,14 @@ def _update_config_json(run_dir: Path, updates: dict) -> None:
 
 
 def load_event_dataset(
-    features_path: Path, labels_path: Path
+    features_path: Path,
+    labels_path: Path,
+    extra_drop_cols: tuple[str, ...] = (),
 ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
     feats = pd.read_parquet(features_path)
     labels = pd.read_parquet(labels_path)
     ev_idx = labels.index.intersection(feats.index)
-    X = feats.loc[ev_idx, select_feature_cols(feats)]
+    X = feats.loc[ev_idx, select_feature_cols(feats, extra_drop_cols=extra_drop_cols)]
     # TARGET = triple-barrier OUTCOME (win=+1 label), NOT the event direction — predicting direction
     # is trivial (the detectors encode it) and leaks. We predict P(win | confluence event).
     y = (labels.loc[ev_idx, "label"] == 1).astype(int)  # 1 = winning trade, 0 = losing
@@ -600,6 +618,10 @@ def train_advisor(
     sizing_frac: float = 0.02,  # fixed_fractional: fraction of equity per event
     sizing_floor_R: float = 0.25,  # fixed_fractional: min size in R once acting
     sizing_kelly_frac: float = 0.5,  # half-Kelly fraction (0.5 = half-Kelly)
+    # W16 (ADR-0013): extra feature-drop PREFIXES applied in select_feature_cols
+    # (e.g. ("htf_",) drops the whole htf_ group for the features on/off arm); recorded in
+    # runs/<run_id>/config.json under "extra_drop_cols".
+    extra_drop_cols: tuple[str, ...] = (),
 ) -> dict:
     if tune_mode not in ("pooled", "per_fold"):
         raise ValueError(f"tune_mode must be 'pooled' or 'per_fold', got {tune_mode!r}")
@@ -624,7 +646,7 @@ def train_advisor(
     lgbm_grid = lgbm_param_grid if lgbm_param_grid is not None else LGBM_PARAM_GRID
     combos = grid_combos(lgbm_grid)
 
-    X, y, meta = load_event_dataset(features_path, labels_path)
+    X, y, meta = load_event_dataset(features_path, labels_path, extra_drop_cols=extra_drop_cols)
     idx = X.index
     if run_id:
         # honor an externally supplied run_id (Modal passes <exp>-<git_sha>-<ts>; the container
@@ -676,6 +698,7 @@ def train_advisor(
             "act_rule": "conformal singleton {win} AND p_cal >= p_thresh; (alpha, p_thresh) "
             "tuned on the POOLED purged/embargoed val tails of all folds (tune_mode='pooled'; "
             "'per_fold' keeps the week-4 behavior); identical per fold and in the aggregate",
+            "extra_drop_cols": list(extra_drop_cols),  # W16 (ADR-0013): prefix drops
             "dataset_revision": dataset_revision_full,
             "data_hash": data_hash,
         },
