@@ -87,6 +87,30 @@ Outputs: `runs/eda/eda_summary.json` + `eda_by_hour.png` (hourly killzone/vol/vo
 `sbdrl features` writes the full feature matrix to `data/processed/features.parquet` (see
 `docs/features.md`). Labels to `data/processed/labels.parquet`.
 
+## Pooled multi-symbol frames (W19, ADR-0014)
+`modal run modal_app/app.py --job features-pool --symbols ES,NAS100USD[,NQ] [--label-suffix
+w45_slsweep_tpdol] --dataset syncster-data/historical-market-data` (CPU) reads the per-symbol
+`processed/features_<SYM>.parquet` + the requested label variant `processed/labels_<SYM>[_<suffix>].parquet`
+and writes, via `src/sbdrl/pool.py::build_pool`:
+- `processed/features_pool[_<suffix>].parquet` — concat of the per-symbol feature frames with a
+  `symbol` string column plus one `sym_<SYM>` one-hot per pooled symbol (exactly one hot per row,
+  asserted; the raw `symbol` column is dropped from the training matrix by `train.DROP_COLS`, the
+  `sym_*` one-hots are the symbol signal and are kept);
+- `processed/labels_pool[_<suffix>].parquet` — concat of the per-symbol label frames, carrying
+  `symbol` too (so the run's OOS parquet has a `symbol` column and the gate can price each row
+  per symbol — see `docs/evaluation.md`);
+- `runs/features_label_summary_POOL.json` — the per-symbol `cost_model`s merged under each symbol
+  (`cost_model = {SYM: {kz: {r_size_pt, spread_pts, cost_R}}}`, `cost_model_kind:
+  "pooled_by_symbol"`), which the eval job (`--symbol POOL`) copies into `metrics.json["cost_model"]`.
+
+Causality contract: per-symbol frames are already causal (ADR-0009); pooling is a pure row-wise
+concat asserted over IDENTICAL columns and UTC-only indexes (ADR-0003 — no timezone mixing), with
+per-column NaN counts asserted unchanged (no NaN mixing). Event times coincide across symbols, so
+the pooled index has duplicates — `train.load_event_dataset` aligns pooled frames on
+`(event_time, symbol)` (`merge(validate="one_to_one")`), never by index label. Train on the pool
+with `--symbol POOL --features-file features_pool_<suffix>.parquet --labels-file
+labels_pool_<suffix>.parquet`; `runs/<run_id>/config.json` records the `symbols` list.
+
 ## Data validation in CI
 `pr.yml` runs a data-validation step against the HF dataset **pinned by revision** (schema, row
 counts, no-NaN in OHLC, tz round-trip) so a dataset change is caught before training.

@@ -55,6 +55,14 @@ additionally reports per-killzone expectancy at the realistic cost
 (``exp >= 0.05R AND ci_lower > 0`` per killzone) with the summary check
 ``per_kz_expectancy>=2/3`` (>= 2/3 of the killzones present after filtering).
 
+W19 pooled multi-symbol runs (ADR-0014): when the ``--oos`` parquet has a ``symbol``
+column AND the metrics carry a POOLED cost model (``metrics["cost_model"]`` =
+``{SYM: {kz: cost_R}}`` from ``features_label_summary_POOL.json``, or a
+``cost_model_pool`` key / --costs file), each row is priced at
+``cost_model_pool[symbol][killzone]`` (per-row base cost; grid values stay
+multipliers, so the ``cost_R == 1.0`` row is the realistic pooled cost). Single-symbol
+behaviour is unchanged.
+
 Exit codes: 0 = all checks PASS, 1 = at least one FAIL (incl. missing keys), 2 = input unreadable.
 
 Usage:
@@ -435,27 +443,87 @@ def _cost_R_map(cost_model: object) -> dict[str, float]:
     return out
 
 
-def cost_model_from_metrics(metrics: dict, costs_path: str | None = None) -> dict[str, float]:
-    """Per-killzone cost model: ``metrics["cost_model"]`` (preferred) else a --costs file.
+def _is_pooled_cost_model(cost_model: object) -> bool:
+    """True for a W19 POOLED per-symbol cost model ``{SYM: {kz: cost_R | {cost_R…}}}``
+    (stdlib mirror of ``sbdrl.eval.costs.is_pooled_cost_model`` — ADR-0014).
+
+    Structural detection: all values are dicts, none carries a flat entry key
+    (``cost_R`` / ``r_size_pt``), and either some sub-value is itself a dict (raw nested
+    entries, as written by the pool job) or all sub-values are numbers (normalized
+    ``{SYM: {kz: c}}``).
+    """
+    if not isinstance(cost_model, dict) or not cost_model:
+        return False
+    vals = list(cost_model.values())
+    if not all(isinstance(v, dict) for v in vals):
+        return False
+    if any(("cost_R" in v) or ("r_size_pt" in v) for v in vals):
+        return False  # flat features-run summary form {kz: {cost_R, r_size_pt, …}}
+    return any(isinstance(sv, dict) for v in vals for sv in v.values()) or all(
+        all(_is_num(sv) for sv in v.values()) for v in vals
+    )
+
+
+def _pooled_cost_R_map(cost_model: object) -> dict[str, dict[str, float]]:
+    """Normalize a pooled cost model to ``{SYM: {killzone: cost_R}}`` (stdlib mirror of
+    ``sbdrl.eval.costs.pooled_cost_R_map`` — ADR-0014). Accepts the raw nested form
+    ``{SYM: {kz: {"r_size_pt":…, "cost_R": c}}}`` and the normalized ``{SYM: {kz: c}}``."""
+    out: dict[str, dict[str, float]] = {}
+    if not isinstance(cost_model, dict):
+        return out
+    for sym, m in cost_model.items():
+        if not isinstance(m, dict):
+            continue
+        inner: dict[str, float] = {}
+        for kz, v in m.items():
+            c = v.get("cost_R") if isinstance(v, dict) else v
+            if _is_num(c):
+                inner[str(kz)] = float(c)
+        if inner:
+            out[str(sym)] = inner
+    return out
+
+
+def cost_model_from_metrics(metrics: dict, costs_path: str | None = None) -> dict:
+    """Cost model: ``metrics["cost_model"]`` (preferred) else a --costs file.
 
     The costs file may be a plain ``{kz: cost_R}`` map, a features-run label summary with a
     ``"cost_model"`` key, or ``{"cost_R_by_killzone": {…}}``. Returns {} when absent —
     the v2 gate treats that as an explicit FAIL (never a pass).
+
+    W19 (ADR-0014): when the model is POOLED (``{SYM: {kz: …}}`` — written by the pool job
+    into ``features_label_summary_POOL.json`` and copied into ``metrics["cost_model"]`` by
+    the eval job with ``--symbol POOL``, or via a ``cost_model_pool`` key / a --costs file
+    carrying one), the POOLED nested map ``{SYM: {kz: cost_R}}`` is returned instead of a
+    flat one; callers that need the flat form must check :func:`_is_pooled_cost_model`
+    first (single-symbol behaviour is unchanged).
     """
-    for key in ("cost_model", "cost_R_by_killzone", "costs"):
+    for key in ("cost_model_pool", "cost_model", "cost_R_by_killzone", "costs"):
         v, found = _get(metrics, key)
         if found:
+            if key == "cost_model_pool" or _is_pooled_cost_model(v):
+                m = _pooled_cost_R_map(v)
+                if m:
+                    return m
             m = _cost_R_map(v)
             if m:
                 return m
     if costs_path:
         raw = json.loads(pathlib.Path(costs_path).read_text())
         if isinstance(raw, dict):
-            for key in ("cost_model", "cost_R_by_killzone", "costs"):
+            for key in ("cost_model_pool", "cost_model", "cost_R_by_killzone", "costs"):
                 if isinstance(raw.get(key), dict):
+                    if key == "cost_model_pool" or _is_pooled_cost_model(raw[key]):
+                        m = _pooled_cost_R_map(raw[key])
+                        if m:
+                            return m
                     m = _cost_R_map(raw[key])
                     if m:
                         return m
+            if _is_pooled_cost_model(raw):
+                m = _pooled_cost_R_map(raw)
+                if m:
+                    return m
             m = _cost_R_map(raw)
             if m:
                 return m
@@ -581,6 +649,7 @@ def _recompute_from_oos(
             apply_cost_R,
             cost_sweep_with_ci,
             killzone_cost_series,
+            symbol_killzone_cost_series,
         )
         from sbdrl.eval.metrics import (
             classification_metrics_with_ci,
@@ -606,7 +675,23 @@ def _recompute_from_oos(
         f"killzone filter (--exclude-killzones {sorted(excl)}), recomputed from "
         f"{oos_path}: {len(kept)}/{len(oos)} OOS events kept"
     )
-    cmap = cost_model_from_metrics(metrics, costs_path)
+    # W19 (ADR-0014): pooled runs carry a 'symbol' column and a POOLED cost model
+    # {SYM: {kz: cost_R}} — each row is then priced at pool[symbol][killzone].
+    has_symbol = "symbol" in oos.columns
+    cm_all = cost_model_from_metrics(metrics, costs_path)
+    pool_map = _pooled_cost_R_map(cm_all) if _is_pooled_cost_model(cm_all) else {}
+    cmap = {} if pool_map else _cost_R_map(cm_all)
+    use_pool = bool(pool_map) and has_symbol
+    if pool_map and not has_symbol:
+        notes.append(
+            "pooled cost model present but the oos parquet has no 'symbol' column — "
+            "cannot price per (symbol, killzone); falling back to flat sweep rows"
+        )
+    if use_pool:
+        notes.append(
+            f"pooled multi-symbol cost model (ADR-0014): per-row cost = "
+            f"cost_model_pool[symbol][killzone] over symbols {sorted(pool_map)}"
+        )
     # grid = the run's own sweep grid when present, else the default (contains 1.0)
     sweep = metrics.get("cost_sweep")
     grid = (
@@ -631,11 +716,19 @@ def _recompute_from_oos(
         if len(acted)
         else None,  # event level: one round trip per acted event
         killzone=acted["killzone"] if len(acted) else None,
-        cost_R_by_killzone=cmap if (cmap and len(acted)) else None,
+        cost_R_by_killzone=None if use_pool else (cmap if (cmap and len(acted)) else None),
+        # W19 pooled (ADR-0014): per-row base cost = pool[symbol][killzone]
+        symbol=acted["symbol"] if (use_pool and len(acted)) else None,
+        cost_R_by_symbol_killzone=pool_map if use_pool else None,
     )
     # per-killzone bootstrap CI at the realistic-cost row (cost_R == 1.0 multiplier)
-    if cmap and 1.0 in grid and len(acted):
-        base = killzone_cost_series(acted["killzone"], cmap, default=1.0)
+    if (cmap or use_pool) and 1.0 in grid and len(acted):
+        if use_pool:
+            base = symbol_killzone_cost_series(
+                acted["symbol"], acted["killzone"], pool_map, default=1.0
+            )
+        else:
+            base = killzone_cost_series(acted["killzone"], cmap, default=1.0)
         for row in rows:
             if abs(float(row["cost_R"]) - 1.0) > 1e-9:
                 continue
@@ -673,10 +766,17 @@ def _recompute_from_oos(
             grid=grid,
             dpos=pos_eff.abs() if len(acted) else None,  # event level: |pos*size|
             killzone=acted["killzone"] if len(acted) else None,
-            cost_R_by_killzone=cmap if (cmap and len(acted)) else None,
+            cost_R_by_killzone=None if use_pool else (cmap if (cmap and len(acted)) else None),
+            symbol=acted["symbol"] if (use_pool and len(acted)) else None,
+            cost_R_by_symbol_killzone=pool_map if use_pool else None,
         )
-        if cmap and 1.0 in grid:  # per-kz bootstrap CI at the realistic-cost row, sized
-            base = killzone_cost_series(acted["killzone"], cmap, default=1.0)
+        if (cmap or use_pool) and 1.0 in grid:  # per-kz bootstrap CI at the realistic-cost row, sized
+            if use_pool:
+                base = symbol_killzone_cost_series(
+                    acted["symbol"], acted["killzone"], pool_map, default=1.0
+                )
+            else:
+                base = killzone_cost_series(acted["killzone"], cmap, default=1.0)
             for row in rows_sized:
                 if abs(float(row["cost_R"]) - 1.0) > 1e-9:
                     continue
@@ -743,6 +843,9 @@ def _recompute_from_oos(
         "n_events_oos_kept": int(len(kept)),
         "n_acted_kept": int(len(acted)),
         "size_column": bool(has_size),  # W15-a3: sized advisory keys present iff True
+        # W19 (ADR-0014): pooled runs price each row at cost_model_pool[symbol][killzone]
+        "pooled_cost_model": bool(use_pool),
+        "symbols_present": sorted(set(oos["symbol"].astype(str))) if has_symbol else [],
     }
     notes.append(
         "recomputed on the filtered event set: cost_sweep (same grid, per-kz multiplier costs + "
@@ -901,27 +1004,44 @@ def _evaluate_v2(metrics: dict, cost_model: dict | None = None) -> list[Check]:
     def add(name: str, ok: bool, value: object, detail: str) -> None:
         checks.append(Check(name, bool(ok), value, detail))
 
-    # 0. per-killzone cost model (input for the realistic-cost gate row)
-    cmap = _cost_R_map(cost_model) if cost_model else cost_model_from_metrics(metrics)
-    if not cmap:
+    # 0. per-killzone cost model (input for the realistic-cost gate row). W19 (ADR-0014):
+    # pooled runs carry a per-SYMBOL model {SYM: {kz: cost_R}} (metrics['cost_model'] =
+    # the pool job's merged features_label_summary_POOL.json cost_model, copied by the
+    # eval job with --symbol POOL) — the --oos recompute then prices each row at
+    # pool[symbol][killzone]; here the coverage check unions the per-symbol killzones.
+    pool_map: dict[str, dict[str, float]] = {}
+    cmap: dict[str, float] = {}
+    src = cost_model if cost_model else cost_model_from_metrics(metrics)
+    if src:
+        if _is_pooled_cost_model(src):
+            pool_map = _pooled_cost_R_map(src)
+        else:
+            cmap = _cost_R_map(src)
+    if not cmap and not pool_map:
         checks.append(
             Check(
                 "cost_model",
                 False,
                 None,
                 "missing per-killzone cost model: expected metrics['cost_model'] (features-run "
-                "cost_model merged by the eval job) or a --costs JSON file — v2 gates expectancy "
+                "cost_model merged by the eval job; POOLED runs: {SYM: {kz: cost_R}} per ADR-0014, "
+                "or a 'cost_model_pool' key) or a --costs JSON file — v2 gates expectancy "
                 "at the per-killzone realistic cost (ES: AM 0.112R / PM 0.125R / London 1.2R)",
             )
         )
     else:
         kz_all, kz_found = _get(metrics, "per_killzone")
-        missing = sorted(k for k in kz_all if k not in cmap) if isinstance(kz_all, dict) else []
+        covered = set(cmap) if cmap else {kz for m in pool_map.values() for kz in m}
+        missing = sorted(k for k in kz_all if k not in covered) if isinstance(kz_all, dict) else []
         add(
             "cost_model_covers_killzones",
             not missing,
-            cmap,
-            f"per-killzone realistic cost_R: {cmap}"
+            cmap or pool_map,
+            (
+                f"per-killzone realistic cost_R: {cmap}"
+                if cmap
+                else f"pooled per-symbol realistic cost_R (ADR-0014): {pool_map}"
+            )
             + (f"; MISSING killzones {missing}" if missing else ""),
         )
 

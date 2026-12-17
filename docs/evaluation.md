@@ -454,6 +454,27 @@ base cost, so the row `cost_R == 1.0` is the realistic per-killzone cost** and t
 v2 gates on (ES futures, `sbdrl.eval.costs.ES_COST_MODEL_R`: AM 0.112R, PM 0.125R,
 London 1.2R). `sbdrl.eval.costs.cost_R_map` / `blended_cost_R` normalize and pool the model.
 
+**W19 pooled multi-symbol cost contract (ADR-0014).** Pooled runs (`--job features-pool` →
+`features_pool_<suffix>.parquet` / `labels_pool_<suffix>.parquet`, trained with `--symbol POOL`)
+price each OOS row at its own symbol's realistic cost: the pool job writes
+`runs/features_label_summary_POOL.json` with `cost_model = {SYM: {kz: {r_size_pt, spread_pts,
+cost_R}}}` (the per-symbol models merged under each symbol, `cost_model_kind:
+"pooled_by_symbol"`); the eval job with `--symbol POOL` copies it into
+`metrics.json["cost_model"]` (nested form preserved, plus normalized `cost_model_pooled =
+{SYM: {kz: cost_R}}`). The OOS parquet carries a `symbol` column, and
+`cost_sweep` / `cost_sweep_with_ci` accept `symbol=` + `cost_R_by_symbol_killzone=pool` — the
+per-event base cost is then `pool[symbol][killzone]` per row (missing pair → multiplier default
+1.0) and each grid value stays a multiplier, so the `cost_R == 1.0` row is the realistic POOLED
+cost. `is_pooled_cost_model` / `pooled_cost_R_map` / `symbol_killzone_cost_series`
+(`sbdrl.eval.costs`) implement the shape detection/normalization; `cost_R_map` returns `{}` for a
+pooled model, so **single-symbol behavior is unchanged**. Gate v2 `--oos` on a pooled run
+(parquet has `symbol` + pooled cost model) recomputes the sweep, the per-killzone bootstrap CI at
+the 1.0 row, and the sized advisory with the per-row (symbol, killzone) cost, and stamps
+`metrics["killzone_filter"]["pooled_cost_model"] = true` + `symbols_present`; the v2
+`cost_model_covers_killzones` check unions the per-symbol killzones. Usage:
+`PYTHONPATH=src .venv/bin/python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2
+--exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet`.
+
 **DSR with N = M.** The eval job writes `n_configs_effective` = the number of configurations
 searched in the matrix (M) into metrics.json; the gate reads N from `n_configs_effective` →
 `overfit.n_trials` → `n_trials` → `dsr_corrected_detail.pooled.n_trials` and requires it logged
