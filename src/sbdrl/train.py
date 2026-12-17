@@ -135,6 +135,13 @@ from sbdrl.eval.metrics import (
     reliability_curve,
     trading_metrics_R,
 )
+from sbdrl.eval.sizing import (
+    DEFAULT_CAP_R,
+    SIZING_MODES,
+    half_kelly_from_val_tails,
+    size_series,
+    sized_pnl_R,
+)
 from sbdrl.eval.walkforward import anchored_walk_forward, purged_embargoed_folds
 from sbdrl.models.calibration import (
     ALPHA_EFF_MIN,
@@ -182,6 +189,10 @@ DROP_COLS = {
     "prev_dl",
     "dol_buy",
     "dol_sell",
+    # W15-a4 overnight raw levels (the *_atr versions survive as features)
+    "prev_sess_high",
+    "prev_sess_low",
+    "prev_sess_close",
 }
 HTF_LEVEL_SUFFIXES = ("open", "high", "low", "close")
 
@@ -209,15 +220,25 @@ def select_feature_cols(
     return [c for c in df.columns if c not in drop and pd.api.types.is_numeric_dtype(df[c])]
 
 
-def strategy_pnl_R(pos: np.ndarray, ret_R: np.ndarray, cost: float) -> np.ndarray:
+def strategy_pnl_R(
+    pos: np.ndarray, ret_R: np.ndarray, cost: float, size: np.ndarray | None = None
+) -> np.ndarray:
     """Per-event strategy P&L in R. SIGN FIX (ROUND5 P0-2): ``ret_R`` is ALREADY
     trade-signed (+2 on a winning long, -1 on a losing long, +2 on a winning SHORT,
     -1 on a losing short), so it must NOT be multiplied by ``pos`` again — ``pos`` only
     gates whether the trade is taken. Cost is charged per traded event: cost * |pos|.
+
+    W15-a3 (ADR-0011): optional ``size`` (R-units per acted event) scales both the P&L
+    and the cost: ``where(pos != 0, size*ret_R, 0) - cost*size*|pos|`` (see
+    ``eval/sizing.sized_pnl_R``). ``size=None`` keeps the exact pre-W15 formula
+    (regression-tested byte-identical).
     """
     pos = np.asarray(pos, dtype=float)
     ret_R = np.asarray(ret_R, dtype=float)
-    return np.where(pos != 0, ret_R, 0.0) - cost * np.abs(pos)
+    if size is None:
+        return np.where(pos != 0, ret_R, 0.0) - cost * np.abs(pos)
+    sz = np.asarray(size, dtype=float)
+    return np.where(pos != 0, sz * ret_R, 0.0) - cost * sz * np.abs(pos)
 
 
 def _proba3(p: np.ndarray, flat_mass: float = 0.0) -> np.ndarray:
@@ -569,9 +590,21 @@ def train_advisor(
     resume: bool = False,
     run_id: str = "",
     dataset_revision: str | None = None,
+    # W15-a3 (ADR-0011): eval-side position sizing. Fit on the POOLED purged/embargoed
+    # val tails only (never OOS); the OOS oos_predictions.parquet gains a "size" column
+    # (equity path shifted: size at t uses equity up to t-1) and metrics.json gains
+    # "sizing" + "oos_trading_sized" (advisory — the unit-size "oos_trading" contract is
+    # unchanged). "none" (default) = byte-identical pre-W15 artifacts.
+    sizing: str = "none",  # "none" | "fixed" | "half_kelly"
+    sizing_cap_R: float = DEFAULT_CAP_R,  # hard cap on the per-event size in R (5R)
+    sizing_frac: float = 0.02,  # fixed_fractional: fraction of equity per event
+    sizing_floor_R: float = 0.25,  # fixed_fractional: min size in R once acting
+    sizing_kelly_frac: float = 0.5,  # half-Kelly fraction (0.5 = half-Kelly)
 ) -> dict:
     if tune_mode not in ("pooled", "per_fold"):
         raise ValueError(f"tune_mode must be 'pooled' or 'per_fold', got {tune_mode!r}")
+    if sizing not in SIZING_MODES:
+        raise ValueError(f"sizing must be one of {SIZING_MODES}, got {sizing!r}")
     if cal_method not in (*CAL_METHODS, "auto"):
         raise ValueError(f"cal_method must be one of {CAL_METHODS} or 'auto', got {cal_method!r}")
     if embargo_bars is None:
@@ -853,18 +886,21 @@ def train_advisor(
             }
         )
 
-    # ---- pooled tuning of (alpha, p_thresh): ONE pair for the whole run (ROUND6 item 1) ----
+    # ---- pooled val tails across folds: ONE (alpha, p_thresh) for the whole run
+    # (ROUND6 item 1) + the W15-a3 sizing fit (both use the pooled purged val tails only) ----
     pooled_tuning: dict | None = None
+    p_pool = np.concatenate([fc["p_cal_val"] for fc in fold_cache]) if fold_cache else np.array([])
+    y_pool = np.concatenate([fc["y_val"] for fc in fold_cache]) if fold_cache else np.array([])
+    ret_pool = np.concatenate([fc["ret_val"] for fc in fold_cache]) if fold_cache else np.array([])
+    # week-7 (ROUND8): Mondrian — per-killzone quantiles on the pooled purged val tails
+    groups_pool = (
+        np.concatenate([np.asarray(fc["kz_val"]) for fc in fold_cache])
+        if (mondrian and fold_cache)
+        else None
+    )
     if tune_mode == "pooled":
         if not fold_cache:
             raise ValueError("tune_mode='pooled' but no usable WFO fold was built")
-        p_pool = np.concatenate([fc["p_cal_val"] for fc in fold_cache])
-        y_pool = np.concatenate([fc["y_val"] for fc in fold_cache])
-        ret_pool = np.concatenate([fc["ret_val"] for fc in fold_cache])
-        # week-7 (ROUND8): Mondrian — per-killzone quantiles on the pooled purged val tails
-        groups_pool = (
-            np.concatenate([np.asarray(fc["kz_val"]) for fc in fold_cache]) if mondrian else None
-        )
         pooled_tuning = tune_act_rule(
             p_pool,
             y_pool,
@@ -1036,11 +1072,79 @@ def train_advisor(
             stacklevel=2,
         )
 
+    # ---- W15-a3 (ADR-0011): sizing params fit on the POOLED purged val tails only ----
+    # (never OOS); the OOS size at event t uses the unit-size equity path up to t-1
+    # (shifted). sizing="none" (default) -> oos_size stays all-ones and NO "size"
+    # column is written — the pre-W15 artifacts are byte-identical.
+    sizing_record: dict = {"mode": sizing, "cap_R": float(sizing_cap_R)}
+    oos_size = np.ones(len(X))
+    if sizing in ("fixed", "half_kelly"):
+        if pooled_tuning is not None:
+            sets_pool = conformal_predict_set(
+                pooled_tuning["conformal"], proba3(p_pool, flat_mass), groups_pool
+            )
+            act_pool = act_rule(sets_pool, p_pool, pooled_tuning["p_thresh"])
+        else:  # per_fold tuning: reference rule on the pooled val tail for the sizing fit
+            act_pool = np.asarray(p_pool >= 0.5)
+        ret_acted = np.asarray(ret_pool, dtype=float)[act_pool] if len(ret_pool) else np.array([])
+        p_win_pool = float(np.asarray(y_pool)[act_pool].mean()) if act_pool.any() else None
+        rec = half_kelly_from_val_tails(
+            ret_acted, p_win=p_win_pool, kelly_frac=sizing_kelly_frac, cap_R=sizing_cap_R
+        )
+        per_fold: list[dict] = []
+        for fc in fold_cache:  # per-fold val-tail values (recorded; the OOS size uses pooled)
+            if pooled_tuning is not None:
+                sets_f = conformal_predict_set(
+                    pooled_tuning["conformal"],
+                    proba3(np.asarray(fc["p_cal_val"], dtype=float), flat_mass),
+                    np.asarray(fc["kz_val"]) if mondrian else None,
+                )
+                act_f = act_rule(sets_f, fc["p_cal_val"], pooled_tuning["p_thresh"])
+            else:
+                act_f = np.asarray(fc["p_cal_val"]) >= 0.5
+            r_f = np.asarray(fc["ret_val"], dtype=float)[act_f]
+            p_f = float(np.asarray(fc["y_val"])[act_f].mean()) if act_f.any() else None
+            per_fold.append(
+                half_kelly_from_val_tails(
+                    r_f, p_win=p_f, kelly_frac=sizing_kelly_frac, cap_R=sizing_cap_R
+                )
+            )
+        sizing_record = {
+            **rec,
+            "mode": sizing,  # requested mode ("fixed" | "half_kelly") — rec carries the fit
+            "frac": float(sizing_frac),
+            "floor_R": float(sizing_floor_R),
+            "per_fold": per_fold,
+            "note": "fit on the pooled purged/embargoed val tails of all folds only (never "
+            "OOS); OOS size at event t uses the unit-size equity path up to t-1 (shifted); "
+            "cap_R applies, min size 0",
+        }
+        # OOS equity path: cumulative UNIT-size strategy R, shifted by one event
+        strat_unit_all = strategy_pnl_R(oos_pos, meta["ret_R"].to_numpy(), cost)
+        equity = pd.Series(np.cumsum(strat_unit_all), index=X.index).shift(1).fillna(0.0).to_numpy()
+        oos_size = size_series(
+            equity,
+            mode=sizing,
+            f_kelly=rec["f_kelly"],
+            frac=sizing_frac,
+            floor_R=sizing_floor_R,
+            cap_R=sizing_cap_R,
+        )
+        _update_config_json(run_dir, {"sizing": sizing_record})
+
     # aggregate OOS metrics — the SAME act rule as per fold (per-event act flags recorded above)
     mask = oos_true >= 0
     agg_cls = classification_metrics(oos_true[mask], oos_proba_cal[mask], pos_label=1)
     strat_all = pd.Series(strategy_pnl_R(oos_pos, meta["ret_R"].to_numpy(), cost), index=X.index)
     agg_trade = trading_metrics_R(strat_all)
+    # W15-a3: sized advisory aggregate (unit-size agg_trade above is the gated contract)
+    oos_trading_sized = None
+    if sizing in ("fixed", "half_kelly"):
+        sized_all = pd.Series(
+            sized_pnl_R(oos_pos[mask], meta["ret_R"].to_numpy()[mask], oos_size[mask], cost),
+            index=X.index[mask],
+        )
+        oos_trading_sized = trading_metrics_R(sized_all)
     cover_agg = float(np.nanmean(oos_cover[mask])) if mask.any() else float("nan")
     # week-7 (ROUND8): pooled OOS coverage PER KILLZONE (Mondrian audit) + pooled
     kz_all = killzone_array(meta, X.index)
@@ -1078,6 +1182,10 @@ def train_advisor(
         "n_folds": len(fold_rows),
         "oos_classification": agg_cls,
         "oos_trading": agg_trade,
+        # W15-a3 (ADR-0011): sizing record + sized advisory trading metrics (unit-size
+        # "oos_trading" above stays the gated contract; None when sizing="none")
+        "sizing": sizing_record,
+        "oos_trading_sized": oos_trading_sized,
         "per_killzone": per_kz,
         "act_rule": "conformal singleton {win} AND p_cal >= p_thresh; (alpha, p_thresh) tuned on "
         f"the POOLED purged/embargoed val tails of all folds (tune_mode={tune_mode!r}); "
@@ -1195,6 +1303,10 @@ def train_advisor(
         },
         index=X.index,
     )
+    if sizing in ("fixed", "half_kelly"):
+        # W15-a3: the OOS size column (equity path shifted — causal) lets
+        # scripts/eval_gate.py --oos recompute the sized series with pos*size
+        oos_df["size"] = oos_size
     save_run_artifact(run_dir, "oos_predictions.parquet", oos_df[mask])
     import joblib
 

@@ -29,8 +29,17 @@ bars strictly after the entry bar are used for the barriers.
 ROUND11 diagnosis items 1-2): window / vertical / barrier (tp_r x sl_mode x tp_mode) /
 label-mode / entry / separation axes plus legacy w x v combos, per-killzone sets and
 ``extra_combos`` compound cells (W11: window x barrier at w45/w60 + sep5 at w45/w60 —
-the two ROUND12 winning axes combined), each with a decodable file suffix
-(``variant_spec`` / ``suffix_for_spec``).
+the two ROUND12 winning axes combined; W15-a1 adds the 10 new TP:SL-sweep cells
+tp_r {1.0,1.5,2.0} x window {45,60} x exit {slsweep, slsweep+dol_r}), each with a
+decodable file suffix (``variant_spec`` / ``suffix_for_spec``).
+
+W15-a1 (docs/plans/W15.md §2) adds the capped-DoL TP mode ``tp_mode="dol_r"``
+(``"dol_cap"`` accepted as an alias): TP at the opposing DoL level **capped at
+``tp_r * risk``** — ``tp_price = clip(dol_level, entry ± tp_r·risk)`` — so the tpdol x
+tp_r cells are non-degenerate (uncapped ``"dol"`` ignores ``tp_r``). When the cap binds,
+``tp_source="dol_r"`` and the TP ``ret_R`` is exactly ``tp_r``; when the DoL is nearer
+than the cap, ``tp_source="dol"`` and ``ret_R = dist/risk`` as before. The cap uses only
+the entry-time DoL level and entry-time risk — no post-entry information (ADR-0009).
 """
 
 from __future__ import annotations
@@ -46,6 +55,7 @@ __all__ = [
     "BarrierConfig",
     "ConfluenceConfig",
     "KILLZONE_COLS",
+    "TP_MODES",
     "VariantSpec",
     "find_confluence_events",
     "label_variant_sets",
@@ -64,6 +74,13 @@ _LABEL_MODE_TOKEN = {"hit": "labhit", "sign_ret_R": "labret", "mfe_sign": "labmf
 _LABEL_MODE_FROM_TOKEN = {v: k for k, v in _LABEL_MODE_TOKEN.items()}
 _ENTRY_MODE_TOKEN = {"fvg_retrace": "entryretrace", "fvg_bar": "entrybar"}
 _ENTRY_MODE_FROM_TOKEN = {v: k for k, v in _ENTRY_MODE_TOKEN.items()}
+# suffix token for each non-default tp_mode ("2R" is the default -> no token; any other
+# fixed-R mode encodes as "tpr"). W15-a1: "dol_r" (capped DoL, "dol_cap" alias) -> "tpdolr".
+_TP_MODE_TOKEN = {"dol": "tpdol", "dol_r": "tpdolr", "dol_cap": "tpdolr"}
+# tp_mode values that take the DoL branch in triple_barrier_label, and the capped subset
+_DOL_MODES = ("dol", "dol_r", "dol_cap")
+_DOL_CAP_MODES = ("dol_r", "dol_cap")
+TP_MODES = ("2R", "dol", "dol_r")  # accepted tp_mode values (BarrierConfig.tp_mode)
 
 
 @dataclass(frozen=True)
@@ -101,7 +118,9 @@ def suffix_for_spec(spec: VariantSpec, cfg: Config, base_window: int) -> str:
     if spec.sl_mode is not None and spec.sl_mode != cfg.barrier.sl_mode:
         tokens.append("slsweep" if spec.sl_mode == "sweep_extreme" else "slatr")
     if spec.tp_mode is not None and spec.tp_mode != cfg.barrier.tp_mode:
-        tokens.append("tpdol" if spec.tp_mode == "dol" else "tpr")
+        if spec.tp_mode not in _TP_MODE_TOKEN and spec.tp_mode != "2R":
+            raise ValueError(f"unknown tp_mode {spec.tp_mode!r}")
+        tokens.append(_TP_MODE_TOKEN.get(spec.tp_mode, "tpr"))
     if spec.label_mode is not None and spec.label_mode != cfg.barrier.label_mode:
         if spec.label_mode not in _LABEL_MODE_TOKEN:
             raise ValueError(f"unknown label_mode {spec.label_mode!r}")
@@ -140,6 +159,8 @@ def variant_spec(suffix: str, cfg: Config, base_window: int) -> VariantSpec:
             rest = token[2:]
             if rest == "dol":
                 tp_mode = "dol"
+            elif rest == "dolr":  # W15-a1: capped DoL ("dol_r" / "dol_cap" alias)
+                tp_mode = "dol_r"
             elif rest.lower() == "r":
                 tp_mode = "2R"
             elif rest.isdigit():
@@ -328,8 +349,11 @@ def triple_barrier_label(
     event bar. SL per ``cfg.sl_mode`` ("atr": entry -/+ sl_atr_mult*ATR; "sweep_extreme":
     the swept extreme at the sweep bar). TP per ``cfg.tp_mode`` ("2R": entry +/- tp_r*risk;
     "dol": opposing draw-on-liquidity level at the entry bar, falling back to 2R when no
-    DoL exists on that side). Vertical barrier = ``cfg.vertical_bars`` bars after entry.
-    Only bars strictly after the entry bar are used (no lookahead).
+    DoL exists on that side; "dol_r"/"dol_cap" (W15-a1): the DoL level capped at
+    tp_r*risk — ``tp_source="dol_r"`` and ``ret_R = tp_r`` exactly when the cap binds,
+    else ``tp_source="dol"`` with ``ret_R = dist/risk``). Vertical barrier =
+    ``cfg.vertical_bars`` bars after entry. Only bars strictly after the entry bar are
+    used (no lookahead).
 
     Returns a frame indexed by event (entry) time with: direction, label (1 win / -1 loss /
     0 vertical), ret_R, mfe_R, mae_R, bars_held, exit_time, entry_price, killzone,
@@ -346,6 +370,11 @@ def triple_barrier_label(
     cfg = cfg or BarrierConfig()
     if cfg.label_mode not in LABEL_MODES:
         raise ValueError(f"unknown label_mode {cfg.label_mode!r} (expected one of {LABEL_MODES})")
+    if cfg.tp_mode not in (*TP_MODES, "dol_cap"):
+        raise ValueError(
+            f"unknown tp_mode {cfg.tp_mode!r} (expected one of {TP_MODES} or the "
+            "'dol_cap' alias of 'dol_r')"
+        )
     high = df["High"].to_numpy()
     low = df["Low"].to_numpy()
     close = df["Close"].to_numpy()
@@ -382,7 +411,8 @@ def triple_barrier_label(
         # --- TP ---
         tp_source = "2R"
         tp_price = None
-        if cfg.tp_mode == "dol":
+        dol_capped = False
+        if cfg.tp_mode in _DOL_MODES:
             level = None
             if direction == 1 and dol_buy is not None:
                 level = dol_buy[i]
@@ -393,8 +423,18 @@ def triple_barrier_label(
                 and not np.isnan(level)
                 and ((level > entry) if direction == 1 else (level < entry))
             ):
-                tp_price = float(level)
-                tp_source = "dol"
+                if cfg.tp_mode in _DOL_CAP_MODES:
+                    # W15-a1 dol_r ("dol_cap"): cap the DoL distance at tp_r * risk —
+                    # tp_price = clip(level, entry +/- tp_r*risk); entry-time DoL level and
+                    # entry-time risk only, no post-entry information (ADR-0009).
+                    cap = entry + cfg.tp_r * risk if direction == 1 else entry - cfg.tp_r * risk
+                    if (direction == 1 and level > cap) or (direction == -1 and level < cap):
+                        tp_price, tp_source, dol_capped = cap, "dol_r", True
+                    else:
+                        tp_price, tp_source = float(level), "dol"
+                else:
+                    tp_price = float(level)
+                    tp_source = "dol"
             else:
                 tp_source = "2R_fallback"  # no opposing DoL on that side -> fixed 2R
         if tp_price is None:
@@ -414,6 +454,13 @@ def triple_barrier_label(
                 label, held = 1, j - i
                 if tp_source == "dol":
                     ret_R = (tp - entry) / risk if direction == 1 else (entry - tp) / risk
+                elif tp_source == "dol_r":
+                    # W15-a1: capped DoL -> ret_R is exactly tp_r; uncapped -> dist/risk
+                    ret_R = (
+                        cfg.tp_r
+                        if dol_capped
+                        else ((tp - entry) / risk if direction == 1 else (entry - tp) / risk)
+                    )
                 else:
                     ret_R = cfg.tp_r  # exact 2R (or configured R-multiple)
                 break
@@ -467,7 +514,8 @@ def variant_suffix_meta(suffix: str, cfg: Config, base_window: int) -> tuple[int
     Kept for backward compatibility; the full decode (all W9-B axes) is
     ``variant_spec``. Grammar (tokens joined by ``_``, any subset):
     ``w<w>`` window, ``v<v>`` vertical, ``tp<r*10>`` tp_r, ``slsweep|slatr`` sl_mode,
-    ``tpdol|tpr`` tp_mode, ``labhit|labret|labmfe`` label_mode, ``entrybar|entryretrace``
+    ``tpdol|tpdolr|tpr`` tp_mode ("dol" | "dol_r" capped-DoL W15-a1 | fixed-R),
+    ``labhit|labret|labmfe`` label_mode, ``entrybar|entryretrace``
     entry_mode, ``sep<n>`` min_separation, or a standalone ``SB_<killzone>``.
     """
     spec = variant_spec(suffix, cfg, base_window)

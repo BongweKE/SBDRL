@@ -594,3 +594,293 @@ def test_future_mutation_no_lookahead_week5_layer():
     b = base[feat_cols].iloc[: T + 1]
     a = after[feat_cols].iloc[: T + 1]
     pd.testing.assert_frame_equal(b, a, check_dtype=False)
+
+
+# ---------------------------------------------------------------------------
+# W15-a4 (docs/plans/W15.md §7, item f): top-5 causal microstructure features.
+# Known answers per group + future-mutation leak tests (volume ON and OFF —
+# the SPX CFD Volume=0 case auto-skips the volume-based ones).
+# ---------------------------------------------------------------------------
+
+from sbdrl.features.microstructure import session_segments  # noqa: E402
+from sbdrl.features.temporal import add_overnight_features  # noqa: E402
+
+W15_ALWAYS_ON = [
+    "vwap_session_dev_atr",
+    "parkinson_vol_20",
+    "gk_vol_20",
+    "ret_skew_60",
+    "ret_kurt_60",
+]
+W15_VOLUME_ONLY = ["poc_dist_atr", "vol_pctile_session", "ofi_slope_20", "signed_vol_20"]
+W15_OVERNIGHT = [
+    "prev_sess_high",
+    "prev_sess_low",
+    "prev_sess_close",
+    "overnight_range_atr",
+    "gap_open_atr",
+    "dist_onh_atr",
+    "dist_onl_atr",
+]
+
+
+def _two_day_frame(vol=10.0, n_day=60):
+    """Two UTC days of 60 flat-ish bars each (session fallback = UTC date)."""
+    idx = pd.DatetimeIndex(
+        list(pd.date_range("2023-01-03 14:00", periods=n_day, freq="1min", tz="UTC"))
+        + list(pd.date_range("2023-01-04 14:00", periods=n_day, freq="1min", tz="UTC"))
+    )
+    rows = []
+    price = 100.0
+    for i in range(2 * n_day):
+        o = price
+        h = price + 0.5
+        l = price - 0.5
+        c = price + 0.1
+        rows.append([o, h, l, c, vol(i) if callable(vol) else vol])
+        price += 0.05 if i < n_day - 1 else -3.0
+    return pd.DataFrame(rows, index=idx, columns=["Open", "High", "Low", "Close", "Volume"]).astype(
+        float
+    )
+
+
+def test_w15_new_columns_present_volume_on_and_gated_off():
+    df = _ohlc(n=120, seed=5)  # Volume=10 -> "auto" turns the volume block ON
+    out = add_microstructure_features(df)
+    assert all(c in out.columns for c in W15_ALWAYS_ON + W15_VOLUME_ONLY)
+    # SPX CFD case: Volume=0 -> volume-based ones auto-skip, price-based ones stay
+    out0 = add_microstructure_features(df.assign(Volume=0.0))
+    assert all(c not in out0.columns for c in W15_VOLUME_ONLY + ["illiq_amihud", "ofi", "vwap_dev"])
+    assert all(c in out0.columns for c in W15_ALWAYS_ON)
+    # and through the pipeline (session flags + ATR present there)
+    from sbdrl.config import Config
+    from sbdrl.pipeline import build_features
+
+    feats = build_features(
+        _ohlc(n=300, seed=21), Config(), news_events=pd.DataFrame(columns=["news"])
+    )
+    assert all(c in feats.columns for c in W15_ALWAYS_ON + W15_VOLUME_ONLY + W15_OVERNIGHT)
+    feats0 = build_features(
+        _ohlc(n=300, seed=21).assign(Volume=0.0),
+        Config(),
+        news_events=pd.DataFrame(columns=["news"]),
+    )
+    assert all(c in feats0.columns for c in W15_ALWAYS_ON + W15_OVERNIGHT)
+    assert all(c not in feats0.columns for c in W15_VOLUME_ONLY)
+
+
+def test_w15_parkinson_gk_known_answer():
+    # flat bars: constant H=101, L=99, C=O=100 -> hl = ln(101/99), co = 0
+    n = 30
+    df = _df([[100.0, 101.0, 99.0, 100.0, 10]] * n)
+    out = add_microstructure_features(df)
+    hl = np.log(101.0 / 99.0)
+    expected_park = np.sqrt(hl**2 / (4.0 * np.log(2.0)))
+    expected_gk = np.sqrt(0.5 * hl**2)  # co=0 -> RS term vanishes
+    assert np.isclose(out["parkinson_vol_20"].iloc[-1], expected_park)
+    assert np.isclose(out["gk_vol_20"].iloc[-1], expected_gk)
+    assert np.isnan(out["parkinson_vol_20"].iloc[18])  # needs 20 bars
+    assert np.isfinite(out["parkinson_vol_20"].iloc[19])
+
+
+def test_w15_session_vwap_reset_and_weighting():
+    # two UTC days; session VWAP resets at the day boundary (date fallback)
+    df = _two_day_frame()
+    out = add_microstructure_features(df)  # volume on
+    i = 60  # first bar of day 2
+    tp = (df["High"].iloc[i] + df["Low"].iloc[i] + df["Close"].iloc[i]) / 3
+    # first bar of a session: session VWAP == that bar's typical price (volume-weighted
+    # with a single bar = tp) -> dev = (close - tp)/ATR
+    assert np.isclose(
+        out["vwap_session_dev_atr"].iloc[i], (df["Close"].iloc[i] - tp) / out["ATR"].iloc[i]
+    )
+    # volume weighting: bar 0 has volume 1, bar 1 volume 3 -> session VWAP at bar j is
+    # volume-weighted, NOT the equal-weight typical-price mean used by the Volume=0
+    # fallback (check at a bar past the ATR warm-up so the _atr normalization is finite)
+    n = 25
+    idx = pd.date_range("2023-01-03 14:00", periods=n, freq="1min", tz="UTC")
+    rows = [[100.0, 100.5, 99.5, 100.1, 1.0], [100.1, 100.6, 99.6, 100.2, 3.0]] + [
+        [100.2 + 0.01 * j, 100.7 + 0.01 * j, 99.7 + 0.01 * j, 100.3 + 0.01 * j, 1.0]
+        for j in range(n - 2)
+    ]
+    dfv = pd.DataFrame(rows, index=idx, columns=["Open", "High", "Low", "Close", "Volume"]).astype(
+        float
+    )
+    outv = add_microstructure_features(dfv)
+    out0 = add_microstructure_features(dfv.assign(Volume=0.0))
+    j = 20
+    tp = (dfv["High"] + dfv["Low"] + dfv["Close"]) / 3
+    svwap_vol = float((tp * dfv["Volume"]).cumsum().iloc[j] / dfv["Volume"].cumsum().iloc[j])
+    svwap_tp = float(tp.cumsum().iloc[j] / (j + 1))
+    assert np.isclose(
+        outv["vwap_session_dev_atr"].iloc[j],
+        (dfv["Close"].iloc[j] - svwap_vol) / outv["ATR"].iloc[j],
+    )
+    assert np.isclose(
+        out0["vwap_session_dev_atr"].iloc[j],
+        (dfv["Close"].iloc[j] - svwap_tp) / out0["ATR"].iloc[j],
+    )
+    assert not np.isclose(svwap_vol, svwap_tp)  # the two fallbacks genuinely differ
+
+
+def test_w15_session_segments_flags_and_fallback():
+    # with Session_* flags: a new segment starts when the flag tuple changes
+    df = _ohlc(n=10, seed=1)
+    df["Session_Asian"] = [1] * 4 + [0] * 6
+    df["Session_London"] = [0] * 4 + [1] * 6
+    df["Session_NY"] = 0
+    seg = session_segments(df)
+    assert seg.iloc[:4].nunique() == 1 and seg.iloc[4:].nunique() == 1
+    assert seg.iloc[4] != seg.iloc[3]  # reset at the flag change
+    # fallback without flags: UTC date
+    seg2 = session_segments(_two_day_frame())
+    assert seg2.iloc[0] != seg2.iloc[60]
+
+
+def test_w15_poc_argmax_known_answer():
+    # one session (one UTC day), 0.25-pt buckets; heavy volume only in the bucket of
+    # tp = 100.00 (bucket 400); later bars sit in bucket 401 (tp = 100.30)
+    n = 25
+    idx = pd.date_range("2023-01-03 14:00", periods=n, freq="1min", tz="UTC")
+    rows = []
+    vols = [5.0, 50.0] + [1.0] * (n - 2)
+    for j in range(n):
+        if j < 2:
+            h, l, c = 100.1, 99.9, 100.0  # tp = 100.0 -> bucket 400
+        else:
+            h, l, c = 100.4, 100.2, 100.3  # tp = 100.3 -> bucket 401
+        rows.append([c, h, l, c, vols[j]])
+    df = pd.DataFrame(rows, index=idx, columns=["Open", "High", "Low", "Close", "Volume"]).astype(
+        float
+    )
+    out = add_microstructure_features(df)
+    # from bar 1 on, bucket 400 cum volume (55) dominates bucket 401 (j-1 bars x 1)
+    # -> session POC = 100.0; check at bars past the ATR warm-up
+    for j in range(20, n):
+        assert np.isclose(
+            out["poc_dist_atr"].iloc[j], (df["Close"].iloc[j] - 100.0) / out["ATR"].iloc[j]
+        )
+    # bar 0: POC = own bucket (cum vol 5 > 0) -> raw dist 0 (ATR NaN there, so check via
+    # the un-normalized distance: close == POC price)
+    assert df["Close"].iloc[0] == 100.0
+
+
+def test_w15_vol_pctile_causal_known_answer():
+    # strictly increasing volume within one session -> expanding rank pct = (k)/n
+    n = 5
+    idx = pd.date_range("2023-01-03 14:00", periods=n, freq="1min", tz="UTC")
+    rows = [[100.0, 100.5, 99.5, 100.1, float(j + 1)] for j in range(n)]
+    df = pd.DataFrame(rows, index=idx, columns=["Open", "High", "Low", "Close", "Volume"]).astype(
+        float
+    )
+    out = add_microstructure_features(df)
+    pct = out["vol_pctile_session"].to_numpy()
+    assert np.allclose(pct, [(j + 1) / (j + 1) for j in range(n)])  # each new max -> 1.0
+    # a DECREASING volume series: bar j pctile = 1/(j+1)
+    rows2 = [[100.0, 100.5, 99.5, 100.1, float(n - j)] for j in range(n)]
+    df2 = pd.DataFrame(rows2, index=idx, columns=["Open", "High", "Low", "Close", "Volume"]).astype(
+        float
+    )
+    out2 = add_microstructure_features(df2)
+    assert np.allclose(out2["vol_pctile_session"].to_numpy(), [1.0 / (j + 1) for j in range(n)])
+
+
+def test_w15_ofi_slope_and_signed_vol_known_answer():
+    # rising prices (ret_1 > 0, close > open) with constant volume -> ofi == 1 ->
+    # ofi_slope_20 == 0 and signed_vol_20 == 1 (n=40 so the 20-bar windows are warm)
+    n = 40
+    idx = pd.date_range("2023-01-03 14:00", periods=n, freq="1min", tz="UTC")
+    rows = []
+    price = 100.0
+    for _j in range(n):
+        o = price
+        h = price + 0.6
+        l = price - 0.5
+        c = price + 0.4  # close > open AND ret_1 > 0
+        rows.append([o, h, l, c, 10.0])
+        price += 0.01
+    df = pd.DataFrame(rows, index=idx, columns=["Open", "High", "Low", "Close", "Volume"]).astype(
+        float
+    )
+    out = add_microstructure_features(df)
+    assert np.isclose(out["ofi"].iloc[-1], 1.0)
+    assert np.isclose(out["ofi_slope_20"].iloc[-1], 0.0)
+    assert np.isclose(out["signed_vol_20"].iloc[-1], 1.0)
+    # flip the last 10 bars to down bars (ret_1 < 0, close < open): ofi drops, slope < 0
+    df2 = df.copy()
+    for j in range(n - 10, n):
+        df2.loc[df2.index[j], ["Open", "Close"]] = [
+            df2["Close"].iloc[j - 1] + 0.1,
+            df2["Close"].iloc[j - 1] - 0.1,
+        ]
+    out2 = add_microstructure_features(df2)
+    assert out2["ofi_slope_20"].iloc[-1] < 0
+    assert out2["signed_vol_20"].iloc[-1] < 1.0
+
+
+def test_w15_overnight_features_known_answer():
+    df = _two_day_frame()
+    out = add_microstructure_features(df)
+    out = add_overnight_features(out)
+    assert all(c in out.columns for c in W15_OVERNIGHT)
+    # first bar of day 2 sees day 1's completed aggregates
+    i = 60
+    assert np.isclose(out["prev_sess_high"].iloc[i], df["High"].iloc[:60].max())
+    assert np.isclose(out["prev_sess_low"].iloc[i], df["Low"].iloc[:60].min())
+    assert np.isclose(out["prev_sess_close"].iloc[i], df["Close"].iloc[59])
+    assert np.isclose(
+        out["overnight_range_atr"].iloc[i],
+        (df["High"].iloc[:60].max() - df["Low"].iloc[:60].min()) / out["ATR"].iloc[i],
+    )
+    assert np.isclose(
+        out["gap_open_atr"].iloc[i],
+        (df["Open"].iloc[i] - df["Close"].iloc[59]) / out["ATR"].iloc[i],
+    )
+    assert np.isclose(
+        out["dist_onh_atr"].iloc[i],
+        (out["prev_sess_high"].iloc[i] - df["Close"].iloc[i]) / out["ATR"].iloc[i],
+    )
+    assert np.isclose(
+        out["dist_onl_atr"].iloc[i],
+        (df["Close"].iloc[i] - out["prev_sess_low"].iloc[i]) / out["ATR"].iloc[i],
+    )
+    # first bar of the frame has no previous session -> NaN
+    assert np.isnan(out["overnight_range_atr"].iloc[0]) and np.isnan(out["gap_open_atr"].iloc[0])
+    # same bar within day 1: previous session is NaN (no segment before)
+    assert np.isnan(out["prev_sess_high"].iloc[30])
+
+
+def test_w15_new_features_future_mutation_no_lookahead():
+    # Leak test over pipeline.build_features for the W15-a4 columns, volume ON (the
+    # week-5 leak test above already covers volume-on through build_features; this one
+    # also covers the SPX Volume=0 case where the volume block is auto-skipped) and a
+    # flag-segmented frame: mutate all OHLC after T; every feature at bars <= T must be
+    # bit-identical.
+    from sbdrl.config import Config
+    from sbdrl.pipeline import build_features
+
+    for vol_zero in (False, True):
+        df = _ohlc(n=300, seed=13, drift=0.003)
+        if vol_zero:
+            df["Volume"] = 0.0
+        cfg = Config()
+        news = pd.DataFrame(columns=["news"])
+        base = build_features(df, cfg, news_events=news)
+        T = 200
+        mutated = df.copy()
+        rng = np.random.default_rng(7)
+        for col in ["Open", "High", "Low", "Close"]:
+            mutated.loc[mutated.index[T + 1 :], col] = mutated.loc[
+                mutated.index[T + 1 :], col
+            ] + rng.normal(0, 2.0, len(mutated.index[T + 1 :]))
+        after = build_features(mutated, cfg, news_events=news)
+        feat_cols = [c for c in base.columns if c not in df.columns]
+        w15 = [c for c in feat_cols if c in (W15_ALWAYS_ON + W15_VOLUME_ONLY + W15_OVERNIGHT)]
+        assert w15  # the new columns are exercised in this run
+        b = base[w15].iloc[: T + 1]
+        a = after[w15].iloc[: T + 1]
+        pd.testing.assert_frame_equal(b, a, check_dtype=False)
+        # and the whole feature frame is still leak-free
+        pd.testing.assert_frame_equal(
+            base[feat_cols].iloc[: T + 1], after[feat_cols].iloc[: T + 1], check_dtype=False
+        )

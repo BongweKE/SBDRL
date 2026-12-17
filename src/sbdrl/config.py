@@ -204,6 +204,8 @@ class VariantCombo:
     ``tp_mode="R"`` is accepted as an alias of the default fixed-R mode ``"2R"`` (normalized
     in ``__post_init__``) so a combo written with the short form still encodes without a
     suffix token and round-trips through ``labels.suffix_for_spec`` / ``variant_spec``.
+    ``tp_mode="dol_cap"`` is accepted as an alias of the W15 capped-DoL mode ``"dol_r"``
+    (TP = min(DoL, tp_r*R); both encode to the ``tpdolr`` suffix token).
     """
 
     window: int | None = None  # confluence window (None = ConfluenceConfig.window)
@@ -218,6 +220,8 @@ class VariantCombo:
     def __post_init__(self) -> None:
         if self.tp_mode == "R":  # alias for the default fixed-R TP mode "2R"
             object.__setattr__(self, "tp_mode", "2R")
+        if self.tp_mode == "dol_cap":  # W15-a1 alias for the capped-DoL mode "dol_r"
+            object.__setattr__(self, "tp_mode", "dol_r")
 
 
 @dataclass(frozen=True)
@@ -275,10 +279,16 @@ class VariantsConfig:
     verticals: tuple[int, ...] = (60, 30, 20)  # barrier horizons to label (60 = default)
     combos: tuple[tuple[int, int], ...] = ((45, 30),)  # (window, vertical) cross combos
     killzone_window: int = 45  # confluence window for the per-killzone label files
-    # W9-B barrier/label axis value sets (ROUND11 diagnosis item 1):
-    tp_rs: tuple[float, ...] = (2.0, 1.5, 3.0)  # TP multiples in R (2.0 = default)
+    # W9-B barrier/label axis value sets (ROUND11 diagnosis item 1); W15-a1 adds tp_r=1.0
+    # and the capped-DoL TP mode "dol_r" (TP = min(DoL, tp_r*R); "dol_cap" is an alias,
+    # normalized to "dol_r" — see labels.py):
+    tp_rs: tuple[float, ...] = (1.0, 1.5, 2.0, 3.0)  # TP multiples in R (2.0 = default)
     sl_modes: tuple[str, ...] = ("atr", "sweep_extreme")  # "atr" = default
-    tp_modes: tuple[str, ...] = ("2R", "dol")  # "2R" (fixed R) = default, "dol" = DoL
+    tp_modes: tuple[str, ...] = (
+        "2R",
+        "dol",
+        "dol_r",
+    )  # "2R" (fixed R) = default, "dol" = DoL, "dol_r" = DoL capped at tp_r*R
     label_modes: tuple[str, ...] = ("hit", "sign_ret_R", "mfe_sign")  # "hit" = default
     # W9-B entry / separation axes:
     entry_modes: tuple[str, ...] = ("fvg_retrace", "fvg_bar")  # "fvg_retrace" = default
@@ -290,6 +300,12 @@ class VariantsConfig:
     # at the default w30) — plus min_separation 5 at w45/w60 for denser event sets.
     # Resulting suffixes: w45_slsweep_tpdol, w45_slsweep, w45_tpdol, w60_slsweep_tpdol,
     # w45_sep5, w60_sep5 (all decodable via labels.variant_spec / suffix_for_spec).
+    # W15-a1 (docs/plans/W15.md §2) appends the 10 new TP:SL-sweep cells of the 12-cell
+    # matrix: tp_r {1.0, 1.5, 2.0} x window {45, 60} x exit {slsweep+fixed-R, slsweep+dol_r}
+    # (w45_slsweep and w60_slsweep_tpdol already exist from W11) — suffixes
+    # w45_tp10_slsweep, w45_tp15_slsweep, w45_tp10_slsweep_tpdolr, w45_tp15_slsweep_tpdolr,
+    # w45_slsweep_tpdolr, w60_tp10_slsweep, w60_tp15_slsweep, w60_slsweep,
+    # w60_tp10_slsweep_tpdolr, w60_tp15_slsweep_tpdolr, w60_slsweep_tpdolr.
     # Emitted only when every axis a combo overrides is enabled (labels._variant_specs),
     # so the default all-flags-off run is unchanged: only labels_<symbol>.parquet.
     extra_combos: tuple[VariantCombo, ...] = (
@@ -299,6 +315,38 @@ class VariantsConfig:
         VariantCombo(window=60, sl_mode="sweep_extreme", tp_mode="dol"),  # w60_slsweep_tpdol
         VariantCombo(window=45, min_separation=5),  # w45_sep5
         VariantCombo(window=60, min_separation=5),  # w60_sep5
+        # W15-a1 TP:SL sweep cells (docs/plans/W15.md §2 label matrix, 10 new of 12):
+        VariantCombo(
+            window=45, tp_r=1.0, sl_mode="sweep_extreme", tp_mode="2R"
+        ),  # w45_tp10_slsweep
+        VariantCombo(
+            window=45, tp_r=1.5, sl_mode="sweep_extreme", tp_mode="2R"
+        ),  # w45_tp15_slsweep
+        VariantCombo(
+            window=45, tp_r=1.0, sl_mode="sweep_extreme", tp_mode="dol_r"
+        ),  # w45_tp10_slsweep_tpdolr
+        VariantCombo(
+            window=45, tp_r=1.5, sl_mode="sweep_extreme", tp_mode="dol_r"
+        ),  # w45_tp15_slsweep_tpdolr
+        VariantCombo(
+            window=45, tp_r=2.0, sl_mode="sweep_extreme", tp_mode="dol_r"
+        ),  # w45_slsweep_tpdolr
+        VariantCombo(
+            window=60, tp_r=1.0, sl_mode="sweep_extreme", tp_mode="2R"
+        ),  # w60_tp10_slsweep
+        VariantCombo(
+            window=60, tp_r=1.5, sl_mode="sweep_extreme", tp_mode="2R"
+        ),  # w60_tp15_slsweep
+        VariantCombo(window=60, tp_r=2.0, sl_mode="sweep_extreme", tp_mode="2R"),  # w60_slsweep
+        VariantCombo(
+            window=60, tp_r=1.0, sl_mode="sweep_extreme", tp_mode="dol_r"
+        ),  # w60_tp10_slsweep_tpdolr
+        VariantCombo(
+            window=60, tp_r=1.5, sl_mode="sweep_extreme", tp_mode="dol_r"
+        ),  # w60_tp15_slsweep_tpdolr
+        VariantCombo(
+            window=60, tp_r=2.0, sl_mode="sweep_extreme", tp_mode="dol_r"
+        ),  # w60_slsweep_tpdolr
     )
     enable_window_variants: bool = False  # write labels_w<w>.parquet for w != default window
     enable_vertical_variants: bool = False  # write labels_v<v>.parquet for v != default vertical

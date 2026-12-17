@@ -61,6 +61,44 @@ def add_fracdiff_returns(df: pd.DataFrame, window: int = 250, d: float = 0.4) ->
     return df
 
 
+def add_overnight_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Overnight range / gap in ATR units vs the PREVIOUS session (W15-a4, item 3).
+
+    Previous-session high/low/close come from segment-level aggregates shifted by one
+    segment (``session_segments`` from microstructure.py — Session_Asian/London/NY
+    flags, fallback UTC date), so at bar t only COMPLETED prior segments contribute —
+    strictly causal. Emits ``prev_sess_high/low/close`` (raw levels — add to
+    ``train.DROP_COLS``) plus the scale-free ``overnight_range_atr``,
+    ``gap_open_atr = (open - prev_sess_close)/ATR``, ``dist_onh_atr`` (distance to the
+    overnight high) and ``dist_onl_atr`` (distance to the overnight low). When no ATR
+    column is present the raw-point versions are emitted instead.
+    """
+    from sbdrl.features.microstructure import session_segments
+
+    df = df.copy()
+    seg = session_segments(df)
+    h, l, c, o = df["High"], df["Low"], df["Close"], df["Open"]
+    # segment-level aggregates, then shifted by ONE segment = previous (completed) session
+    prev_h = h.groupby(seg).max().shift(1)
+    prev_l = l.groupby(seg).min().shift(1)
+    prev_c = c.groupby(seg).last().shift(1)
+    df["prev_sess_high"] = seg.map(prev_h)
+    df["prev_sess_low"] = seg.map(prev_l)
+    df["prev_sess_close"] = seg.map(prev_c)
+    if "ATR" in df.columns:
+        atr = df["ATR"].replace(0, np.nan)
+        df["overnight_range_atr"] = (df["prev_sess_high"] - df["prev_sess_low"]) / atr
+        df["gap_open_atr"] = (o - df["prev_sess_close"]) / atr
+        df["dist_onh_atr"] = (df["prev_sess_high"] - c) / atr
+        df["dist_onl_atr"] = (c - df["prev_sess_low"]) / atr
+    else:
+        df["overnight_range_atr"] = df["prev_sess_high"] - df["prev_sess_low"]
+        df["gap_open_atr"] = o - df["prev_sess_close"]
+        df["dist_onh_atr"] = df["prev_sess_high"] - c
+        df["dist_onl_atr"] = c - df["prev_sess_low"]
+    return df
+
+
 def _ffd_weights(d: float, window: int) -> np.ndarray:
     """FFD weights w[0]=1, w[k] = -w[k-1]*(d-k+1)/k. w[0] loads the CURRENT bar and the
     weights decay into the past (|w[k]| decreasing for 0 < d < 1)."""

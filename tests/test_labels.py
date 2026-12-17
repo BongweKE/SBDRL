@@ -225,6 +225,113 @@ def test_label_tp_dol_fallback_when_no_dol():
     assert lab.iloc[0]["tp_source"] == "2R_fallback"
 
 
+# ---- W15-a1 (docs/plans/W15.md §2): tp_mode "dol_r" / "dol_cap" — TP at the opposing DoL
+# capped at tp_r*R (tp_price = clip(level, entry +/- tp_r*risk)); capped -> tp_source
+# "dol_r" and ret_R == tp_r exactly; nearer DoL -> tp_source "dol" with ret_R = dist/risk.
+# Cap uses only the entry-time DoL level and entry-time risk (ADR-0009, no lookahead). ----
+
+
+def _dol_frame(df, level_buy=np.nan, level_sell=np.nan, at=5):
+    return pd.DataFrame(
+        {
+            "dol_buy": np.where(df.index == df.index[at], level_buy, np.nan),
+            "dol_sell": np.where(df.index == df.index[at], level_sell, np.nan),
+        },
+        index=df.index,
+    )
+
+
+def test_label_tp_dol_r_capped_known_answer():
+    # Bull event at bar 5; ATR 0.6 -> risk 0.6; tp_r=1.0 -> cap = entry + 0.6.
+    # DoL at entry + 4.0 (beyond the cap) -> capped: tp_source "dol_r", ret_R == 1.0 exactly.
+    df = _mk(n=40)
+    events = pd.DataFrame({"direction": [1]}, index=[df.index[5]])
+    entry = df["Close"].iloc[5]
+    dol = _dol_frame(df, level_buy=entry + 4.0)
+    cfg = BarrierConfig(tp_r=1.0, sl_atr_mult=1.0, vertical_bars=30, tp_mode="dol_r")
+    df.loc[df.index[10], "High"] = entry + 4.5  # pierce the DoL (and the cap)
+    lab = triple_barrier_label(df, events, df["ATR"], cfg, dol=dol)
+    row = lab.iloc[0]
+    assert row["tp_source"] == "dol_r"
+    assert row["label"] == 1
+    assert row["ret_R"] == 1.0  # EXACTLY tp_r when capped (not 4.0/0.6)
+
+
+def test_label_tp_dol_r_uncapped_keeps_dol_ret():
+    # DoL at entry + 0.3 (< cap entry + 0.6) -> uncapped: tp_source "dol", ret_R = 0.3/0.6.
+    df = _mk(n=40)
+    events = pd.DataFrame({"direction": [1]}, index=[df.index[5]])
+    entry = df["Close"].iloc[5]
+    dol = _dol_frame(df, level_buy=entry + 0.3)
+    cfg = BarrierConfig(tp_r=1.0, sl_atr_mult=1.0, vertical_bars=30, tp_mode="dol_r")
+    df.loc[df.index[10], "High"] = entry + 0.35
+    lab = triple_barrier_label(df, events, df["ATR"], cfg, dol=dol)
+    row = lab.iloc[0]
+    assert row["tp_source"] == "dol"
+    assert row["label"] == 1
+    assert np.isclose(row["ret_R"], 0.3 / 0.6)
+
+
+def test_label_tp_dol_r_bearish_capped():
+    # Bear event (direction -1): cap = entry - tp_r*risk; DoL below the cap -> capped.
+    # Post-entry highs are pinned below the SL so the TP is what gets hit.
+    df = _mk(n=40)
+    events = pd.DataFrame({"direction": [-1]}, index=[df.index[5]])
+    entry = df["Close"].iloc[5]
+    df.loc[df.index[6:], "High"] = entry + 0.1  # SL at entry+0.6 never touched
+    dol = _dol_frame(df, level_sell=entry - 4.0)
+    cfg = BarrierConfig(tp_r=2.0, sl_atr_mult=1.0, vertical_bars=30, tp_mode="dol_r")
+    df.loc[df.index[10], "Low"] = entry - 4.5  # pierce the sell-side DoL (cap = entry-1.2)
+    lab = triple_barrier_label(df, events, df["ATR"], cfg, dol=dol)
+    row = lab.iloc[0]
+    assert row["tp_source"] == "dol_r"
+    assert row["label"] == 1
+    assert row["ret_R"] == 2.0  # exactly tp_r
+
+
+def test_label_tp_dol_r_fallback_and_alias():
+    # No DoL on the correct side -> 2R_fallback (same as "dol"), ret_R == tp_r on TP hit.
+    df = _mk(n=40)
+    events = pd.DataFrame({"direction": [1]}, index=[df.index[5]])
+    entry = df["Close"].iloc[5]
+    dol = _dol_frame(df)  # all NaN
+    cfg = BarrierConfig(tp_r=1.5, sl_atr_mult=1.0, vertical_bars=30, tp_mode="dol_r")
+    df.loc[df.index[10], "High"] = entry + 1.5 * 0.6 + 0.01  # pierce the 1.5R fallback TP
+    lab = triple_barrier_label(df, events, df["ATR"], cfg, dol=dol)
+    assert lab.iloc[0]["tp_source"] == "2R_fallback"
+    assert lab.iloc[0]["label"] == 1 and lab.iloc[0]["ret_R"] == 1.5
+    # "dol_cap" is an alias of "dol_r": identical labels
+    df2 = _mk(n=40)
+    dol2 = _dol_frame(df2, level_buy=entry + 4.0)
+    df2.loc[df2.index[10], "High"] = entry + 4.5
+    lab_cap = triple_barrier_label(
+        df2, events, df2["ATR"], replace(cfg, tp_mode="dol_cap"), dol=dol2
+    )
+    assert lab_cap.iloc[0]["tp_source"] == "dol_r" and lab_cap.iloc[0]["ret_R"] == 1.5
+    # uncapped "dol" behaviour is byte-unchanged with a far DoL: ret_R = dist/risk
+    lab_dol = triple_barrier_label(df2, events, df2["ATR"], replace(cfg, tp_mode="dol"), dol=dol2)
+    assert lab_dol.iloc[0]["tp_source"] == "dol" and np.isclose(lab_dol.iloc[0]["ret_R"], 4.0 / 0.6)
+    # unknown tp_mode is rejected loudly
+    with pytest.raises(ValueError):
+        triple_barrier_label(df, events, df["ATR"], replace(cfg, tp_mode="bogus"), dol=dol)
+
+
+def test_dol_r_suffix_roundtrip_and_matrix_cells():
+    # "tpdolr" cells encode/decode through suffix_for_spec / variant_spec and the W15-a1
+    # matrix cells (W15_MATRIX_CELLS) are all emitted by the full variant matrix.
+    from sbdrl.labels import _variant_specs
+
+    cfg = Config()
+    for suf in ("tpdolr", "slsweep_tpdolr", "tp10_slsweep_tpdolr", "w45_slsweep_tpdolr"):
+        spec = variant_spec(suf, cfg, 30)
+        assert spec.tp_mode == "dol_r"
+        assert suffix_for_spec(spec, cfg, 30) == suf
+    specs = _variant_specs(_variants_cfg(), 30)
+    assert W15_MATRIX_CELLS <= set(specs)
+    for suf in W15_MATRIX_CELLS:
+        assert suffix_for_spec(variant_spec(suf, cfg, 30), cfg, 30) == suf
+
+
 def test_confluence_events_carry_causal_gap_columns():
     # week-5 layer: events also record bars_sweep_to_mss / bars_mss_to_fvg (known answers
     # from the engineered setup sweep=5, mss=10, fvg=15).
@@ -281,37 +388,78 @@ W11_COMBO_KEYS = {
     "w60_sep5",
 }
 
+# W15-a1 (docs/plans/W15.md §2 label matrix): the 11 NEW TP:SL-sweep cells appended to
+# extra_combos — tp_r {1.0, 1.5, 2.0} x window {45, 60} x exit {slsweep+fixed-R,
+# slsweep+dol_r (capped DoL, "tpdolr" token)} minus the one cell that already exists
+# from W11 (w45_slsweep). Together with w45_slsweep these are the 12 matrix cells:
+#   w45: tp10_slsweep, tp15_slsweep, tp10_slsweep_tpdolr, tp15_slsweep_tpdolr,
+#        slsweep_tpdolr        (+ w45_slsweep from W11)
+#   w60: tp10_slsweep, tp15_slsweep, w60_slsweep, tp10_slsweep_tpdolr,
+#        tp15_slsweep_tpdolr, slsweep_tpdolr
+W15_COMBO_KEYS = {
+    "w45_tp10_slsweep",
+    "w45_tp15_slsweep",
+    "w45_tp10_slsweep_tpdolr",
+    "w45_tp15_slsweep_tpdolr",
+    "w45_slsweep_tpdolr",
+    "w60_tp10_slsweep",
+    "w60_tp15_slsweep",
+    "w60_slsweep",
+    "w60_tp10_slsweep_tpdolr",
+    "w60_tp15_slsweep_tpdolr",
+    "w60_slsweep_tpdolr",
+}
+# all 12 W15-a1 matrix cells (incl. the W11-existing w45_slsweep)
+W15_MATRIX_CELLS = W15_COMBO_KEYS | {"w45_slsweep"}
+
 # The full variant matrix with every enable flag on (defaults: window 30, vertical 60,
 # entry fvg_retrace, sep 10, barrier tp_r=2.0 / sl atr / tp 2R, label hit):
-# "" + w{45,60,90} + v{30,20} + w45_v30 + SB_* + 11 barrier cells + labret/labmfe +
-# entrybar + sep5 (W9-B, 25 sets) + the 6 W11 extra_combos = 31 sets.
-ALL_VARIANT_KEYS = {
-    "",
-    "w45",
-    "w60",
-    "w90",
-    "v30",
-    "v20",
-    "w45_v30",
-    "SB_London",
-    "SB_AM",
-    "SB_PM",
-    "tp15",
-    "tp30",
-    "slsweep",
-    "tpdol",
-    "tp15_slsweep",
-    "tp15_tpdol",
-    "tp30_slsweep",
-    "tp30_tpdol",
-    "tp15_slsweep_tpdol",
-    "tp30_slsweep_tpdol",
-    "slsweep_tpdol",
-    "labret",
-    "labmfe",
-    "entrybar",
-    "sep5",
-} | W11_COMBO_KEYS
+# "" + w{45,60,90} + v{30,20} + w45_v30 + SB_* + 23 barrier cells (W9-B 11 + W15-a1
+# tp10 cells x4 + dol_r cells x8) + labret/labmfe + entrybar + sep5 (W9-B, 25 sets)
+# + the 6 W11 extra_combos + the 11 W15-a1 extra_combos = 54 sets.
+ALL_VARIANT_KEYS = (
+    {
+        "",
+        "w45",
+        "w60",
+        "w90",
+        "v30",
+        "v20",
+        "w45_v30",
+        "SB_London",
+        "SB_AM",
+        "SB_PM",
+        "tp10",
+        "tp15",
+        "tp30",
+        "slsweep",
+        "tpdol",
+        "tpdolr",
+        "slsweep_tpdolr",
+        "tp10_slsweep",
+        "tp10_tpdol",
+        "tp10_slsweep_tpdol",
+        "tp10_tpdolr",
+        "tp10_slsweep_tpdolr",
+        "tp15_slsweep",
+        "tp15_tpdol",
+        "tp15_slsweep_tpdol",
+        "tp15_tpdolr",
+        "tp15_slsweep_tpdolr",
+        "tp30_slsweep",
+        "tp30_tpdol",
+        "tp30_slsweep_tpdol",
+        "tp30_tpdolr",
+        "tp30_slsweep_tpdolr",
+        "slsweep_tpdol",
+        "labret",
+        "labmfe",
+        "entrybar",
+        "sep5",
+    }
+    | W11_COMBO_KEYS
+    | W15_COMBO_KEYS
+)
 
 
 def _variants_cfg(**kw) -> Config:
@@ -356,16 +504,18 @@ def test_variants_config_defaults_unchanged():
     assert v.verticals == (60, 30, 20)
     assert v.combos == ((45, 30),)
     assert v.killzone_window == 45
-    assert v.tp_rs == (2.0, 1.5, 3.0)
+    # W15-a1: tp_r 1.0 added; capped-DoL tp_mode "dol_r" added ("dol_cap" alias normalized)
+    assert v.tp_rs == (1.0, 1.5, 2.0, 3.0)
     assert v.sl_modes == ("atr", "sweep_extreme")
-    assert v.tp_modes == ("2R", "dol")
+    assert v.tp_modes == ("2R", "dol", "dol_r")
     assert v.label_modes == ("hit", "sign_ret_R", "mfe_sign")
     assert v.entry_modes == ("fvg_retrace", "fvg_bar")
     assert v.min_separations == (10, 5)
     # W11 default extra_combos (ROUND12_ES): the two winning axes combined — window
     # x barrier cells at w45/w60 + sep5 at w45/w60 (suffixes in W11_COMBO_KEYS below);
-    # tp_mode="R" is normalized to the default fixed-R "2R" by VariantCombo.__post_init__
-    assert v.extra_combos == (
+    # tp_mode="R" is normalized to the default fixed-R "2R" by VariantCombo.__post_init__.
+    # W15-a1 appends the 11 new TP:SL-sweep cells (W15_COMBO_KEYS below).
+    assert v.extra_combos[:6] == (
         VariantCombo(window=45, sl_mode="sweep_extreme", tp_mode="dol"),  # w45_slsweep_tpdol
         VariantCombo(window=45, sl_mode="sweep_extreme", tp_mode="2R"),  # w45_slsweep
         VariantCombo(window=45, sl_mode="atr", tp_mode="dol"),  # w45_tpdol
@@ -373,7 +523,9 @@ def test_variants_config_defaults_unchanged():
         VariantCombo(window=45, min_separation=5),  # w45_sep5
         VariantCombo(window=60, min_separation=5),  # w60_sep5
     )
+    assert len(v.extra_combos) == 17  # 6 W11 + 11 W15-a1 cells
     assert VariantCombo(window=45, tp_mode="R").tp_mode == "2R"  # alias normalization
+    assert VariantCombo(window=60, tp_mode="dol_cap").tp_mode == "dol_r"  # W15-a1 alias
     assert not v.enable_window_variants and not v.enable_vertical_variants
     assert not v.enable_barrier_variants and not v.enable_entry_variants
     assert not v.enable_separation_variants
@@ -394,10 +546,17 @@ def test_variant_suffix_meta_parsing():
     assert variant_suffix_meta("w45_v30", cfg, 30) == (45, 30, None)
     assert variant_suffix_meta("SB_AM", cfg, 30) == (45, 60, "SB_AM")
     # W9-B compound suffixes decode through variant_spec
+    assert variant_spec("tp10", cfg, 30).tp_r == 1.0  # W15-a1
     assert variant_spec("tp15", cfg, 30).tp_r == 1.5
     assert variant_spec("tp30", cfg, 30).tp_r == 3.0
     assert variant_spec("slsweep", cfg, 30).sl_mode == "sweep_extreme"
     assert variant_spec("tpdol", cfg, 30).tp_mode == "dol"
+    # W15-a1: capped-DoL token "tpdolr" decodes to tp_mode "dol_r"
+    assert variant_spec("tpdolr", cfg, 30).tp_mode == "dol_r"
+    assert variant_spec("slsweep_tpdolr", cfg, 30).tp_mode == "dol_r"
+    assert variant_spec("slsweep_tpdolr", cfg, 30).sl_mode == "sweep_extreme"
+    s15 = variant_spec("w60_tp15_slsweep_tpdolr", cfg, 30)
+    assert (s15.window, s15.tp_r, s15.sl_mode, s15.tp_mode) == (60, 1.5, "sweep_extreme", "dol_r")
     assert variant_spec("labret", cfg, 30).label_mode == "sign_ret_R"
     assert variant_spec("labmfe", cfg, 30).label_mode == "mfe_sign"
     assert variant_spec("entrybar", cfg, 30).entry_mode == "fvg_bar"
@@ -425,12 +584,19 @@ def test_variant_suffix_meta_parsing():
         variant_spec("w60_sep5", cfg, 30).window,
         variant_spec("w60_sep5", cfg, 30).min_separation,
     ) == (60, 5)
-    for suf in W11_COMBO_KEYS:
+    for suf in W11_COMBO_KEYS | W15_COMBO_KEYS:
         assert suffix_for_spec(variant_spec(suf, cfg, 30), cfg, 30) == suf  # round-trip
+    # W15-a1: every matrix cell of the 12-cell TP:SL sweep round-trips (incl. tpdolr cells)
+    for suf in W15_MATRIX_CELLS:
+        spec = variant_spec(suf, cfg, 30)
+        assert suffix_for_spec(spec, cfg, 30) == suf
+        assert spec.sl_mode in (None, "sweep_extreme")  # all sweep cells carry slsweep
     with pytest.raises(ValueError):
         variant_suffix_meta("bogus", cfg, 30)
     with pytest.raises(ValueError):
         variant_spec("tp99x", cfg, 30)
+    with pytest.raises(ValueError):
+        variant_spec("tpdolx", cfg, 30)  # unknown tp-mode token
 
 
 def test_variant_suffix_roundtrip_all_matrix_cells():
@@ -485,6 +651,10 @@ def test_variant_label_sets_window_and_vertical_keys():
         assert sets[suf][0].index.equals(sets["w45"][0].index), suf
     for suf in ("w60_slsweep_tpdol", "w60_sep5"):
         assert sets[suf][0].index.equals(sets["w60"][0].index), suf
+    # W15-a1 sweep cells likewise follow their window's event set
+    for suf in W15_COMBO_KEYS:
+        w = "w45" if suf.startswith("w45") else "w60"
+        assert sets[suf][0].index.equals(sets[w][0].index), suf
     # _mk has no SB_* columns -> events carry killzone "" -> per-killzone sets are empty
     for kz in ("SB_London", "SB_AM", "SB_PM"):
         assert len(sets[kz][0]) == 0 and len(sets[kz][1]) == 0
@@ -535,19 +705,24 @@ def test_variant_window_w45_catches_wider_span():
         "w60_sep5",
     ):
         assert len(sets[suf][0]) == 1 and len(sets[suf][1]) == 1, suf
+    # W15-a1 sweep cells (incl. all tpdolr capped-DoL cells) follow their window set
+    for suf in W15_COMBO_KEYS:
+        assert len(sets[suf][0]) == 1 and len(sets[suf][1]) == 1, suf
 
 
 def test_variant_label_sets_future_mutation_no_lookahead():
-    # Leak test for the WHOLE variant matrix (W9-B + W11 combos): mutate all OHLC bars
-    # after T; every variant's events entering <= T must be bit-identical, and every
-    # variant's LABELS whose whole barrier horizon ends at/before T (entry_pos +
-    # vertical <= T) must be bit-identical. Covers ALL 31 suffixes — window/vertical/
-    # combo/killzone sets, the barrier cross (tp_r x sl_mode x tp_mode, incl. the DoL
-    # branch via fixed dol cols), the label modes, the entry-mode set, the
-    # min_separation set and the W11 extra_combos (w45/w60 x barrier + sep5).
+    # Leak test for the WHOLE variant matrix (W9-B + W11 combos + W15-a1 sweep cells):
+    # mutate all OHLC bars after T; every variant's events entering <= T must be
+    # bit-identical, and every variant's LABELS whose whole barrier horizon ends
+    # at/before T (entry_pos + vertical <= T) must be bit-identical. Covers ALL 54
+    # suffixes — window/vertical/combo/killzone sets, the barrier cross (tp_r x sl_mode
+    # x tp_mode, incl. the DoL branch via fixed dol cols AND the W15-a1 capped-DoL
+    # "dol_r" branch: the cap uses only the entry-time DoL level and entry-time risk),
+    # the label modes, the entry-mode set, the min_separation set, the W11 extra_combos
+    # and the 11 W15-a1 extra_combos.
     # (Labels legitimately use post-entry bars — that is the horizon, not lookahead.)
     # n=120 with T=80 so even the v60 horizon of the entry-at-18 event (18+60=78 <= 80)
-    # is fully pre-cut: EVERY suffix gets label-level comparison, incl. all W11 combos.
+    # is fully pre-cut: EVERY suffix gets label-level comparison, incl. all W11 + W15.
     df = _add_bull_setup(_mk_kz(n=120))  # event: sweep 5 < mss 10 < fvg 15, entry (retrace) at 18
     T = 80
     cfg = _variants_cfg()
@@ -582,8 +757,9 @@ def test_variant_label_sets_future_mutation_no_lookahead():
             if len(b_lab_f):
                 label_covered.add(suffix)
     assert n_label_cmp >= 1  # the entry-at-18 event's labels are fully pre-T
-    # ALL new W11 combo suffixes are covered at the LABEL level (vb=60, entry 18, cut 20)
-    assert W11_COMBO_KEYS <= label_covered
+    # ALL combo suffixes (W11 + W15-a1, incl. every tpdolr cell) are covered at the
+    # LABEL level (vb=60, entry 18, cut 20)
+    assert (W11_COMBO_KEYS | W15_COMBO_KEYS) <= label_covered
 
 
 def _expected_variant_files() -> set[str]:
@@ -630,7 +806,9 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     summary = _run(_variants_cfg())
     proc = _paths().processed
     expected_files = _expected_variant_files()
-    assert len(expected_files) == 31
+    assert (
+        len(expected_files) == 54
+    )  # 36 pure-axis + 6 W11 combos + 11 W15-a1 combos + labels.parquet
     for name in expected_files:
         assert (proc / name).exists(), name
     assert summary["n_events"] == 1
@@ -656,7 +834,8 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     v20 = pd.read_parquet(proc / "labels_v20.parquet")
     assert (v20["bars_held"] <= 20).all()
     # compound cells (>= 2 axes overridden): week-7 w45_v30 + the 6 W11 extra_combos
-    assert set(summary["combo_variants"]) == {"w45_v30"} | W11_COMBO_KEYS
+    # + the 11 W15-a1 sweep cells
+    assert set(summary["combo_variants"]) == {"w45_v30"} | W11_COMBO_KEYS | W15_COMBO_KEYS
     cv = summary["combo_variants"]
     combo = cv["w45_v30"]
     assert combo["n_events"] == 1 and combo["confluence_window"] == 45
@@ -683,6 +862,27 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert len(combo_lab) == 1
     assert (combo_lab["sl_source"] == "sweep_extreme").all()
     assert (combo_lab["tp_source"] == "dol").all()
+    # W15-a1 sweep cells: spec echo + the capped-DoL ("dol_r") cells really cap the TP
+    # at tp_r*R (the synthetic DoL sits at Close+5, far beyond tp_r*risk -> dol_r)
+    assert cv["w45_tp10_slsweep"]["file"] == "labels_w45_tp10_slsweep.parquet"
+    assert (
+        cv["w45_tp10_slsweep"]["tp_r"] == 1.0
+        and cv["w45_tp10_slsweep"]["sl_mode"] == "sweep_extreme"
+    )
+    assert cv["w45_tp10_slsweep"]["tp_mode"] == "2R"
+    assert cv["w60_slsweep"]["file"] == "labels_w60_slsweep.parquet"
+    assert cv["w60_slsweep"]["confluence_window"] == 60 and cv["w60_slsweep"]["tp_mode"] == "2R"
+    for suf, tp_r in (("w45_slsweep_tpdolr", 2.0), ("w60_tp15_slsweep_tpdolr", 1.5)):
+        e = cv[suf]
+        assert e["tp_mode"] == "dol_r" and e["sl_mode"] == "sweep_extreme"
+        assert e["tp_r"] == tp_r
+        assert e["file"] == f"labels_{suf}.parquet"
+        lab = pd.read_parquet(proc / e["file"])
+        assert (lab["sl_source"] == "sweep_extreme").all()
+        assert (lab["tp_source"] == "dol_r").all()  # DoL at Close+5 is beyond tp_r*R -> capped
+        assert (lab["ret_R"] == tp_r).all()  # capped TP -> ret_R == tp_r exactly
+    lab_tp10 = pd.read_parquet(proc / "labels_w45_tp10_slsweep.parquet")
+    assert (lab_tp10["tp_source"] == "2R").all() and (lab_tp10["ret_R"].abs() <= 1.0 + 1e-9).all()
     # week-7 per-killzone files at window 45
     assert set(summary["killzone_variants"]) == {"SB_London", "SB_AM", "SB_PM"}
     kz_am = summary["killzone_variants"]["SB_AM"]
@@ -709,7 +909,7 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "sep5",
     }
     assert set(summary["barrier_variants"]) == (
-        ALL_VARIANT_KEYS - pure_axis_keys - ({"w45_v30"} | W11_COMBO_KEYS)
+        ALL_VARIANT_KEYS - pure_axis_keys - ({"w45_v30"} | W11_COMBO_KEYS | W15_COMBO_KEYS)
     )
     bv = summary["barrier_variants"]
     assert (
@@ -742,11 +942,13 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert cm["SB_AM"]["r_size_pt"] == pytest.approx(0.6)
     assert cm["SB_AM"]["spread_pts"] == pytest.approx(0.3)
     assert cm["SB_AM"]["cost_R"] == pytest.approx(0.3 / 0.6)
-    # variants_config echo (incl. the W11 default extra_combos, tp "R" normalized to "2R")
+    # variants_config echo (incl. the W11 + W15-a1 default extra_combos, tp "R"->"2R",
+    # "dol_cap"->"dol_r" normalized)
     vc = summary["variants_config"]
-    assert vc["windows"] == [30, 45, 60, 90] and vc["tp_rs"] == [2.0, 1.5, 3.0]
+    assert vc["windows"] == [30, 45, 60, 90] and vc["tp_rs"] == [1.0, 1.5, 2.0, 3.0]
+    assert vc["tp_modes"] == ["2R", "dol", "dol_r"]
     assert vc["enable_barrier_variants"] is True
-    assert len(vc["extra_combos"]) == 6
+    assert len(vc["extra_combos"]) == 17  # 6 W11 + 11 W15-a1
     assert vc["extra_combos"][0] == {
         "window": 45,
         "vertical_bars": None,
@@ -768,6 +970,19 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "entry_mode": None,
         "min_separation": 5,
     }
+    # W15-a1 cells echo with their axes (tp10 = tp_r 1.0, tpdolr = dol_r)
+    assert vc["extra_combos"][6] == {
+        "window": 45,
+        "vertical_bars": None,
+        "tp_r": 1.0,
+        "sl_mode": "sweep_extreme",
+        "tp_mode": "2R",
+        "label_mode": None,
+        "entry_mode": None,
+        "min_separation": None,
+    }
+    dolr = [c for c in vc["extra_combos"][6:] if c["tp_mode"] == "dol_r"]
+    assert len(dolr) == 6 and all(c["sl_mode"] == "sweep_extreme" for c in dolr)
 
     # default config: variants OFF -> only labels.parquet (w30/v60), no variant keys
     import shutil
@@ -786,7 +1001,14 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert not (proc / "labels_w60_slsweep_tpdol.parquet").exists()
     assert not (proc / "labels_w45_sep5.parquet").exists()
     assert not (proc / "labels_w60_sep5.parquet").exists()
-    assert len(summary2["variants_config"]["extra_combos"]) == 6  # defaults still echoed
+    # W15-a1: default run (all levers off) does NOT emit the new sweep cells either
+    assert not (proc / "labels_w45_tp10_slsweep.parquet").exists()
+    assert not (proc / "labels_w60_slsweep.parquet").exists()
+    assert not (proc / "labels_w45_slsweep_tpdolr.parquet").exists()
+    assert not (proc / "labels_w60_tp15_slsweep_tpdolr.parquet").exists()
+    assert not (proc / "labels_tp10.parquet").exists()
+    assert not (proc / "labels_tpdolr.parquet").exists()
+    assert len(summary2["variants_config"]["extra_combos"]) == 17  # defaults still echoed
     for key in (
         "window_variants",
         "vertical_variants",
@@ -805,12 +1027,13 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
 
 
 def test_run_features_and_labels_variant_files_leak_free(tmp_path, monkeypatch):
-    # Synthetic e2e leak test: run the FULL variant matrix (incl. the W11 combos) twice
-    # — once on the base synthetic features, once with all OHLC bars after T mutated —
-    # and assert every written labels_*.parquet is leak-free: events entering <= T
-    # bit-identical, and labels whose whole horizon ends <= T (entry_pos + vertical <= T)
-    # bit-identical. T=80 on n=120 bars so even the v60 horizon of the entry-at-18 event
-    # ends pre-cut: every suffix incl. all W11 combos is compared at the LABEL level.
+    # Synthetic e2e leak test: run the FULL variant matrix (incl. the W11 combos and the
+    # W15-a1 sweep cells) twice — once on the base synthetic features, once with all OHLC
+    # bars after T mutated — and assert every written labels_*.parquet is leak-free:
+    # events entering <= T bit-identical, and labels whose whole horizon ends <= T
+    # (entry_pos + vertical <= T) bit-identical. T=80 on n=120 bars so even the v60
+    # horizon of the entry-at-18 event ends pre-cut: every suffix incl. all W11 + W15
+    # combos (and every tpdolr capped-DoL cell) is compared at the LABEL level.
     T = 80
     base_feats = _add_bull_setup(_mk_kz(n=120))
     mut_feats = base_feats.copy()
@@ -867,8 +1090,9 @@ def test_run_features_and_labels_variant_files_leak_free(tmp_path, monkeypatch):
             pd.testing.assert_frame_equal(b_f, a_f)
             if len(b_f):
                 label_compared.add(suffix)
-    # every new W11 combo suffix is covered at the label level (entry 18 + vb 60 <= T=80)
-    assert W11_COMBO_KEYS <= label_compared
+    # every combo suffix (W11 + W15-a1, incl. all tpdolr cells) is covered at the label
+    # level (entry 18 + vb 60 <= T=80)
+    assert (W11_COMBO_KEYS | W15_COMBO_KEYS) <= label_compared
 
 
 def test_apply_env_overrides_variants(monkeypatch):
@@ -1038,7 +1262,10 @@ def test_extra_combos_emitted_only_when_touched_axes_enabled():
     keys = set(label_variant_sets(df, cfg, window=30))
     assert {"w45_slsweep_tpdol", "w45_slsweep", "w45_tpdol", "w60_slsweep_tpdol"} <= keys
     assert not ({"w45_sep5", "w60_sep5"} & keys)
-    # window lever only -> no W11 combo (every default combo also touches barrier or sep)
+    # W15-a1: the sweep cells ride the same window+barrier levers (all override both)
+    assert {s for s in W15_COMBO_KEYS if not s.endswith("sep5")} <= keys
+    assert not ({"w45_sep5", "w60_sep5"} & keys)
+    # window lever only -> no W11/W15 combo (every default combo also touches barrier or sep)
     cfg = _variants_cfg(
         enable_barrier_variants=False,
         enable_vertical_variants=False,
@@ -1046,10 +1273,12 @@ def test_extra_combos_emitted_only_when_touched_axes_enabled():
         enable_separation_variants=False,
     )
     keys = set(label_variant_sets(df, cfg, window=30))
-    assert not (keys & W11_COMBO_KEYS)
+    assert not (keys & W11_COMBO_KEYS) and not (keys & W15_COMBO_KEYS)
     assert {"w45", "w60", "w90"} <= keys
-    # all axes on (sbdrl features --variants / SBDRL_VARIANTS=all) -> all 6 W11 combos
-    assert W11_COMBO_KEYS <= set(label_variant_sets(df, _variants_cfg(), window=30))
+    # all axes on (sbdrl features --variants / SBDRL_VARIANTS=all) -> all combos
+    keys_all = set(label_variant_sets(df, _variants_cfg(), window=30))
+    assert (W11_COMBO_KEYS | W15_COMBO_KEYS) <= keys_all
+    assert W15_MATRIX_CELLS <= keys_all  # the full 12-cell W15-a1 matrix is emitted
 
 
 def test_default_labels_parquet_byte_compatible_with_variants_on(tmp_path):
@@ -1076,10 +1305,16 @@ def test_variant_combo_tp_mode_R_alias_roundtrips():
     suffix = suffix_for_spec(spec, cfg, 30)
     assert suffix == "w45_slsweep"  # "2R" == default tp_mode -> no tp token
     assert suffix_for_spec(variant_spec(suffix, cfg, 30), cfg, 30) == suffix
-    # and the default extra_combos encode to exactly the W11 suffixes
+    # and the default extra_combos encode to exactly the W11 + W15-a1 suffixes
     from sbdrl.labels import _variant_specs
 
     specs = _variant_specs(_variants_cfg(), 30)
-    assert W11_COMBO_KEYS <= set(specs)
-    for suf in W11_COMBO_KEYS:
+    assert (W11_COMBO_KEYS | W15_COMBO_KEYS) <= set(specs)
+    for suf in W11_COMBO_KEYS | W15_COMBO_KEYS:
         assert suffix_for_spec(variant_spec(suf, cfg, 30), cfg, 30) == suf
+    # the W15-a1 matrix cells decode to slsweep x (fixed-R | dol_r) at w45/w60
+    for suf in W15_MATRIX_CELLS:
+        spec = variant_spec(suf, cfg, 30)
+        assert spec.window in (45, 60)
+        assert spec.sl_mode == "sweep_extreme"
+        assert spec.tp_mode in (None, "dol_r")  # None = default fixed-R "2R"

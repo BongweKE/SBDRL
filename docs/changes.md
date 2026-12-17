@@ -2,6 +2,31 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## W15a code PR — 2026-12-17 — branch `fix/w15a-impl` (ADR-0011)
+- **Labels/variants (W15-a1)**: new capped-DoL TP mode `tp_mode="dol_r"` (`"dol_cap"` alias;
+  TP = min(DoL, `tp_r`·R), `tp_source="dol_r"` + `ret_R == tp_r` exactly when capped; suffix
+  token `tpdolr`); `VariantsConfig.tp_rs` gains 1.0, `tp_modes` gains `"dol_r"`, and 11 new
+  `extra_combos` = the 12-cell TP:SL sweep matrix (`tp_r {1.0,1.5,2.0} × window {45,60} × exit
+  {slsweep, slsweep+dol_r}`) — emitted by `features --variants` with no Modal change
+  (54-cell matrix now; default runs unchanged).
+- **Sizing (W15-a3, eval-side only)**: new `src/sbdrl/eval/sizing.py`
+  (`fixed_fractional`, `half_kelly_from_val_tails` — fit on pooled purged val tails only, cap
+  5R, min 0 — `sized_pnl_R`); optional `size=` kwarg on `eval.backtest.run_backtest` and
+  `train.strategy_pnl_R` (`size=None` byte-identical to before, regression-tested);
+  `train_advisor(sizing="none"|"fixed"|"half_kelly")` writes a causal `size` column into
+  `oos_predictions.parquet` + `metrics.json["sizing"]/["oos_trading_sized"]`;
+  `scripts/eval_gate.py --oos` recomputes the sized advisory (`pos*size`) under
+  `cost_sweep_sized`/`oos_trading_sized` — gated rows and thresholds unchanged.
+- **Features (W15-a4/f)**: 5 new causal microstructure groups — session-anchored VWAP dev in
+  ATR (`vwap_session_dev_atr`, typical-price fallback when Volume=0), volume-profile POC +
+  session volume percentile (`poc_dist_atr`, `vol_pctile_session`, volume-gated), overnight
+  range/gap in ATR vs the previous completed session (`add_overnight_features`), Parkinson +
+  Garman-Klass range vol (`parkinson_vol_20`, `gk_vol_20`), OFI slope + signed volume +
+  ret skew/kurt (`ofi_slope_20`, `signed_vol_20`, `ret_skew_60`, `ret_kurt_60`). Volume-based
+  ones auto-skip when Volume=0 (SPX). All covered by future-mutation leak tests.
+- Tests: `tests/test_labels.py` (54-cell matrix round-trip + dol_r known answers + leak),
+  `tests/test_sizing.py` (new), `tests/test_features.py` (known answers + leak on/off volume).
+
 ## [0.1.0] — 2026-03-30 — Groundwork
 - Repo restructured: legacy scripts/notebooks/app removed from the tree (kept in **git history** only —
   recover via `git checkout <pre-groundwork-sha> -- archive/legacy/`; learnings captured in
