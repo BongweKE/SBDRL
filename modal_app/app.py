@@ -92,6 +92,14 @@ HF_DATASETS = {
         "symbols": {  # --symbol -> file inside the dataset repo
             "ES": "data/futures/1m/ES.parquet",
             "NQ": "data/futures/1m/NQ.parquet",
+            # W16 expansion (owner 2026-12-17: free 10y+ data in h0d4r1/historical-market-data
+            # == this repo's mirror; all verified present at the pinned revision):
+            "GC": "data/futures/1m/GC.parquet",  # gold — London-session relevance
+            "SI": "data/futures/1m/SI.parquet",  # silver
+            "NAS100USD": "data/indices/1m/NAS100USD.parquet",  # Nasdaq-100 CFD — AM/PM killzones
+            "US30USD": "data/indices/1m/US30USD.parquet",  # Dow CFD
+            "SPX500USD": "data/indices/1m/SPX500USD.parquet",  # S&P CFD (compare vs h0d4r1/SPX)
+            "WTICO_USD": "data/commodities/1m/WTICO_USD.parquet",  # WTI crude
         },
     },
 }
