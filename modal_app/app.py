@@ -28,6 +28,23 @@ Multi-symbol (ROUND11 W9): --dataset/--symbol resolve through HF_DATASETS. ES/NQ
 automatically via load_ohlcv on the features job):
       modal run modal_app/app.py --job features --variants \
           --dataset syncster-data/historical-market-data --symbol ES
+
+W19 pooled multi-symbol (ADR-0014, pre-registered W18 §4.1) — pool the per-symbol frames
+into one dataset (symbol column + sym_* one-hots, merged per-symbol cost model), then
+train ONE pooled GBM on it with --symbol POOL (cost-model lookup reads
+features_label_summary_POOL.json; the gate's --oos prices each row at
+cost_model_pool[symbol][killzone]):
+      modal run modal_app/app.py --job features-pool --symbols ES,NAS100USD \
+          --label-suffix w45_slsweep_tpdol \
+          --dataset syncster-data/historical-market-data        # CPU, writes
+          #   /data/processed/features_pool_w45_slsweep_tpdol.parquet
+          #   /data/processed/labels_pool_w45_slsweep_tpdol.parquet
+          #   /runs/features_label_summary_POOL.json
+      modal run modal_app/app.py --job train --exp pool-w19-w45tpdol --gpu L40S \
+          --dataset syncster-data/historical-market-data --symbol POOL \
+          --features-file features_pool_w45_slsweep_tpdol.parquet \
+          --labels-file labels_pool_w45_slsweep_tpdol.parquet [--step-days 15 ...]
+      modal run modal_app/app.py --job eval --run-id <run_id> --matrix-size 69 --symbol POOL
 """
 
 from __future__ import annotations
@@ -531,6 +548,111 @@ def features(
     return summary
 
 
+@app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU; concat + asserts only
+def features_pool(
+    symbols: str = "ES,NAS100USD",
+    label_suffix: str = "",
+    dataset: str = SYNCSTER_HF_REPO,
+    revision: str | None = None,
+) -> dict:
+    """W19 pooled multi-symbol dataset (ADR-0014, pre-registered W18 §4.1) — CPU job.
+
+    Reads ``/data/processed/features_<SYM>.parquet`` + the requested label variant per
+    symbol (``labels_<SYM>_<label_suffix>.parquet``, same suffix as the per-symbol runs,
+    e.g. ``w45_slsweep_tpdol``; empty = the default ``labels_<SYM>.parquet``), concatenates
+    them with a ``symbol`` column + symbol one-hots (``sym_ES``, ``sym_NAS100USD``, …), and
+    writes ``/data/processed/features_pool[_<suffix>].parquet`` +
+    ``/data/processed/labels_pool[_<suffix>].parquet`` (labels carry ``symbol`` too).
+    Causality: per-symbol frames are already causal (ADR-0009) and pooling is a pure
+    row-wise concat over identical columns — all UTC (asserted), no timezone mixing, no
+    NaN introduced (asserted in ``sbdrl.pool.build_pool``).
+
+    Also writes ``/runs/features_label_summary_POOL.json`` merging the per-symbol cost
+    models under each symbol (``cost_model = {SYM: {kz: {r_size_pt, spread_pts, cost_R}}}``,
+    ``cost_model_kind = "pooled_by_symbol"``) so the eval job with ``--symbol POOL`` and
+    gate v2 ``--oos`` price each pooled OOS row at ``cost_model_pool[symbol][killzone]``.
+
+    Train on the pool with:
+      modal run modal_app/app.py --job train --exp pool-w19-w45tpdol --gpu L40S \
+          --dataset syncster-data/historical-market-data --symbol POOL \
+          --features-file features_pool_w45_slsweep_tpdol.parquet \
+          --labels-file labels_pool_w45_slsweep_tpdol.parquet ...
+    """
+    import json
+    import sys
+    from pathlib import Path
+
+    import pandas as pd
+
+    sys.path.insert(0, "/root")
+    from sbdrl.pool import (
+        build_pool,
+        merge_cost_models,
+        pool_features_name,
+        pool_labels_name,
+        symbol_labels_name,
+    )
+
+    # resolve the dataset revision via the entry's default symbol — the pool itself has
+    # no single per-symbol file; each symbol's frame is read from /data/processed
+    meta = _dataset_meta(dataset, "")
+    revision = revision or meta["revision"]
+    processed = Path("/data/processed")
+    runs_dir = Path("/runs")
+    syms = [s.strip() for s in symbols.split(",") if s.strip()]
+    if not syms:
+        raise SystemExit("--symbols empty — pass e.g. --symbols ES,NAS100USD")
+    feats: dict[str, pd.DataFrame] = {}
+    labs: dict[str, pd.DataFrame] = {}
+    for s in syms:
+        fp = processed / f"features_{s}.parquet"
+        lp = processed / symbol_labels_name(s, label_suffix)
+        if not fp.exists():
+            raise SystemExit(f"missing {fp} — run --job features --symbol {s} first")
+        if not lp.exists():
+            raise SystemExit(
+                f"missing {lp} — run --job features --variants --symbol {s} first "
+                f"(or drop --label-suffix {label_suffix!r} for the default labels)"
+            )
+        feats[s] = pd.read_parquet(fp)
+        labs[s] = pd.read_parquet(lp)
+    feats_pool, labels_pool, report = build_pool(feats, labs, syms)
+    out_features = processed / pool_features_name(label_suffix)
+    out_labels = processed / pool_labels_name(label_suffix)
+    feats_pool.to_parquet(out_features)
+    labels_pool.to_parquet(out_labels)
+    # merged pool cost model: per-symbol summaries' cost_model under each symbol
+    cost_models: dict[str, dict] = {}
+    for s in syms:
+        sp = runs_dir / f"features_label_summary_{s}.json"
+        if not sp.exists():
+            raise SystemExit(
+                f"missing {sp} — run --job features --symbol {s} first (the summary carries "
+                "the per-killzone cost_model the pool gate needs)"
+            )
+        cm = json.loads(sp.read_text()).get("cost_model")
+        if not cm:
+            raise SystemExit(f"{sp} has no 'cost_model' — rerun the features job for {s}")
+        cost_models[s] = cm
+    pool_cost = merge_cost_models(cost_models)
+    summary = {
+        **report,
+        "symbols": syms,
+        "label_suffix": label_suffix,
+        "features_path": str(out_features),
+        "labels_path": str(out_labels),
+        "cost_model": pool_cost,
+        "cost_model_kind": "pooled_by_symbol",
+        "dataset_revision": f"{dataset}@{revision}",
+    }
+    (runs_dir / "features_label_summary_POOL.json").write_text(
+        json.dumps(summary, indent=2, default=str)
+    )
+    modal.Volume.from_name("sbdrl-data").commit()
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return summary
+
+
 @app.function(**_common(None, TRAIN_IMAGE, timeout=TRAIN_TIMEOUT_S))
 def train(
     exp: str,
@@ -716,7 +838,12 @@ def evaluate(run_id: str, matrix_size: int = 1, symbol: str = "") -> dict:
     import numpy as np
     import pandas as pd
 
-    from sbdrl.eval.costs import cost_R_map, cost_sweep_with_ci
+    from sbdrl.eval.costs import (
+        cost_R_map,
+        cost_sweep_with_ci,
+        is_pooled_cost_model,
+        pooled_cost_R_map,
+    )
     from sbdrl.eval.metrics import (
         classification_metrics_with_ci,
         dsr_per_group,
@@ -798,7 +925,15 @@ def evaluate(run_id: str, matrix_size: int = 1, symbol: str = "") -> dict:
     except Exception as exc:  # noqa: BLE001
         print(f"[eval] cost_model lookup failed: {exc!r}")
     if cost_model is not None:
-        metrics["cost_model"] = cost_R_map(cost_model)
+        if is_pooled_cost_model(cost_model):
+            # W19 (ADR-0014): --symbol POOL reads features_label_summary_POOL.json, whose
+            # cost_model is the merged per-symbol model {SYM: {kz: {…}}} — keep it nested
+            # (the gate detects the pooled shape) and also store the normalized flat map
+            metrics["cost_model"] = cost_model
+            metrics["cost_model_kind"] = "pooled_by_symbol"
+            metrics["cost_model_pooled"] = pooled_cost_R_map(cost_model)
+        else:
+            metrics["cost_model"] = cost_R_map(cost_model)  # single-symbol: unchanged
     metrics["n_configs_effective"] = int(matrix_size)
 
     # cost sweep: flat-R grid (gate v1, row cost_R=0.1) + multiplier grid on the per-killzone
@@ -810,14 +945,29 @@ def evaluate(run_id: str, matrix_size: int = 1, symbol: str = "") -> dict:
             acted["ret_R"], acted["pos"], grid=(0.0, 0.02, 0.05, 0.1, 0.2), dpos=acted["pos"].abs()
         )
         if cost_model is not None and "killzone" in oos.columns:
-            mult_rows = cost_sweep_with_ci(
-                acted["ret_R"],
-                acted["pos"],
-                grid=(0.5, 1.0, 2.0),
-                dpos=acted["pos"].abs(),
-                killzone=acted["killzone"],
-                cost_R_by_killzone=cost_R_map(cost_model),
-            )
+            # W19 pooled runs: the oos parquet has a 'symbol' column and the cost model is
+            # pooled — price each row at cost_model_pool[symbol][killzone] (ADR-0014)
+            pool_map = pooled_cost_R_map(cost_model) if is_pooled_cost_model(cost_model) else None
+            use_pool = pool_map is not None and "symbol" in oos.columns
+            if use_pool:
+                mult_rows = cost_sweep_with_ci(
+                    acted["ret_R"],
+                    acted["pos"],
+                    grid=(0.5, 1.0, 2.0),
+                    dpos=acted["pos"].abs(),
+                    killzone=acted["killzone"],
+                    symbol=acted["symbol"],
+                    cost_R_by_symbol_killzone=pool_map,
+                )
+            else:
+                mult_rows = cost_sweep_with_ci(
+                    acted["ret_R"],
+                    acted["pos"],
+                    grid=(0.5, 1.0, 2.0),
+                    dpos=acted["pos"].abs(),
+                    killzone=acted["killzone"],
+                    cost_R_by_killzone=cost_R_map(cost_model),
+                )
             for row in mult_rows:
                 row["cost_R_multiplier"] = True
             metrics["cost_sweep"] += mult_rows
@@ -1102,20 +1252,36 @@ def main(
     refit_sessions: int = 5,
     max_blocks: int = 500,
     extra_drop_cols: str = "",
+    symbols: str = "ES,NAS100USD",  # W19 (ADR-0014): --job features-pool --symbols ES,NAS100USD[,NQ]
+    label_suffix: str = "",  # W19: label-variant suffix for the pool (e.g. w45_slsweep_tpdol)
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
     # e.g. --dataset syncster-data/historical-market-data --symbol ES -> file
     # data/futures/1m/ES.parquet, format parquet, revision pinned in the registry).
-    meta = _dataset_meta(dataset, symbol)
-    revision = revision or meta["revision"]
-    symbol = meta["symbol"]
-    features_file = features_file or (
-        f"features_{symbol}.parquet" if symbol != "SPXUSD" else "features.parquet"
-    )
-    labels_file = labels_file or (
-        f"labels_{symbol}.parquet" if symbol != "SPXUSD" else "labels.parquet"
-    )
+    if symbol == "POOL":
+        # W19 (ADR-0014) pooled multi-symbol run: the features/labels files are the POOL
+        # parquets written by --job features-pool (pass them via --features-file /
+        # --labels-file, e.g. features_pool_w45_slsweep_tpdol.parquet); the dataset
+        # revision still resolves via the entry's default symbol (no per-symbol file is
+        # read), and --symbol POOL makes the eval job read features_label_summary_POOL.json
+        # for the merged per-symbol cost model.
+        meta = _dataset_meta(dataset, "")
+        meta["symbol"] = "POOL"
+        revision = revision or meta["revision"]
+        symbol = "POOL"
+        features_file = features_file or "features_pool.parquet"
+        labels_file = labels_file or "labels_pool.parquet"
+    else:
+        meta = _dataset_meta(dataset, symbol)
+        revision = revision or meta["revision"]
+        symbol = meta["symbol"]
+        features_file = features_file or (
+            f"features_{symbol}.parquet" if symbol != "SPXUSD" else "features.parquet"
+        )
+        labels_file = labels_file or (
+            f"labels_{symbol}.parquet" if symbol != "SPXUSD" else "labels.parquet"
+        )
     if gpu not in GPU_CHOICES:
         raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
     modal_gpu = GPU_CHOICES[gpu]
@@ -1126,6 +1292,9 @@ def main(
         print(eda.remote())
     elif job == "features":
         print(features.remote(window, variants, symbol, dataset, revision))
+    elif job == "features-pool":
+        # W19 (ADR-0014): pooled multi-symbol features/labels + merged pool cost model (CPU)
+        print(features_pool.remote(symbols, label_suffix, dataset, revision))
     elif job == "gpu-check":
         print(gpu_check.with_options(gpu=modal_gpu).remote(gpu))
     elif job == "train":
@@ -1207,5 +1376,6 @@ def main(
     else:
         raise SystemExit(
             f"unknown job {job!r} "
-            "(ingest|eda|features|gpu-check|train|eval|ts-eval|ts-bias|ts-arms|meta-train)"
+            "(ingest|eda|features|features-pool|gpu-check|train|eval|ts-eval|ts-bias|ts-arms|"
+            "meta-train)"
         )

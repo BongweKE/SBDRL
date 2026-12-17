@@ -2,6 +2,40 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## W19 pooled multi-symbol code PR — 2026-12-17 — branch `fix/w19-impl` (ADR-0014)
+- **Pooled multi-symbol training (W18 §4.1, pre-registered; ROUND19 §5.1)** — one pooled GBM on
+  ES + NAS100USD with a `symbol` one-hot, aimed at the gate v2 `n_trades ≥ 300` excl-London gap
+  (best today: NAS n=50 / ES n=154):
+  - new `src/sbdrl/pool.py::build_pool` + Modal CPU job `--job features-pool --symbols
+    ES,NAS100USD[,NQ] [--label-suffix w45_slsweep_tpdol]` (`modal_app/app.py`): reads
+    `processed/features_<SYM>.parquet` + `labels_<SYM>[_<suffix>].parquet` per symbol, writes
+    `processed/features_pool[_<suffix>].parquet` + `labels_pool[_<suffix>].parquet` (symbol
+    column + `sym_<SYM>` one-hots on features, `symbol` on labels) and
+    `runs/features_label_summary_POOL.json` with the per-symbol cost models merged under each
+    symbol. Asserts: UTC-only indexes (no tz mixing), identical per-symbol columns, no NaN
+    mixing, one-hot sums to 1.
+  - `src/sbdrl/train.py`: pooled frames align on `(event_time, symbol)` (index has duplicates
+    across symbols) — `load_event_dataset` pooled branch + positional meta access
+    (`killzone_array_pos`); `DROP_COLS` gains raw `symbol` (the `sym_*` one-hots are kept as the
+    symbol signal); oos parquet gains a `symbol` column iff pooled (single-symbol artifacts
+    byte-identical); `config.json` records the `symbols` list. Train: `--symbol POOL
+    --features-file features_pool_….parquet --labels-file labels_pool_….parquet`.
+  - pooled cost model at the gate: `sbdrl.eval.costs` gains `is_pooled_cost_model` /
+    `pooled_cost_R_map` / `symbol_killzone_cost_series` and `cost_sweep[_with_ci]` accept
+    `symbol=` + `cost_R_by_symbol_killzone=` (per-row cost `pool[symbol][killzone]`; grid values
+    stay multipliers; `cost_R_map` returns `{}` for pooled models so single-symbol is unchanged);
+    `scripts/eval_gate.py` v2 `--oos` on a pooled run recomputes sweep + per-kz CI + sized advisory
+    with per-row (symbol, killzone) costs, and the eval job with `--symbol POOL` copies the merged
+    model into `metrics.json["cost_model"]`.
+  - **ADR-0014** (`docs/adrs/0014-pooled-multisymbol.md`): decision, alternatives (per-symbol
+    models — failed W14/W15 fold starvation; buying data — declined), risks (regime differences
+    across symbols; no one-hot leakage — symbol is static), tests.
+  - Tests: new `tests/test_pool.py` (19 tests — pool build alignment/one-hots/no-NaN/tz asserts,
+    duplicate event times across symbols, cost pooling known answers, gate on a synthetic pooled
+    oos parquet, train smoke on a tiny pool, single-symbol byte-identical check, future-mutation
+    leak on the pooled frame). Docs: `docs/data.md` §pooled, `docs/evaluation.md` pool cost
+    contract, `docs/plans/W18.md` §4 item 1 checked. No Modal jobs run by this PR.
+
 ## Research paper — 2026-12-17 — branch `fix/paper`
 - **New `docs/council/RESEARCH_PAPER_2026-12-17.md`** (linked from `docs/index.md`): full research-paper
   writeup of the 18 waves (W1–W18) on the ICT Silver Bullet ML advisor — GBM + isotonic/Mondrian

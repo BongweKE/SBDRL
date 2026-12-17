@@ -25,12 +25,19 @@ Conventions (same as ``eval/backtest.py:23``):
   event its own cost in R per unit |Δpos|; ``cost_sweep(..., killzone=..., cost_R_by_killzone=...)``
   builds it from the per-killzone model (each grid value ``c`` is a multiplier on the
   realistic per-killzone cost, so ``c=1.0`` is the realistic cost and ``c=0.0`` is free).
+- W19 pooled multi-symbol (ADR-0014): ``cost_sweep(..., symbol=..., killzone=...,
+  cost_R_by_symbol_killzone=pool)`` prices each row at ``pool[symbol][killzone]`` from the
+  merged pool cost model (``features_label_summary_POOL.json`` →
+  ``metrics.json["cost_model"]`` = ``{SYM: {kz: {…}}}``; see :func:`is_pooled_cost_model`,
+  :func:`pooled_cost_R_map`, :func:`symbol_killzone_cost_series`). Single-symbol behaviour
+  is unchanged (:func:`cost_R_map` returns ``{}`` for a pooled model).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+import numpy as np
 import pandas as pd
 
 from sbdrl.config import CostConfig
@@ -213,11 +220,29 @@ def _base_cost_vector(
     killzone: pd.Series | None,
     cost_R_by_killzone: Mapping[str, float] | None,
     cost_per_event: pd.Series | None,
+    symbol: pd.Series | None = None,
+    cost_R_by_symbol_killzone: Mapping[str, Mapping[str, float]] | None = None,
 ) -> pd.Series | None:
-    """Per-event base cost vector aligned to ``ret_R`` (None = flat cost per grid value)."""
+    """Per-event base cost vector aligned to ``ret_R`` (None = flat cost per grid value).
+
+    W19 pooled precedence: ``cost_per_event`` > ``cost_R_by_symbol_killzone`` (needs
+    ``symbol`` AND ``killzone`` — per-row cost ``pool[symbol][killzone]``, ADR-0014)
+    > ``cost_R_by_killzone`` (needs ``killzone``).
+    """
     ret = pd.Series(ret_R)
     if cost_per_event is not None:
         return pd.Series(cost_per_event).reindex(ret.index).fillna(0.0).astype(float)
+    if cost_R_by_symbol_killzone is not None:
+        if symbol is None or killzone is None:
+            raise ValueError(
+                "symbol and killzone series are required with cost_R_by_symbol_killzone"
+            )
+        return symbol_killzone_cost_series(
+            pd.Series(symbol).reindex(ret.index),
+            pd.Series(killzone).reindex(ret.index),
+            cost_R_by_symbol_killzone,
+            default=1.0,
+        )
     if cost_R_by_killzone is not None:
         if killzone is None:
             raise ValueError("killzone series is required with cost_R_by_killzone")
@@ -235,6 +260,8 @@ def cost_sweep(
     killzone: pd.Series | None = None,
     cost_R_by_killzone: Mapping[str, float] | None = None,
     cost_per_event: pd.Series | None = None,
+    symbol: pd.Series | None = None,
+    cost_R_by_symbol_killzone: Mapping[str, Mapping[str, float]] | None = None,
 ) -> list[dict]:
     """Cost sweep: trading metrics at each per-trade cost in R, plus breakeven.
 
@@ -249,9 +276,18 @@ def cost_sweep(
     per-event base cost (``c=1.0`` = realistic per-killzone cost, ``c=0.0`` = free), and
     each row gains a ``"per_killzone"`` breakdown when ``killzone`` is given. Without a
     base vector the behaviour is unchanged: flat ``c`` R per unit |Δpos|.
+
+    W19 pooled multi-symbol (ADR-0014): pass ``symbol`` (event-indexed symbol series,
+    e.g. the ``symbol`` column of a pooled OOS parquet) and
+    ``cost_R_by_symbol_killzone`` (the merged pool cost model
+    ``{SYM: {kz: cost_R}}``, see :func:`pooled_cost_R_map`) — the per-event base cost
+    is then ``pool[symbol][killzone]`` per row (missing pair -> multiplier default 1.0),
+    and each grid value ``c`` is a multiplier on it, exactly like the per-killzone case.
     """
     ret = pd.Series(ret_R).astype(float)
-    base = _base_cost_vector(ret_R, killzone, cost_R_by_killzone, cost_per_event)
+    base = _base_cost_vector(
+        ret_R, killzone, cost_R_by_killzone, cost_per_event, symbol, cost_R_by_symbol_killzone
+    )
     if base is not None:
         be = breakeven_cost_R(ret_R, pos, dpos=dpos, cost_per_event=base)
     else:
@@ -281,13 +317,16 @@ def cost_sweep_with_ci(
     killzone: pd.Series | None = None,
     cost_R_by_killzone: Mapping[str, float] | None = None,
     cost_per_event: pd.Series | None = None,
+    symbol: pd.Series | None = None,
+    cost_R_by_symbol_killzone: Mapping[str, Mapping[str, float]] | None = None,
 ) -> list[dict]:
     """cost_sweep + block-bootstrap (by day, fixed seed) CI on per-trade net expectancy.
 
     ``ret_R`` must be indexed by event timestamps (used as the bootstrap day blocks).
     Adds ``expectancy_ci`` / ``expectancy_ci_lower`` / ``expectancy_ci_upper`` to each
     row — the ROUND5 edge gate requires the 0.1R entry to have expectancy >= 0.05R
-    with CI lower bound > 0. Per-killzone costs pass through to :func:`cost_sweep`.
+    with CI lower bound > 0. Per-killzone costs pass through to :func:`cost_sweep`,
+    as does the W19 pooled ``symbol`` + ``cost_R_by_symbol_killzone`` pair.
     """
     from sbdrl.eval.metrics import expectancy_ci_by_day
 
@@ -301,8 +340,12 @@ def cost_sweep_with_ci(
         killzone=killzone,
         cost_R_by_killzone=cost_R_by_killzone,
         cost_per_event=cost_per_event,
+        symbol=symbol,
+        cost_R_by_symbol_killzone=cost_R_by_symbol_killzone,
     )
-    base = _base_cost_vector(ret, killzone, cost_R_by_killzone, cost_per_event)
+    base = _base_cost_vector(
+        ret, killzone, cost_R_by_killzone, cost_per_event, symbol, cost_R_by_symbol_killzone
+    )
     for row in rows:
         if base is not None:
             strat = apply_cost_R(ret, pos, 0.0, dpos=dpos, cost_per_event=row["cost_R"] * base)
@@ -347,7 +390,13 @@ def cost_R_map(cost_model: Mapping[str, object] | None) -> dict[str, float]:
     which the eval job copies into ``metrics.json["cost_model"]``) and a plain
     ``{kz: c}`` map (e.g. :data:`ES_COST_MODEL_R` or a ``--costs`` JSON file passed to
     ``scripts/eval_gate.py``). Non-numeric / NaN entries are dropped.
+
+    W19 (ADR-0014): a POOLED model ``{SYM: {kz: …}}`` (see :func:`is_pooled_cost_model`)
+    is NOT flat — it returns ``{}`` here; use :func:`pooled_cost_R_map` for the pooled
+    form. Single-symbol behaviour is unchanged.
     """
+    if is_pooled_cost_model(cost_model):
+        return {}
     out: dict[str, float] = {}
     if not isinstance(cost_model, Mapping):
         return out
@@ -356,6 +405,87 @@ def cost_R_map(cost_model: Mapping[str, object] | None) -> dict[str, float]:
         if isinstance(c, (int, float)) and not isinstance(c, bool) and not pd.isna(c):
             out[str(kz)] = float(c)
     return out
+
+
+# ---------------------------------------------------------------------------
+# W19 pooled multi-symbol cost model (ADR-0014): cost keyed by (symbol, killzone)
+# ---------------------------------------------------------------------------
+
+
+def is_pooled_cost_model(cost_model: object) -> bool:
+    """True when ``cost_model`` is a POOLED per-symbol model ``{SYM: {kz: cost_R | {cost_R…}}}``.
+
+    Detection is structural (the writers — the pool job's
+    ``features_label_summary_POOL.json`` and the eval job's ``metrics.json`` — always
+    nest the per-symbol summaries' ``{kz: {r_size_pt, spread_pts, cost_R}}`` entries
+    one level deeper):
+
+    - flat forms are NOT pooled: ``{kz: c}`` (values not mappings) and the summary form
+      ``{kz: {cost_R / r_size_pt / spread_pts: …}}`` (sub-keys are the entry keys);
+    - pooled forms: all values are mappings, none carries an entry key (``cost_R`` /
+      ``r_size_pt``), and either some sub-value is itself a mapping (raw nested entries)
+      or all sub-values are numbers (``{SYM: {kz: c}}`` normalized).
+    """
+    if not isinstance(cost_model, Mapping) or not cost_model:
+        return False
+    vals = list(cost_model.values())
+    if not all(isinstance(v, Mapping) for v in vals):
+        return False
+    if any(("cost_R" in v) or ("r_size_pt" in v) for v in vals):
+        return False  # flat features-run summary form {kz: {cost_R, r_size_pt, …}}
+    return any(isinstance(sv, Mapping) for v in vals for sv in v.values()) or all(
+        all(isinstance(sv, (int, float)) and not isinstance(sv, bool) for sv in v.values())
+        for v in vals
+    )
+
+
+def pooled_cost_R_map(cost_model: Mapping[str, object] | None) -> dict[str, dict[str, float]]:
+    """Normalize a pooled cost model to ``{SYM: {killzone: cost_R}}``.
+
+    Accepts both the raw nested form written by the pool job
+    (``{SYM: {kz: {"r_size_pt": …, "spread_pts": …, "cost_R": c}}}`` — the per-symbol
+    summaries' ``cost_model`` merged under each symbol) and the normalized
+    ``{SYM: {kz: c}}``. Non-numeric / NaN entries are dropped; symbols with no numeric
+    entry are omitted. Returns ``{}`` for non-pooled / invalid input.
+    """
+    out: dict[str, dict[str, float]] = {}
+    if not isinstance(cost_model, Mapping):
+        return out
+    for sym, m in cost_model.items():
+        if not isinstance(m, Mapping):
+            continue
+        inner: dict[str, float] = {}
+        for kz, v in m.items():
+            c = v.get("cost_R") if isinstance(v, Mapping) else v
+            if isinstance(c, (int, float)) and not isinstance(c, bool) and not pd.isna(c):
+                inner[str(kz)] = float(c)
+        if inner:
+            out[str(sym)] = inner
+    return out
+
+
+def symbol_killzone_cost_series(
+    symbol: pd.Series,
+    killzone: pd.Series,
+    cost_R_by_symbol_killzone: Mapping[str, Mapping[str, float]],
+    default: float = 0.0,
+) -> pd.Series:
+    """Per-event cost in R from a POOLED cost model: ``pool[symbol][killzone]`` per row.
+
+    Aligned to ``symbol``'s index (``killzone`` is reindexed to it). Missing
+    ``(symbol, killzone)`` pair -> ``default``. Entries may be raw
+    ``{"cost_R": c}`` dicts or plain numbers. This is the W19 (ADR-0014) generalization
+    of :func:`killzone_cost_series` — used when the OOS parquet carries a ``symbol``
+    column (pooled runs) so each row is priced at its own symbol's realistic cost.
+    """
+    sym = pd.Series(symbol)
+    kz = pd.Series(killzone).reindex(sym.index)
+    sym = sym.reindex(kz.index)
+    pool = pooled_cost_R_map(cost_R_by_symbol_killzone)
+    out = np.empty(len(sym), dtype=float)
+    for i, (s, k) in enumerate(zip(sym.tolist(), kz.tolist(), strict=True)):
+        out[i] = float(pool.get(str(s), {}).get(str(k), default))
+    return pd.Series(out, index=sym.index)
 
 
 def blended_cost_R(

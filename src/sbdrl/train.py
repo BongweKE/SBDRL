@@ -194,6 +194,11 @@ DROP_COLS = {
     "prev_sess_high",
     "prev_sess_low",
     "prev_sess_close",
+    # W19 pooled multi-symbol frames (ADR-0014): the raw 'symbol' string column is
+    # metadata, not a feature — the symbol SIGNAL is the numeric sym_<SYM> one-hots,
+    # which are kept (select_feature_cols only drops non-numeric dtypes, so the string
+    # column would be dropped anyway; this makes it explicit).
+    "symbol",
 }
 # W16 idea 2 (ADR-0013): raw HTF/session reference LEVELS from features/htf.py (the
 # scale-free *_atr distances survive as features)
@@ -303,16 +308,30 @@ def load_event_dataset(
 ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
     feats = pd.read_parquet(features_path)
     labels = pd.read_parquet(labels_path)
+    meta_cols = [
+        c
+        for c in [
+            "direction",
+            "label",
+            "ret_R",
+            "mfe_R",
+            "mae_R",
+            "bars_held",
+            "killzone",
+            "symbol",  # W19 (ADR-0014): pooled label frames carry the symbol
+        ]
+        if c in labels.columns
+    ]
+    if "symbol" in labels.columns and "symbol" in feats.columns:
+        # W19 pooled multi-symbol frame (ADR-0014): event times COINCIDE across symbols,
+        # so the pooled index has duplicates — align rows on (event_time, symbol), never
+        # by index label (.loc with duplicate labels is invalid / cartesian).
+        return _load_pooled_event_dataset(feats, labels, extra_drop_cols, meta_cols)
     ev_idx = labels.index.intersection(feats.index)
     X = feats.loc[ev_idx, select_feature_cols(feats, extra_drop_cols=extra_drop_cols)]
     # TARGET = triple-barrier OUTCOME (win=+1 label), NOT the event direction — predicting direction
     # is trivial (the detectors encode it) and leaks. We predict P(win | confluence event).
     y = (labels.loc[ev_idx, "label"] == 1).astype(int)  # 1 = winning trade, 0 = losing
-    meta_cols = [
-        c
-        for c in ["direction", "label", "ret_R", "mfe_R", "mae_R", "bars_held", "killzone"]
-        if c in labels.columns
-    ]
     meta = labels.loc[ev_idx, meta_cols].copy()
     # killzone of each event
     for kz in ["SB_London", "SB_AM", "SB_PM"]:
@@ -321,7 +340,56 @@ def load_event_dataset(
     return X, y, meta
 
 
+def _load_pooled_event_dataset(
+    feats: pd.DataFrame,
+    labels: pd.DataFrame,
+    extra_drop_cols: tuple[str, ...],
+    meta_cols: list[str],
+) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+    """W19 (ADR-0014): align a pooled multi-symbol feature/label pair on (event_time, symbol).
+
+    The pooled frames are built by :func:`sbdrl.pool.build_pool` — per-symbol rows
+    concatenated with a ``symbol`` column (+ ``sym_*`` one-hots on the features). Bar
+    and event times coincide across symbols, so the index is NOT unique; merging on
+    ``(event_time, symbol)`` with ``validate="one_to_one"`` is the exact row alignment
+    (the single-symbol path's ``index.intersection`` equivalent). Rows are then sorted
+    by (event_time, symbol) so walk-forward windows see index[0] = min / index[-1] = max.
+    ``X``/``y``/``meta`` share the same (duplicate-containing) DatetimeIndex in the same
+    row order — downstream access is positional (see :func:`killzone_array_pos`).
+    """
+    tcol = labels.index.name or "event_time"
+    lab = labels.reset_index()
+    if tcol not in lab.columns:  # unnamed index resets to the "index" column
+        lab = lab.rename(columns={lab.columns[0]: tcol})
+    fcol = feats.index.name or "index"
+    frt = feats.reset_index()
+    if fcol not in frt.columns:
+        frt = frt.rename(columns={frt.columns[0]: fcol})
+    if fcol != tcol:
+        frt = frt.rename(columns={fcol: tcol})
+    feat_cols = select_feature_cols(feats, extra_drop_cols=extra_drop_cols)
+    merged = lab.merge(frt, on=[tcol, "symbol"], how="inner", validate="one_to_one")
+    merged = merged.sort_values([tcol, "symbol"], kind="stable").reset_index(drop=True)
+    merged_i = merged.set_index(tcol)
+    X = merged_i[feat_cols]
+    # TARGET = triple-barrier OUTCOME (win=+1 label), NOT the event direction (see above).
+    y = (merged_i["label"] == 1).astype(int)  # 1 = winning trade, 0 = losing
+    meta = merged_i[meta_cols].copy()
+    # killzone one-hots of each event (from the feature side, as in the single-symbol path)
+    for kz in ["SB_London", "SB_AM", "SB_PM"]:
+        if kz in feats.columns:
+            meta[kz] = merged_i[kz]
+    return X, y, meta
+
+
 KILLZONE_NAMES = ("SB_London", "SB_AM", "SB_PM")
+
+
+def _killzone_from_sb(M: np.ndarray, sb: list[str], n: int) -> np.ndarray:
+    out = np.array(["unknown"] * n, dtype=object)
+    any_on = M.sum(axis=1) > 0
+    out[any_on] = [sb[i] for i in np.argmax(M[any_on], axis=1)]
+    return out
 
 
 def killzone_array(meta: pd.DataFrame, index: pd.Index) -> np.ndarray:
@@ -330,17 +398,36 @@ def killzone_array(meta: pd.DataFrame, index: pd.Index) -> np.ndarray:
     Prefers the labels' ``killzone`` string column; falls back to the one-hot
     ``SB_*`` indicator columns in the feature/meta frame; ``"unknown"`` when
     neither is available (then Mondrian degenerates to a single group = pooled).
+
+    LABEL-based: requires a unique ``meta`` index (single-symbol frames). For pooled
+    frames (W19, ADR-0014 — duplicate event times across symbols) use
+    :func:`killzone_array_pos`.
     """
     if "killzone" in meta.columns:
         return meta.loc[index, "killzone"].astype(str).to_numpy()
     sb = [k for k in KILLZONE_NAMES if k in meta.columns]
     if sb:
         M = meta.loc[index, sb].to_numpy(dtype=float)
-        out = np.array(["unknown"] * len(index), dtype=object)
-        any_on = M.sum(axis=1) > 0
-        out[any_on] = [sb[i] for i in np.argmax(M[any_on], axis=1)]
-        return out
+        return _killzone_from_sb(M, sb, len(index))
     return np.array(["unknown"] * len(index), dtype=object)
+
+
+def killzone_array_pos(meta: pd.DataFrame, pos: np.ndarray) -> np.ndarray:
+    """Positional variant of :func:`killzone_array` — safe when ``meta``'s index has
+    duplicates (W19 pooled frames: event times coincide across symbols).
+
+    ``pos`` are row positions into ``meta`` (which is row-aligned with ``X`` — see
+    :func:`load_event_dataset`). Identical results to the label-based call when the
+    index is unique.
+    """
+    pos = np.asarray(pos)
+    if "killzone" in meta.columns:
+        return meta["killzone"].to_numpy()[pos].astype(str)
+    sb = [k for k in KILLZONE_NAMES if k in meta.columns]
+    if sb:
+        M = meta[sb].to_numpy(dtype=float)[pos]
+        return _killzone_from_sb(M, sb, len(pos))
+    return np.array(["unknown"] * len(pos), dtype=object)
 
 
 def _fit_lgbm(
@@ -660,6 +747,13 @@ def train_advisor(
         "config.json",
         {
             "exp": exp,
+            # W19 (ADR-0014): the symbols list — pooled runs record the pooled symbols
+            # (from the labels' symbol column); single-symbol runs record [cfg.data.symbol].
+            "symbols": (
+                sorted(pd.unique(meta["symbol"].astype(str)).tolist())
+                if "symbol" in meta.columns
+                else [cfg.data.symbol]
+            ),
             # W15b: downstream jobs (meta-train/ts-eval) replay the run's exact inputs —
             # record the resolved file names so they don't have to guess from defaults.
             "features_file": Path(features_path).name,
@@ -741,6 +835,12 @@ def train_advisor(
         fit_idx, val_idx = folds[-1]
         if len(fit_idx) < 5 or len(val_idx) < 3:
             continue
+        # W19 (ADR-0014): meta access is POSITIONAL — pooled frames have duplicate event
+        # times across symbols, so .loc by index label is invalid there. With a unique
+        # index (single-symbol) the positional reads below are exactly the old .loc reads.
+        tr_pos = np.where(tr_mask)[0]
+        te_pos = np.where(te_mask)[0]
+        val_pos = tr_pos[val_idx]
         X_val, y_val = Xtr.iloc[val_idx], ytr.iloc[val_idx]
         fold_specs.append(
             {
@@ -750,15 +850,15 @@ def train_advisor(
                 "y_fit": ytr.iloc[fit_idx],
                 "X_val": X_val,
                 "y_val": y_val,
-                "ret_val": meta.loc[X_val.index, "ret_R"].to_numpy(),
+                "ret_val": meta["ret_R"].to_numpy()[val_pos],
                 # week-7 (ROUND8): killzone per val/test event — the Mondrian grouping key
-                "kz_val": killzone_array(meta, X_val.index),
-                "kz_te": killzone_array(meta, Xte.index),
+                "kz_val": killzone_array_pos(meta, val_pos),
+                "kz_te": killzone_array_pos(meta, te_pos),
                 "Xte": Xte,
                 "yte": yte.to_numpy(),
-                "te_pos": np.where(te_mask)[0],
-                "ret_te": meta.loc[Xte.index, "ret_R"].to_numpy(),
-                "dir_te": meta.loc[Xte.index, "direction"].to_numpy(),
+                "te_pos": te_pos,
+                "ret_te": meta["ret_R"].to_numpy()[te_pos],
+                "dir_te": meta["direction"].to_numpy()[te_pos],
             }
         )
 
@@ -1174,7 +1274,8 @@ def train_advisor(
         oos_trading_sized = trading_metrics_R(sized_all)
     cover_agg = float(np.nanmean(oos_cover[mask])) if mask.any() else float("nan")
     # week-7 (ROUND8): pooled OOS coverage PER KILLZONE (Mondrian audit) + pooled
-    kz_all = killzone_array(meta, X.index)
+    # (positional — W19 pooled frames have a duplicate index, ADR-0014)
+    kz_all = killzone_array_pos(meta, np.arange(len(X)))
     cover_per_kz: dict[str, float] = {}
     if mask.any():
         for kz in np.unique(kz_all[mask]):
@@ -1330,6 +1431,11 @@ def train_advisor(
         },
         index=X.index,
     )
+    if "symbol" in meta.columns:
+        # W19 (ADR-0014): pooled runs carry the symbol per OOS row — the gate's --oos
+        # recompute prices each row at cost_model_pool[symbol][killzone]. Single-symbol
+        # runs have no symbol column here, so their oos parquet is unchanged.
+        oos_df["symbol"] = meta["symbol"].to_numpy()
     if sizing in ("fixed", "half_kelly"):
         # W15-a3: the OOS size column (equity path shifted — causal) lets
         # scripts/eval_gate.py --oos recompute the sized series with pos*size
