@@ -658,6 +658,54 @@ def _recompute_from_oos(
                 pk[kz_name]["expectancy_ci_lower"] = lo
                 pk[kz_name]["expectancy_ci_upper"] = hi
     m["cost_sweep"] = rows
+    # W15-a3 (ADR-0011): when the oos parquet carries a "size" column (written causal —
+    # equity path up to t-1), also recompute the SIZED advisory series with pos*size.
+    # The gated cost_sweep rows above stay UNIT-size (gate thresholds unchanged); the
+    # sized numbers live under separate keys so the gate contract is not moved mid-wave.
+    has_size = "size" in oos.columns
+    if has_size and len(acted):
+        sz = acted["size"].astype(float).fillna(0.0)
+        pos_eff = acted["pos"].astype(float) * sz  # pos * size
+        ret_eff = acted["ret_R"].astype(float) * sz  # sized P&L (zeroed where not acted)
+        rows_sized = cost_sweep_with_ci(
+            ret_eff,
+            pos_eff,
+            grid=grid,
+            dpos=pos_eff.abs() if len(acted) else None,  # event level: |pos*size|
+            killzone=acted["killzone"] if len(acted) else None,
+            cost_R_by_killzone=cmap if (cmap and len(acted)) else None,
+        )
+        if cmap and 1.0 in grid:  # per-kz bootstrap CI at the realistic-cost row, sized
+            base = killzone_cost_series(acted["killzone"], cmap, default=1.0)
+            for row in rows_sized:
+                if abs(float(row["cost_R"]) - 1.0) > 1e-9:
+                    continue
+                pk = row.get("per_killzone")
+                if not isinstance(pk, dict):
+                    continue
+                for kz_name in list(pk):
+                    sub = acted[acted["killzone"].astype(str) == kz_name]
+                    if len(sub) == 0:
+                        continue
+                    strat = apply_cost_R(
+                        ret_eff.reindex(sub.index),
+                        pos_eff.reindex(sub.index),
+                        0.0,
+                        dpos=pos_eff.reindex(sub.index).abs(),
+                        cost_per_event=base.reindex(sub.index),
+                    )
+                    lo, hi = expectancy_ci_by_day(pd.DatetimeIndex(sub.index), strat)
+                    pk[kz_name]["expectancy_ci"] = [lo, hi]
+                    pk[kz_name]["expectancy_ci_lower"] = lo
+                    pk[kz_name]["expectancy_ci_upper"] = hi
+        m["cost_sweep_sized"] = rows_sized
+        m["oos_trading_sized"] = trading_metrics_R(
+            pd.Series(ret_eff.to_numpy(dtype=float), index=acted.index)
+        )
+        notes.append(
+            "oos parquet carries a 'size' column: sized advisory recompute (pos*size) under "
+            "'cost_sweep_sized' / 'oos_trading_sized'; gated rows stay unit-size (unchanged)"
+        )
     # per-killzone classification metrics on the filtered event set
     per_kz: dict = {}
     if len(kept):
@@ -694,6 +742,7 @@ def _recompute_from_oos(
         "n_events_oos_total": int(len(oos)),
         "n_events_oos_kept": int(len(kept)),
         "n_acted_kept": int(len(acted)),
+        "size_column": bool(has_size),  # W15-a3: sized advisory keys present iff True
     }
     notes.append(
         "recomputed on the filtered event set: cost_sweep (same grid, per-kz multiplier costs + "

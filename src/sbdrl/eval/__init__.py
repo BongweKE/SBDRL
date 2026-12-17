@@ -31,9 +31,25 @@ from sbdrl.eval.metrics import (
     trading_metrics_R,
     trading_metrics_returns,
 )
+from sbdrl.eval.sizing import (
+    DEFAULT_CAP_R,
+    SIZING_MODES,
+    fixed_fractional,
+    half_kelly_from_val_tails,
+    kelly_fraction,
+    size_series,
+    sized_pnl_R,
+)
 from sbdrl.eval.walkforward import anchored_walk_forward, purged_embargoed_folds
 
 __all__ = [
+    "fixed_fractional",
+    "half_kelly_from_val_tails",
+    "kelly_fraction",
+    "size_series",
+    "sized_pnl_R",
+    "SIZING_MODES",
+    "DEFAULT_CAP_R",
     "classification_metrics",
     "classification_metrics_with_ci",
     "expected_calibration_error",

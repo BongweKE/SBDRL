@@ -39,11 +39,22 @@ mutate all bars after `T`, every feature at bars `<= T` must be bit-identical).
      equal-H/L clusters and HTF FVG levels in §7 (`add_dol_map`).
 4. **Microstructure** (`features/microstructure.py`): `ATR`, `range`, `range_atr_ratio`, `body`,
    `body_ratio`, `upper/lower_wick`, `wick_ratio`, `ret_1/5/15/60`, `vol_20/60`, `roll_spread`.
-   **Volume block gated OFF** (`FeatureConfig.enable_volume_features=False`): `illiq_amihud`,
-   `ofi`, `vwap_dev` are NaN on every bar of h0d4r1/SPX (CFD `Volume=0`) — dead columns; flip
-   the flag on only with a volume-bearing source (e.g. ES futures).
+   **Volume block gated OFF** (`FeatureConfig.enable_volume_features=False` / `"auto"`):
+   `illiq_amihud`, `ofi`, `vwap_dev` are NaN on every bar of h0d4r1/SPX (CFD `Volume=0`) — dead
+   columns; flip the flag on only with a volume-bearing source (e.g. ES futures).
+   **W15-a4 additions** (all causal, ADR-0009 contract): always on — `vwap_session_dev_atr`
+   (session-anchored VWAP distance in ATR units; volume-weighted session VWAP with a
+   typical-price fallback when Volume=0; resets at each session open via
+   `session_segments`), `parkinson_vol_20` / `gk_vol_20` (Parkinson + Garman-Klass range vol),
+   `ret_skew_60` / `ret_kurt_60`; volume block only (auto-skipped when Volume=0) —
+   `poc_dist_atr` (session volume-profile POC distance, 0.25-pt buckets, causal argmax),
+   `vol_pctile_session` (expanding rank of bar volume within its session), `ofi_slope_20`
+   (OLS slope of `ofi`/20 bars), `signed_vol_20` (Σ sign(ret_1)·vol / Σ vol over 20 bars).
 5. **HTF context** (`features/temporal.py`): for 15m/1h/4h/1D — `htf_<tf>_open/high/low/close`,
    `htf_<tf>_ret` (merge_asof on shifted closed HTF bars, ~100% populated, lookahead-safe).
+   **W15-a4**: `add_overnight_features` adds `prev_sess_high/low/close` (previous *completed*
+   session via segment-shift; raw levels → `train.DROP_COLS`) and the ATR-normalized
+   `overnight_range_atr`, `gap_open_atr`, `dist_onh_atr`, `dist_onl_atr`.
 6. **Fractional differentiation** (`features/temporal.py`): `frac_ret` (fixed-weight FFD, causal
    orientation, `d` pinned by config), `frac_d`.
 
@@ -64,9 +75,12 @@ the old 30-vs-60 `window` drift between `pipeline.py` and `cli.py` is gone):
 ## Labels (`labels.py`)
 Triple barrier from the entry bar (only bars strictly after entry): default **TP = 2R**,
 **SL = 1×ATR**, vertical = `BarrierConfig.vertical_bars` = 60 bars. Variants behind config
-flags: `sl_mode="sweep_extreme"` (SL beyond the swept extreme) and `tp_mode="dol"` (TP at the
-opposing DoL, `2R_fallback` when no DoL on that side). Labels record `ret_R` (trade-signed),
-`mfe_R/mae_R`, `bars_held`, `entry_price`, `killzone`, `sl_source`, `tp_source`.
+flags: `sl_mode="sweep_extreme"` (SL beyond the swept extreme) and `tp_mode` — `"dol"` (TP at
+the opposing DoL, `2R_fallback` when no DoL on that side) and **W15-a1 `"dol_r"`** (`"dol_cap"`
+alias; TP at the DoL **capped at `tp_r·R`**, `tp_source="dol_r"` with `ret_R = tp_r` exactly
+when the cap binds, else `"dol"` with `ret_R = dist/risk`; suffix token `tpdolr`). Labels
+record `ret_R` (trade-signed), `mfe_R/mae_R`, `bars_held`, `entry_price`, `killzone`,
+`sl_source`, `tp_source`.
 
 **W9-B additions (ROUND11 diagnosis items 1–2, branch `fix/w9-labels`):**
 - **Label target modes** (`BarrierConfig.label_mode`, default `"hit"` = the triple-barrier
@@ -149,7 +163,7 @@ label `hit`, `min_move_atr` 0 — **unchanged contract for `train.py`**). When t
 flags are on, the SAME run additionally writes, via `labels.label_variant_sets`, files
 named `labels_<symbol>_<suffix>.parquet` with a decodable suffix
 (`labels.variant_spec` / `labels.suffix_for_spec`; token grammar
-`w<w> v<v> tp<r*10> slsweep|slatr tpdol|tpr labhit|labret|labmfe entrybar|entryretrace sep<n>`,
+`w<w> v<v> tp<r*10> slsweep|slatr tpdol|tpdolr|tpr labhit|labret|labmfe entrybar|entryretrace sep<n>`,
 standalone `SB_<killzone>`; legacy `labels.variant_suffix_meta` still returns the
 3-tuple `(window, vertical, killzone)`):
 - `labels_w<w>.parquet` per extra confluence window `w` in
@@ -167,10 +181,11 @@ standalone `SB_<killzone>`; legacy `labels.variant_suffix_meta` still returns th
   vertical barrier (ROUND8 week-7: per-killzone label files so per-killzone models train
   from one features run). Emitted when the window lever is on;
 - **W9-B barrier cross**: when `enable_barrier_variants` is on, the full cross
-  `tp_rs = (2.0, 1.5, 3.0)` × `sl_modes = ("atr", "sweep_extreme")` ×
-  `tp_modes = ("2R", "dol")` at the default window/vertical/entry/separation (minus the
-  default cell) → 11 cells: `labels_tp15/tp30/slsweep/tpdol/tp15_slsweep/tp15_tpdol/
-  tp30_slsweep/tp30_tpdol/tp15_slsweep_tpdol/tp30_slsweep_tpdol/slsweep_tpdol.parquet`;
+  `tp_rs = (1.0, 1.5, 2.0, 3.0)` × `sl_modes = ("atr", "sweep_extreme")` ×
+  `tp_modes = ("2R", "dol", "dol_r")` at the default window/vertical/entry/separation
+  (minus the default cell) → 23 cells: `labels_tp10/tp15/tp30/slsweep/tpdol/tpdolr/
+  slsweep_tpdolr/tp10_slsweep/…/tp30_slsweep_tpdolr.parquet` (W15-a1 adds the `tp10` and
+  `tpdolr` cells);
 - **W9-B label modes**: per non-default `label_modes = ("hit", "sign_ret_R", "mfe_sign")` →
   `labels_labret.parquet` / `labels_labmfe.parquet` (same default events, different label
   target; per-mode counts in the summary under `label_mode_counts`);
@@ -189,7 +204,12 @@ standalone `SB_<killzone>`; legacy `labels.variant_suffix_meta` still returns th
   `(window=60, sl_mode="sweep_extreme", tp_mode="dol")` →
   `labels_w60_slsweep_tpdol.parquet`, plus `(window=45, min_separation=5)` →
   `labels_w45_sep5.parquet` and `(window=60, min_separation=5)` →
-  `labels_w60_sep5.parquet`. A combo is emitted only when **every axis it overrides**
+  `labels_w60_sep5.parquet`. **W15-a1** appends the 11 new TP:SL-sweep cells of the 12-cell
+  matrix `tp_r {1.0,1.5,2.0} × window {45,60} × exit {slsweep+fixed-R, slsweep+dol_r}`
+  (`labels_w45_tp10_slsweep/w45_tp15_slsweep/w45_tp10_slsweep_tpdolr/w45_tp15_slsweep_tpdolr/
+  w45_slsweep_tpdolr/w60_tp10_slsweep/w60_tp15_slsweep/w60_slsweep/w60_tp10_slsweep_tpdolr/
+  w60_tp15_slsweep_tpdolr/w60_slsweep_tpdolr.parquet`; `w45_slsweep` already existed).
+  A combo is emitted only when **every axis it overrides**
   (value ≠ config default) has its `enable_*_variants` lever on
   (`labels._combo_axis_families` / `_variant_specs`), so `sbdrl features --variants`
   or `SBDRL_VARIANTS=all` emits all of them, while the default all-flags-off run emits
@@ -219,8 +239,8 @@ the window lever.) Causality is unchanged — every variant set uses the same
 min-move filter's ATR/sweep extreme; barriers only post-entry bars; per-killzone sets
 only filter event rows; combo sets only re-run detection/labeling at their overridden
 window/separation and barriers at their overridden tp/sl) and is covered by the
-future-mutation leak test over ALL emitted suffixes (31 with the W11 combos) plus a
-synthetic end-to-end leak test over `run_features_and_labels` (31 files, base vs
+future-mutation leak test over ALL emitted suffixes (54 with the W11 + W15-a1 combos) plus a
+synthetic end-to-end leak test over `run_features_and_labels` (54 files, base vs
 post-T-mutated, T chosen so even the v60 horizon is pre-cut). The train-window lever
 (365→180d etc.) belongs to `train.py` (other workstream).
 

@@ -19,3 +19,4 @@ Write one for: new dependency, data/model contract change, security/auth, infra 
 - [0008](0008-cicd-adr-docs-conventions.md) — CI/CD, ADR, docs, secrets, hooks conventions
 - [0009](0009-leak-fixes-and-confluence-spec.md) — P0 leak fixes (causal pivots/OB, HTF asof-join, FFD orientation, WFO embargo) + Silver Bullet confluence spec
 - [0010](0010-advisor-packaging.md) — Packaged historic advisor: per-bar advice (tiers A/B/C, abstain) + provenance + model card from a finished run; honest "no edge on SPX CFD" packaging
+- [0011](0011-w15a-dolr-sweep-sizing-features.md) — W15a: capped-DoL `dol_r` TP mode + 12-cell TP:SL sweep label matrix, eval-side sizing (half-Kelly/fixed on pooled val tails, `size` column), top-5 causal microstructure features

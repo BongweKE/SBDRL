@@ -58,7 +58,7 @@ from sbdrl.features.ict import (
 )
 from sbdrl.features.ict_ext import add_dol_map, add_week5_layer
 from sbdrl.features.microstructure import add_microstructure_features
-from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context
+from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context, add_overnight_features
 from sbdrl.labels import (
     VariantSpec,
     find_confluence_events,
@@ -107,6 +107,8 @@ def build_features(
     df = pd.concat([df, detect_liquidity_sweeps(df, pool_high, pool_low)], axis=1)
     df = pd.concat([df, detect_order_blocks(df, df["ATR"])], axis=1)
     df = add_htf_context(df, cfg.features.htf_timeframes)
+    # W15-a4 (f): overnight range/gap vs the previous (completed) session, in ATR units
+    df = add_overnight_features(df)
     # Enriched DoL map (prev-day/week/session H/L + equal-H/L clusters + HTF FVG levels)
     # replaces the plain draw_on_liquidity_levels: same dol_buy/dol_sell names (still in
     # train.DROP_COLS) plus the week-5 scale-free distance features (ROUND6 item 3.1).
