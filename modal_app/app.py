@@ -658,7 +658,7 @@ def gpu_check(gpu: str = "T4") -> dict:
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
-def evaluate(run_id: str, matrix_size: int = 1) -> dict:
+def evaluate(run_id: str, matrix_size: int = 1, symbol: str = "") -> dict:
     """Recompute the full anti-overfitting summary for a finished run (ROUND5 MEDIUM-7).
 
     Reads /runs/<run_id>/artifacts/{metrics.json,oos_predictions.parquet}, computes pooled +
@@ -738,19 +738,21 @@ def evaluate(run_id: str, matrix_size: int = 1) -> dict:
     metrics["dsr_corrected_detail"] = dsr
     metrics["dsr_naive_artifact"] = metrics.get("dsr")
 
-    # cost model: find the features-run summary whose dataset_revision matches this run's config
+    # cost model: per-symbol features-run summary (symbol passed from the entrypoint); fall
+    # back to scanning all summaries for one carrying a cost_model.
     cost_model = None
     try:
-        cfg = json.loads((run_dir / "config.json").read_text())
-        want = cfg.get("dataset_revision", "")
-        for sp in sorted(Path("/runs").glob("features_label_summary_*.json")):
+        candidates = []
+        if symbol:
+            sp = Path("/runs") / f"features_label_summary_{symbol}.json"
+            if sp.exists():
+                candidates.append(sp)
+        if not candidates:
+            candidates.extend(sorted(Path("/runs").glob("features_label_summary_*.json")))
+        for sp in candidates:
             s = json.loads(sp.read_text())
-            if (
-                want
-                and s.get("dataset_revision", "").startswith(want.split("@")[0])
-                and want.split("@")[-1][:7] in s.get("dataset_revision", "")
-            ):
-                cost_model = s.get("cost_model")
+            if s.get("cost_model"):
+                cost_model = s["cost_model"]
                 break
     except Exception as exc:  # noqa: BLE001
         print(f"[eval] cost_model lookup failed: {exc!r}")
@@ -895,6 +897,6 @@ def main(
             )
         )
     elif job == "eval":
-        print(evaluate.remote(run_id, matrix_size))
+        print(evaluate.remote(run_id, matrix_size, symbol))
     else:
         raise SystemExit(f"unknown job {job!r} (ingest|eda|features|gpu-check|train|eval)")
