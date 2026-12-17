@@ -49,6 +49,29 @@ fallback deliverable: ship the honest advisor with abstain-heavy behavior.
 - Model push to `h0d4r1/sbdrl-models` stays behind `--push` + the `sbdrl-hf-write` Modal
   secret (ADR-0006, docs/sops.md §2/§5).
 
+## Amendment 2026-12-17 (W13, branch `fix/w13-final`) — killzone-list filter (`--killzones`) + filtered provenance expectancy; London no-trade on ES
+
+ROUND13 (ES futures, net of the realistic per-killzone cost AM 0.112R / PM 0.125R /
+London 1.2R): AM +0.268R (n=84), PM +0.158R (n=38), **London −1.040R (n=79, CI
+significantly negative)** — on ES the London killzone is a **no-trade zone** at realistic
+cost. Decisions (implemented in `src/sbdrl/advisor.py`, `src/sbdrl/cli.py`; tests in
+`tests/test_advisor.py`; docs in `docs/advisor.md`):
+
+- `load_run_advice` / `advise_bars` accept **`killzones`** (list or comma string) in
+  addition to the single `killzone`; CLI: `sbdrl advise … --killzones SB_AM,SB_PM`.
+  `ES_NO_TRADE_KILLZONES = ("SB_London",)`, `ES_RECOMMENDED_KILLZONES = ("SB_AM",
+  "SB_PM")` are exported for ES runs.
+- With a filter active, the provenance block gains **`filtered_expectancy`**: the acted-set
+  expectancy (n_trades, expectancy_R + by-day bootstrap CI, cum_R, hit_rate) **recomputed
+  on the filtered event set** at the run's cost, per killzone, and — when
+  `metrics.json["cost_model"]` exists — at the realistic per-killzone cost (gate
+  `cost_sweep[1.0]` semantics, `dpos=|pos|`, plus `blended_cost_R`). The headline
+  provenance fields (`n_trades` / `act_rate` / `expectancy_R` / `cum_R`) are replaced by
+  the filtered values, the unfiltered ones kept under `"unfiltered"`, and
+  `killzones_filter` records the active list.
+- The gate side mirrors this: `scripts/eval_gate.py --profile v2 --exclude-killzones
+  SB_London [--oos …]` (ADR-0007 W13 amendment). No Modal run from this branch.
+
 ## Note on numbering
 Filed as `0010` (next sequential number enforced by `scripts/check_adrs.sh` on this base);
 renumber to `0012` if/when `0010`/`0011` land from other week-8 branches first.

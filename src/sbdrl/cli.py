@@ -156,7 +156,17 @@ def label(
 
 
 @app.command()
-def train(exp: str = typer.Option("gbm-baseline")):
+def train(
+    exp: str = typer.Option("gbm-baseline"),
+    min_act_rate: float = typer.Option(
+        0.10,
+        "--min-act-rate",
+        help="W13: act-rate feasibility floor for the pooled act-rule tuning — the tuned "
+        "(alpha, p_thresh) must act on >= this fraction of pooled val events; raise it "
+        "(e.g. 0.30) to target the edge gate's n_trades >= 300 floor. Recorded in "
+        "config.json + metrics.json[tuning]",
+    ),
+):
     """Train the GBM advisor under walk-forward on cached features+labels (CPU)."""
     from sbdrl.train import train_advisor
 
@@ -167,6 +177,7 @@ def train(exp: str = typer.Option("gbm-baseline")):
         cfg=cfg,
         paths=cfg.paths,
         exp=exp,
+        min_act_rate=min_act_rate,
     )
     rprint(f"[green]trained[/green] run_id={result['run_id']}")
     rprint(result["metrics"]["oos_classification"])
@@ -187,6 +198,14 @@ def advise(
     out: str = typer.Option("advice.parquet", help="Output advice parquet (+ .provenance.json)"),
     killzone: str | None = typer.Option(
         None, "--killzone", help="Filter to one killzone, e.g. SB_AM"
+    ),
+    killzones: str | None = typer.Option(
+        None,
+        "--killzones",
+        help="W13 (ROUND13): comma-separated killzone filter, e.g. SB_AM,SB_PM. For ES runs "
+        "use --killzones SB_AM,SB_PM — London is a NO-TRADE zone on ES at realistic cost "
+        "(1.2R spread cost; ROUND13: London -1.040R net vs AM +0.268R / PM +0.158R). With a "
+        "filter active the provenance expectancy is recomputed on the filtered event set",
     ),
     features: str | None = typer.Option(
         None, "--features", help="Bar-level historic mode: features parquet to score"
@@ -211,18 +230,26 @@ def advise(
     plus a provenance sidecar (PR-AUC, coverage, ECE, PBO, DSR, edge-gate verdict).
     Bar mode (--features + --model): score killzone bars of a features parquet with a saved
     model bundle under the SAME act rule; outside killzones -> abstain. See docs/advisor.md.
+    --killzone/--killzones filter the advice rows (W13: for ES runs --killzones SB_AM,SB_PM;
+    London is no-trade on ES at 1.2R cost, ROUND13) and the provenance expectancy is
+    recomputed on the filtered set.
     """
     from pathlib import Path
 
     from sbdrl.advisor import advise_bars, load_run_advice
 
     if run_dir:
-        sheet = load_run_advice(Path(run_dir), killzone=killzone)
+        sheet = load_run_advice(Path(run_dir), killzone=killzone, killzones=killzones)
     elif features:
         if not model:
             raise typer.BadParameter("--model is required together with --features (bar mode)")
         sheet = advise_bars(
-            features, model, labels_path=labels, killzone=killzone, include_outside=include_outside
+            features,
+            model,
+            labels_path=labels,
+            killzone=killzone,
+            killzones=killzones,
+            include_outside=include_outside,
         )
     else:
         raise typer.BadParameter("give --run-dir (run mode) or --features + --model (bar mode)")

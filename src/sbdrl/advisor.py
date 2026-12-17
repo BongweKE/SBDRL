@@ -34,6 +34,18 @@ bar mode, when the model bundle contains a fitted conformal advisor, the sets ar
 
 Also here: :func:`render_run_model_card` renders ``docs/model-card-template.md`` with a
 run's metrics + gate verdict (``sbdrl model-card --run-dir ...``).
+
+W13 (ROUND13 killzone-filtered advisor): ``load_run_advice`` / ``advise_bars`` accept a
+``killzones`` LIST filter (CLI ``--killzones SB_AM,SB_PM``) in addition to the single
+``--killzone``. On ES futures the SB_London killzone is a **no-trade zone at realistic
+cost** (1.2R spread cost; ROUND13 measured London at -1.040R net vs AM +0.268R / PM
++0.158R), so ES runs should advise ``--killzones SB_AM,SB_PM``
+(:data:`ES_RECOMMENDED_KILLZONES`). With a filter active, the provenance block carries a
+``filtered_expectancy`` section recomputed ON THE FILTERED event set (n_trades, act_rate,
+expectancy_R + by-day bootstrap CI, cum_R, per-killzone breakdown — at the run's cost
+and, when the run's metrics carry a ``cost_model``, at the realistic per-killzone cost), and
+the headline provenance fields (n_trades / act_rate / expectancy_R / cum_R) are replaced
+by the filtered values with the unfiltered ones kept under ``"unfiltered"``.
 """
 
 from __future__ import annotations
@@ -69,6 +81,13 @@ TIER_WATCH = "B"
 TIER_ABSTAIN = "C"
 
 KILLZONE_COLS = ("SB_London", "SB_AM", "SB_PM")
+
+# ROUND13 (W13): on ES futures the SB_London killzone is a NO-TRADE zone at realistic cost
+# (1.2R spread cost vs R size ~1.25pt; ROUND13 evidence net of realistic per-killzone
+# cost: AM +0.268R (n=84), PM +0.158R (n=38), London -1.040R (n=79, CI significantly
+# negative)). For ES runs advise --killzones SB_AM,SB_PM.
+ES_NO_TRADE_KILLZONES = ("SB_London",)
+ES_RECOMMENDED_KILLZONES = ("SB_AM", "SB_PM")
 
 # Week-8 honest finding, attached to every advice sheet + model card (ROUND9 week-7:
 # no solid ranking edge on SPX CFD; the gate FAILs; the advisor abstains by design).
@@ -212,7 +231,121 @@ def _read_run_files(run_dir: Path) -> tuple[pd.DataFrame, dict, dict]:
     return oos, metrics, config
 
 
-def load_run_advice(run_dir: str | Path, killzone: str | None = None) -> AdviceSheet:
+def _resolve_killzones(
+    killzone: str | None, killzones: list[str] | tuple[str, ...] | str | None
+) -> list[str] | None:
+    """Normalize the ``--killzone`` (single) + ``--killzones`` (comma list) CLI filters to
+    a deduped list of killzone names; ``None`` = no filter (all killzones)."""
+    ks: list[str] = []
+    if killzone:
+        ks.append(str(killzone).strip())
+    if killzones:
+        if isinstance(killzones, str):
+            ks.extend(k.strip() for k in killzones.split(",") if k.strip())
+        else:
+            ks.extend(str(k).strip() for k in killzones if str(k).strip())
+    out = list(dict.fromkeys(k for k in ks if k))
+    return out or None
+
+
+def _expectancy_block(
+    acted_df: pd.DataFrame,
+    cost: float = 0.0,
+    cost_R_by_killzone: dict[str, float] | None = None,
+) -> dict:
+    """Expectancy block for an acted-event frame: n_trades, act_rate (of the parent set is
+    the caller's job), expectancy_R + by-day block-bootstrap CI, cum_R, hit_rate — at the
+    run's flat ``cost`` or at the realistic per-killzone cost (``cost_R_by_killzone``,
+    multiplier 1.0, same semantics as the gate's cost_sweep[1.0] row)."""
+    from sbdrl.eval.costs import apply_cost_R, killzone_cost_series
+    from sbdrl.eval.metrics import expectancy_ci_by_day, trading_metrics_R
+
+    if len(acted_df) == 0:
+        return {
+            "n_trades": 0,
+            "expectancy_R": None,
+            "expectancy_ci": None,
+            "expectancy_ci_lower": None,
+            "cum_R": 0.0,
+            "hit_rate": None,
+        }
+    ret = acted_df["ret_R"].astype(float)
+    pos = (
+        acted_df["pos"].astype(float)
+        if "pos" in acted_df.columns
+        else pd.Series(1.0, index=acted_df.index)
+    )
+    if cost_R_by_killzone:
+        cpe = killzone_cost_series(
+            acted_df["killzone"].astype(str), cost_R_by_killzone, default=0.0
+        )
+        strat = apply_cost_R(ret, pos, 0.0, dpos=pos.abs(), cost_per_event=cpe)
+        cost_label: object = {"per_killzone_multiplier": 1.0, **cost_R_by_killzone}
+    else:
+        strat = apply_cost_R(ret, pos, float(cost), dpos=pos.abs())
+        cost_label = float(cost)
+    lo, hi = expectancy_ci_by_day(pd.DatetimeIndex(pd.to_datetime(acted_df.index, utc=True)), strat)
+    tm = trading_metrics_R(strat)
+    return {
+        "n_trades": int(tm["n_trades"]),
+        "expectancy_R": tm["expectancy_R"],
+        "expectancy_ci": [lo, hi],
+        "expectancy_ci_lower": lo,
+        "expectancy_ci_upper": hi,
+        "cum_R": tm["cum_R"],
+        "hit_rate": tm["hit_rate"],
+        "cost_R": cost_label,
+    }
+
+
+def _filtered_provenance(
+    oos: pd.DataFrame, df: pd.DataFrame, metrics: dict, config: dict, ks: list[str] | None
+) -> dict:
+    """W13: provenance expectancy recomputed ON THE FILTERED event set (``df`` = the
+    killzone-filtered OOS frame). Returns a block with the filtered headline stats at the
+    run's cost, the per-killzone breakdown, and — when the run's metrics carry a
+    ``cost_model`` — the same at the realistic per-killzone cost (gate cost_sweep[1.0]
+    semantics)."""
+    from sbdrl.eval.costs import blended_cost_R, cost_R_map
+
+    cost = float(config.get("cost", 0.0) or 0.0)
+    acted_all = oos[oos["act"].astype(bool)]
+    acted_f = df[df["act"].astype(bool)] if len(df) else df.iloc[0:0]
+    cmap = cost_R_map(metrics.get("cost_model"))
+    block: dict = {
+        "killzones": ks,
+        "n_events_oos_total": int(len(oos)),
+        "n_events_oos_filtered": int(len(df)),
+        "at_run_cost": _expectancy_block(acted_f, cost=cost),
+        "per_killzone": {
+            kz: _expectancy_block(acted_f[acted_f["killzone"].astype(str) == kz], cost=cost)
+            for kz in sorted(df["killzone"].astype(str).unique())
+        }
+        if len(df)
+        else {},
+    }
+    if cmap:
+        block["at_realistic_cost_R"] = _expectancy_block(acted_f, cost_R_by_killzone=cmap)
+        block["at_realistic_cost_R_per_killzone"] = {
+            kz: _expectancy_block(
+                acted_f[acted_f["killzone"].astype(str) == kz], cost_R_by_killzone=cmap
+            )
+            for kz in sorted(df["killzone"].astype(str).unique())
+        }
+        n_by_kz = {
+            kz: float(v.get("n_trades", 0) or 0)
+            for kz, v in block["at_realistic_cost_R_per_killzone"].items()
+        }
+        block["blended_cost_R"] = blended_cost_R(cmap, n_by_kz)
+    block["unfiltered_at_run_cost"] = _expectancy_block(acted_all, cost=cost)
+    return block
+
+
+def load_run_advice(
+    run_dir: str | Path,
+    killzone: str | None = None,
+    killzones: list[str] | tuple[str, ...] | str | None = None,
+) -> AdviceSheet:
     """Run mode: re-emit a finished run's per-event advice from its artifacts.
 
     Reads ``artifacts/oos_predictions.parquet`` + ``metrics.json`` + ``config.json`` and
@@ -221,7 +354,11 @@ def load_run_advice(run_dir: str | Path, killzone: str | None = None) -> AdviceS
     flags + the run's tuned ``p_thresh`` with the SAME act rule semantics (tier A exactly
     where the run acted). ``conformal_set`` is exact for acted events ([win]) and a sound
     superset otherwise (see module docstring). The provenance block carries the run's
-    confidence metrics + edge-gate verdict. ``killzone`` (e.g. ``"SB_AM"``) filters rows.
+    confidence metrics + edge-gate verdict. ``killzone`` (e.g. ``"SB_AM"``) / ``killzones``
+    (e.g. ``["SB_AM", "SB_PM"]`` or ``"SB_AM,SB_PM"``) filter rows — W13: for ES runs use
+    ``killzones=ES_RECOMMENDED_KILLZONES`` (London is no-trade on ES at 1.2R cost,
+    ROUND13); with a filter active the provenance expectancy is recomputed on the
+    filtered set (``provenance["filtered_expectancy"]``).
     """
     oos, metrics, config = _read_run_files(Path(run_dir))
     p_thresh = config.get("tuned_p_thresh") or (metrics.get("tuning") or {}).get("p_thresh")
@@ -229,10 +366,11 @@ def load_run_advice(run_dir: str | Path, killzone: str | None = None) -> AdviceS
         p_thresh = 0.5
     p_thresh = float(p_thresh)
     flat_mass = float(config.get("flat_mass", 0.0))
+    ks = _resolve_killzones(killzone, killzones)
 
     df = oos
-    if killzone is not None:
-        df = df[df["killzone"].astype(str) == killzone]
+    if ks is not None:
+        df = df[df["killzone"].astype(str).isin(ks)]
     acted = df["act"].to_numpy(dtype=bool)
     p_cal = df["proba_cal"].to_numpy(dtype=float)
     p_raw = df["proba_raw"].to_numpy(dtype=float)
@@ -257,9 +395,26 @@ def load_run_advice(run_dir: str | Path, killzone: str | None = None) -> AdviceS
     provenance["mode"] = "run"
     provenance["run_dir"] = str(run_dir)
     provenance["killzone_filter"] = killzone
+    provenance["killzones_filter"] = ks
     provenance["p_thresh"] = p_thresh
     provenance["flat_mass"] = flat_mass
     provenance["n_advice_rows"] = int(len(advice))
+    if ks is not None:
+        # W13: recompute the provenance expectancy on the FILTERED event set and make the
+        # headline fields the filtered values (unfiltered kept under "unfiltered")
+        fprov = _filtered_provenance(oos, df, metrics, config, ks)
+        provenance["filtered_expectancy"] = fprov
+        provenance["unfiltered"] = {
+            "n_trades": provenance.get("n_trades"),
+            "act_rate": provenance.get("act_rate"),
+            "expectancy_R": provenance.get("expectancy_R"),
+            "cum_R": provenance.get("cum_R"),
+        }
+        at_cost = fprov["at_run_cost"]
+        provenance["n_trades"] = at_cost["n_trades"]
+        provenance["act_rate"] = float(at_cost["n_trades"] / len(df)) if len(df) else 0.0
+        provenance["expectancy_R"] = at_cost["expectancy_R"]
+        provenance["cum_R"] = at_cost["cum_R"]
     return AdviceSheet(advice=advice, provenance=provenance, mode="run")
 
 
@@ -285,6 +440,7 @@ def advise_bars(
     model_path: str | Path,
     labels_path: str | Path | None = None,
     killzone: str | None = None,
+    killzones: list[str] | tuple[str, ...] | str | None = None,
     p_thresh: float | None = None,
     include_outside: bool = False,
 ) -> AdviceSheet:
@@ -298,9 +454,10 @@ def advise_bars(
       conformal advisor no singleton can be certified, so every bar abstains (sound).
     - ``direction`` per bar comes from ``labels_path`` (event direction) when given, else
       from the bar's own FVG flags (``fvg_bull``/``fvg_bear``), else 0 (flat).
-    - Bars outside the killzones (or outside ``--killzone`` when given) are NOT scored:
-      ``p_raw``/``p_cal`` are NaN, ``acted=False``, tier C. They only appear in the output
-      when ``include_outside=True``.
+    - Bars outside the killzones (or outside the ``killzone``/``killzones`` filter when
+      given — W13: ES runs use ``killzones=("SB_AM", "SB_PM")``, London is no-trade on ES
+      at 1.2R cost) are NOT scored: ``p_raw``/``p_cal`` are NaN, ``acted=False``, tier C.
+      They only appear in the output when ``include_outside=True``.
     """
     import joblib
 
@@ -316,7 +473,8 @@ def advise_bars(
     p_thresh = float(p_thresh)
 
     kz, in_sb = _bar_killzones(feats)
-    scored = in_sb if killzone is None else (in_sb & (kz == killzone))
+    ks = _resolve_killzones(killzone, killzones)
+    scored = in_sb if ks is None else (in_sb & np.isin(kz, ks))
 
     # direction per bar: labels (event direction) > FVG flags at the bar > 0 (flat)
     direction_source = "none"
@@ -376,6 +534,7 @@ def advise_bars(
         "model_path": str(model_path),
         "labels_path": str(labels_path) if labels_path else None,
         "killzone_filter": killzone,
+        "killzones_filter": ks,
         "include_outside": bool(include_outside),
         "n_bars": int(len(feats)),
         "n_scored_bars": int(scored.sum()),

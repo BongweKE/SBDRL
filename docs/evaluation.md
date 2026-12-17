@@ -149,6 +149,9 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
   "n_configs_effective": …,     // W11 gate v2: matrix size M = configs searched, logged for the
                   // DSR N=M check (overfit.n_trials is the legacy alias; the gate also accepts
                   // dsr_corrected_detail.pooled.n_trials)
+  "killzone_filter": {"excluded": ["SB_London"], "source": "oos:…|metrics-rows", …},  // W13: set by
+                  // scripts/eval_gate.py --exclude-killzones [--oos …] — the gate evaluated the
+                  // FILTERED event set (AM/PM-only ES advisor, ROUND13)
   "holm_p_value": …,           // optional explicit one-sided p (expectancy>0 at gated cost) for
                   // --matrix Holm; else derived from the gated cost_sweep row's CI
   "cost_sweep": [{"cost_R": 0.1, "n_trades": …, "cum_R": …, "expectancy_R": …,
@@ -189,7 +192,9 @@ per-killzone classification metrics. Decisions use CI **lower bounds** only.
 - **(α, p_thresh) tuned ONCE on the POOLED purged/embargoed val tails of all folds**
   (`tune_mode="pooled"`, default). Per-fold tuning on a ~20–40-event tail picks extremes and the
   singleton rule never fires (gbm-v3: **0/858 events acted**). Feasibility filter on the pooled val:
-  `val act_rate ≥ min_act_rate` (default **0.10** — aim ≥ 10% of events acted) **and** `val coverage ∈
+  `val act_rate ≥ min_act_rate` (default **0.10** — aim ≥ 10% of events acted; **W13: raise it,
+  e.g. `--min-act-rate 0.30` on `sbdrl train` / the Modal train job, to target the gate's
+  n_trades ≥ 300 acted-trade floor**) **and** `val coverage ∈
   coverage_band` (default **[0.85, 0.95]**); objective = cost-aware net R on the pooled val tail;
   tie-break = fewer trades. If no grid point is feasible, fall back to max net R and record
   `constraints_met: false` (never silently relax the coverage band). `tune_mode="per_fold"` keeps the
@@ -263,6 +268,8 @@ reason on the FAIL line. **A missing key is an explicit FAIL, never a pass.**
 ```
 PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json                 # default profile v1
 PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --costs evals/es_costs.json
+PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --costs evals/es_costs.json \
+    --exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet   # W13 AM/PM-only ES gate
 PYTHONPATH=src python scripts/eval_gate.py --matrix matrix.json --profile v2             # matrix + Holm
 ```
 
@@ -309,6 +316,41 @@ pooled coverage ∈ [0.85, 0.95], n_trades ≥ 300, missing key = FAIL):
 | 11 | `positive_year_fraction` | ≥ 0.60 (was 0.70) |
 | 12 | `breakeven_cost_R` (top-level or `cost_sweep[0].breakeven_cost_R`) | ≥ 0.20R |
 | 13 | `n_constant_folds` / `n_folds` | < 50% of folds |
+| 14 | W13: `per_kz_expectancy.<kz>@1.0R` — per-killzone `expectancy_R` **and** `expectancy_ci_lower` on the `cost_sweep[1.0]` realistic-cost row's `per_killzone` breakdown | each: exp ≥ 0.05R **and** CI lower > 0 |
+| 15 | W13: summary `per_kz_expectancy>=2/3` | ≥ 2/3 of the killzones present (after `--exclude-killzones`) pass #14 |
+
+#### W13 killzone filter — `--exclude-killzones` / `--oos` (ROUND13, AM/PM-only ES advisor)
+
+ROUND13 evidence net of the realistic per-killzone ES cost: AM +0.268R (n=84, CI
+−0.012..+0.506), PM +0.158R (n=38), **London −1.040R (n=79, CI significantly negative —
+1.2R spread cost)**. The advisor is therefore killzone-filtered (AM/PM) and the gate
+must be able to evaluate the filtered advisor. `--exclude-killzones SB_London`
+(comma list, default empty) makes the cost sweep / expectancy / n_trades /
+positive-year checks run on the **filtered event set**:
+
+- with `--oos runs/<run_id>/artifacts/oos_predictions.parquet`, the gate recomputes
+  `cost_sweep` (same grid as the run, per-killzone multiplier costs, plus a per-killzone
+  by-day bootstrap CI at the `cost_R == 1.0` realistic-cost row), `per_killzone`
+  classification, `per_year` / `positive_year_fraction`, `acted_rule` / `oos_trading`,
+  and stamps `metrics["killzone_filter"]` — using the same `sbdrl.eval.costs` /
+  `sbdrl.eval.metrics` implementations as the eval job (event level: `dpos=|pos|`, one
+  round trip per acted event). This path lazily imports pandas/numpy and the repo `src/`
+  (added to `sys.path` automatically); the default path stays pure stdlib for CI;
+- without `--oos`, the gate filters the `per_killzone` dict and each `cost_sweep` row's
+  `per_killzone` breakdown, re-aggregating the pooled `n_trades` / `cum_R` /
+  `expectancy_R` / `hit_rate` from the remaining killzones (n_trades-weighted). Pooled CIs
+  and `per_year` are **not** recomputable from rows alone — the printed `[note]` says so;
+  use `--oos` for the exact filtered recompute.
+
+Checks #2 (per-kz PR-AUC CI) and #14/#15 (per-kz expectancy at realistic cost) then run
+on the killzones that remain after the filter — e.g. with `--exclude-killzones
+SB_London`, #15 needs 2/2 of {AM, PM}. A missing per-kz breakdown on the realistic-cost
+row (or a missing per-kz CI) is an explicit FAIL, never a pass.
+
+**W13 fix in the eval job** (`modal_app/app.py::evaluate`): the cost sweep now passes
+`dpos=acted["pos"].abs()` at event level (one round trip per acted event, per the cost
+contract above) — previously the default `|Δpos|` charged cost only on position
+transitions within the acted frame.
 
 **Per-killzone realistic cost.** v2 reads the per-killzone `cost_model` from
 `metrics.json["cost_model"]` (the features run writes it via
