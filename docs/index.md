@@ -22,6 +22,7 @@ Canonical docs for the Silver Bullet ML advisor. Read `AGENTS.md` (repo root) fi
 
 ## Expert review & research
 - [council/](council/) — council-of-experts round syntheses (dated, verdicts + action items)
+- [council/ROUND21_W22-W25.md](council/ROUND21_W22-W25.md) — latest round (2026-12-17): W21–W24 pooled readout (best `pool-w24-3sym-dr10-m10` 17/21, PBO 0.071, DSR 0.996; `pool-w21-w45-dr10-s30` +0.276R both-kz positive), pool filename collision fix (#56), pure-SB ablation verdict, 9:30-gap 70% claim falsified (ES top-quartile 31.6%), W25 plan
 - [council/RESEARCH_PAPER_2026-12-17.md](council/RESEARCH_PAPER_2026-12-17.md) — research paper (2026-12-17): 18 waves of leak-free WFO evidence, gate-v2 status, champions (ES w45tpdol htfoff +0.146R net excl-London PBO 0.075; NAS100USD w60tpdol-loose +0.818R AM +1.03), every number cited to `evals/*.json` / `runs/*-metrics.json` / `docs/analysis/run-metrics.csv`
 - [research/](research/) — raw research reports from the groundwork subagents (`research/inbox/`)
 

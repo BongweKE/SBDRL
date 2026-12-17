@@ -2,6 +2,12 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND21 council readout — 2026-12-17 — branch `fix/round21`
+Docs-only round: `docs/council/ROUND21_W22-W25.md` (W21–W24 pooled waves; W25 in flight),
+13 W21–W24 run rows appended to `docs/analysis/run-metrics.csv` (75 → 88), 13 metrics files
+copied to `evals/pool-w2[1-4]*-metrics.json` (81 → 94). PR #56 (pool filenames carry the
+symbol-set token) is the only code change in main this round.
+
 ## W20 spec-driven levers code PR — 2026-12-17 — branch `fix/w20-impl` (ADR-0015)
 Implements the owner-supplied ICT SB validation spec
 (`docs/research/inbox/ict-sb-validation-spec-2026-12-17.md`). **All new axes are off by
