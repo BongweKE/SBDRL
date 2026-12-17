@@ -516,7 +516,9 @@ def replay_run_signals(
     run_dir = Path(run_dir)
     cfg_json = json.loads((run_dir / "config.json").read_text())
     metrics = json.loads((run_dir / "metrics.json").read_text())
-    exp = exp or run_dir.name.rsplit("-", 2)[0]
+    # exp from config.json — run_id = <exp>-<sha>-<YYYYMMDD-HHMMSS> and the timestamp
+    # itself contains a dash, so rsplit("-", 2) leaves the sha attached (W15b bug).
+    exp = exp or cfg_json.get("exp") or run_dir.name.rsplit("-", 3)[0]
     bundle = joblib.load(Path(models_dir) / exp / "model.pkl")
     models = bundle["models"]
     feature_cols = list(bundle["feature_cols"])
@@ -748,7 +750,9 @@ def run_meta_train(
     metrics_path = run_dir / "metrics.json"
     metrics = json.loads(metrics_path.read_text())
     cfg_json = json.loads((run_dir / "config.json").read_text())
-    exp = run_dir.name.rsplit("-", 2)[0]
+    # exp from config.json — run_id = <exp>-<sha>-<YYYYMMDD-HHMMSS>; the timestamp contains
+    # a dash, so rsplit("-", 2) leaves the sha attached and /models/<exp>/model.pkl 404s.
+    exp = cfg_json.get("exp") or run_dir.name.rsplit("-", 3)[0]
 
     processed = Path(paths.processed)
     symbol = symbol or "ES"
