@@ -67,7 +67,7 @@ H1_RENAME = {
     "garch_model": "h1_garch_model",
 }
 
-ARMS = ("none", "same", "opp")
+ARMS = ("none", "same", "opp", "same_soft")
 
 
 # ---------------------------------------------------------------------------
@@ -496,6 +496,7 @@ def apply_arms(
     mindol_mask: pd.Series | None = None,
     out_dir: Path | None = None,
     mindol_r: float = 2.0,
+    bias_conf_at_events: pd.Series | None = None,
 ) -> dict:
     """Write one arm parquet per arm: ``act`` AND-ed with the pre-registered bias mask.
 
@@ -513,11 +514,24 @@ def apply_arms(
     sign = pd.Series(bias_at_events.reindex(oos.index).to_numpy(dtype=float), index=oos.index)
     sign = sign.fillna(0.0)
 
+    # W18: soft same-direction arm — sign agrees AND |h1_bias_conf| >= the event-median
+    # confidence (deterministic, pre-registered; keeps more trades than the hard "same").
+    conf = None
+    if bias_conf_at_events is not None:
+        conf = pd.Series(
+            bias_conf_at_events.reindex(oos.index).to_numpy(dtype=float), index=oos.index
+        ).fillna(0.0)
+        conf_thr = float(conf.abs().median())
+    else:
+        conf_thr = 0.0
+
     def mask_for(arm: str) -> pd.Series:
         if arm == "none":
             return pd.Series(True, index=oos.index)
         if arm == "same":
             return sign == direction
+        if arm == "same_soft":
+            return (sign == direction) & (conf.abs() >= conf_thr)
         return sign == -direction  # "opp"
 
     k = int(round(mindol_r * 10))
@@ -637,13 +651,24 @@ def run_ts_arms(
         bias = expanding_bias_table(df_1h)
         feats = merge_bias_causal(feats, bias)
     sign = bias_at_events(feats, pd.DatetimeIndex(oos.index))
+    conf = (
+        pd.Series(feats["h1_bias_conf"].to_numpy(), index=pd.DatetimeIndex(feats.index))
+        if "h1_bias_conf" in feats.columns
+        else None
+    )
     mmask = (
         _mindol_mask(feats, oos, mindol_r)
         if {"dist_dol_buy_R", "dist_dol_sell_R"} <= set(feats.columns)
         else None
     )
     counts = apply_arms(
-        oos, sign, arms=arms, mindol_mask=mmask, out_dir=run_dir / "artifacts", mindol_r=mindol_r
+        oos,
+        sign,
+        arms=arms,
+        mindol_mask=mmask,
+        out_dir=run_dir / "artifacts",
+        mindol_r=mindol_r,
+        bias_conf_at_events=conf,
     )
     summary = {
         "run_id": run_dir.name,
