@@ -8,11 +8,14 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "modal_app"))
 
 
 def test_modal_entrypoint_params_all_lowercase():
+    pytest.importorskip("modal", reason="modal only installed in the local/dev env, not CI test env")
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
