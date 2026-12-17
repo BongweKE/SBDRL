@@ -413,6 +413,10 @@ def test_w16_mdol_variant_sets_future_mutation_no_lookahead():
     df["dist_dol_buy_R"] = df["Close"] + 5.0 - df["Close"]  # 5R above -> keep at mdol20
     df["dist_dol_buy_R"] = 5.0
     df["dist_dol_sell_R"] = 5.0
+    # W20 (ADR-0015): the filter lever now also emits the dolrange cells -> the pool-range
+    # columns must be present (large ranges -> events kept, so mdol assertions are unchanged)
+    df["dol_range_day_pts"] = 50.0
+    df["dol_range_week_pts"] = 80.0
     T = 80
     cfg = _variants_cfg(enable_filter_variants=True)
     base = label_variant_sets(df, cfg, window=30)
@@ -524,6 +528,10 @@ W15_MATRIX_CELLS = W15_COMBO_KEYS | {"w45_slsweep"}
 # "" + w{45,60,90} + v{30,20} + w45_v30 + SB_* + 23 barrier cells (W9-B 11 + W15-a1
 # tp10 cells x4 + dol_r cells x8) + labret/labmfe + entrybar + sep5 (W9-B, 25 sets)
 # + the 6 W11 extra_combos + the 11 W15-a1 extra_combos = 54 sets.
+# W20 (ADR-0015) adds, with the window/entry levers on (filter lever OFF here):
+# "kzall" (all-day, killzone=None) + entry modes etick1/ote62/ote79 + fvgbody = 59 sets.
+# The dolrange cells (dr10/drw10 + the 2 dr10 extra_combos, W20_DR_COMBO_KEYS below) need
+# the FILTER lever on and are tested separately (like the W16 mdol keys).
 ALL_VARIANT_KEYS = (
     {
         "",
@@ -563,10 +571,27 @@ ALL_VARIANT_KEYS = (
         "labmfe",
         "entrybar",
         "sep5",
+        # W20 (ADR-0015, ADR-0015 spec 2026-12-17): all-day kzall + tick1/ote62/ote79
+        # entry modes + the body-close FVG-invalidation cell
+        "kzall",
+        "etick1",
+        "ote62",
+        "ote79",
+        "fvgbody",
     }
     | W11_COMBO_KEYS
     | W15_COMBO_KEYS
 )
+
+# W20 (ADR-0015, spec 2.2): the dolrange cells (standalone dr<pts>/drw<pts> + the 2 dr10
+# extra_combos on the pre-registered W16 label cells) are emitted only when the FILTER
+# lever is on (same gating as the W16 mdol keys) — tested in tests/test_w20.py.
+W20_DR_COMBO_KEYS = {
+    "dr10",
+    "drw10",
+    "w45_slsweep_tpdol_dr10",
+    "w60_slsweep_tpdol_dr10",
+}
 
 
 def _variants_cfg(**kw) -> Config:
@@ -616,8 +641,12 @@ def test_variants_config_defaults_unchanged():
     assert v.sl_modes == ("atr", "sweep_extreme")
     assert v.tp_modes == ("2R", "dol", "dol_r")
     assert v.label_modes == ("hit", "sign_ret_R", "mfe_sign")
-    assert v.entry_modes == ("fvg_retrace", "fvg_bar")
+    # W20 (ADR-0015): entry modes gain tick1 / ote62 / ote79 (spec Part A / 2.4)
+    assert v.entry_modes == ("fvg_retrace", "fvg_bar", "tick1", "ote62", "ote79")
     assert v.min_separations == (10, 5)
+    # W20 (ADR-0015): FVG-invalidation axis + dolrange filter axis lists
+    assert v.fvg_invalidations == ("bodyclose",)
+    assert v.dol_range_pts == (10.0,) and v.dol_range_pools == ("day", "week")
     # W11 default extra_combos (ROUND12_ES): the two winning axes combined — window
     # x barrier cells at w45/w60 + sep5 at w45/w60 (suffixes in W11_COMBO_KEYS below);
     # tp_mode="R" is normalized to the default fixed-R "2R" by VariantCombo.__post_init__.
@@ -630,12 +659,18 @@ def test_variants_config_defaults_unchanged():
         VariantCombo(window=45, min_separation=5),  # w45_sep5
         VariantCombo(window=60, min_separation=5),  # w60_sep5
     )
-    assert len(v.extra_combos) == 20  # 6 W11 + 11 W15-a1 + 3 W16 mindol cells (ADR-0013)
+    assert len(v.extra_combos) == 22  # 6 W11 + 11 W15-a1 + 3 W16 mindol + 2 W20 dr10 (ADR-0015)
     assert VariantCombo(window=45, tp_mode="R").tp_mode == "2R"  # alias normalization
     assert VariantCombo(window=60, tp_mode="dol_cap").tp_mode == "dol_r"  # W15-a1 alias
+    # W20 (ADR-0015) ConfluenceConfig defaults: all new axes OFF (byte-identical default)
+    assert cfg.confluence.tick_size_pts == 0.25  # ES 1 pt = 4 ticks
+    assert cfg.confluence.fvg_invalidate == "none"
+    assert cfg.confluence.min_dol_range_pts == 0.0
+    assert cfg.confluence.dol_range_pool == "day"
+    assert cfg.confluence.ote_window_ny == (510, 660)  # 08:30-11:00 NY
     assert not v.enable_window_variants and not v.enable_vertical_variants
     assert not v.enable_barrier_variants and not v.enable_entry_variants
-    assert not v.enable_separation_variants
+    assert not v.enable_separation_variants and not v.enable_filter_variants
     # cost model defaults (W9-B): 0.3 pt SPX CFD RTH, 1.5 pt at 03:00 SB_London
     assert cfg.cost.spread_pts == 0.3
     assert cfg.cost.spread_pts_for("SB_London") == 1.5
@@ -914,17 +949,20 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     proc = _paths().processed
     expected_files = _expected_variant_files()
     assert (
-        len(expected_files) == 54
-    )  # 36 pure-axis + 6 W11 combos + 11 W15-a1 combos + labels.parquet
+        len(expected_files) == 59
+    )  # 41 pure-axis (incl. W20 kzall/etick1/ote62/ote79/fvgbody) + 6 W11 + 11 W15-a1
     for name in expected_files:
         assert (proc / name).exists(), name
     assert summary["n_events"] == 1
     assert summary["confluence_window"] == 30 and summary["vertical_bars"] == 60
     # flat per-file counts (the single event is in SB_AM; every set labels it once,
-    # except the other killzones' files which are empty)
+    # except the other killzones' files which are empty; the W20 ote62/ote79 sets do not
+    # fire on this particular synthetic setup — the fib trigger sits below the retrace
+    # low — they are covered with known answers in tests/test_w20.py)
     lf = summary["label_files"]
     assert set(lf) == expected_files
-    assert all(v == 1 for k, v in lf.items() if not k.startswith("labels_SB_"))
+    assert all(v == 1 for k, v in lf.items() if not k.startswith("labels_SB_") and "_ote" not in k)
+    assert lf["labels_ote62.parquet"] == 0 and lf["labels_ote79.parquet"] == 0
     assert lf["labels_SB_London.parquet"] == 0 and lf["labels_SB_PM.parquet"] == 0
     assert lf["labels_SB_AM.parquet"] == 1
     # window variants (W9-B adds w90)
@@ -990,14 +1028,17 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         assert (lab["ret_R"] == tp_r).all()  # capped TP -> ret_R == tp_r exactly
     lab_tp10 = pd.read_parquet(proc / "labels_w45_tp10_slsweep.parquet")
     assert (lab_tp10["tp_source"] == "2R").all() and (lab_tp10["ret_R"].abs() <= 1.0 + 1e-9).all()
-    # week-7 per-killzone files at window 45
-    assert set(summary["killzone_variants"]) == {"SB_London", "SB_AM", "SB_PM"}
+    # week-7 per-killzone files at window 45 + the W20 all-day "kzall" set (window lever)
+    assert set(summary["killzone_variants"]) == {"SB_London", "SB_AM", "SB_PM", "kzall"}
     kz_am = summary["killzone_variants"]["SB_AM"]
     assert kz_am["n_events"] == 1 and kz_am["killzone"] == "SB_AM"
     assert kz_am["confluence_window"] == 45 and kz_am["file"] == "labels_SB_AM.parquet"
     assert summary["killzone_variants"]["SB_London"]["n_events"] == 0
     sb_am = pd.read_parquet(proc / "labels_SB_AM.parquet")
     assert len(sb_am) == 1 and (sb_am["killzone"] == "SB_AM").all()
+    kzall = summary["killzone_variants"]["kzall"]
+    assert kzall["n_events"] == 1 and kzall["all_day"] is True
+    assert kzall["confluence_window"] == 30 and kzall["file"] == "labels_kzall.parquet"
     # W9-B barrier cross (tp_r x sl_mode x tp_mode) — 11 pure-barrier cells, spec echo
     # per entry (the W11 w45/w60 barrier cells are compound -> combo_variants above)
     pure_axis_keys = {
@@ -1010,9 +1051,14 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "SB_London",
         "SB_AM",
         "SB_PM",
+        "kzall",  # W20 (ADR-0015): all-day set, filed under killzone_variants
         "labret",
         "labmfe",
         "entrybar",
+        "etick1",  # W20 entry modes / invalidation ride the entry lever
+        "ote62",
+        "ote79",
+        "fvgbody",
         "sep5",
     }
     assert set(summary["barrier_variants"]) == (
@@ -1036,10 +1082,17 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert summary["label_mode_variants"]["labret"]["label_mode"] == "sign_ret_R"
     assert summary["label_mode_variants"]["labmfe"]["label_mode"] == "mfe_sign"
     assert summary["label_mode_counts"]["hit"] == summary["label_distribution"]
-    # entry + separation variants
-    assert set(summary["entry_variants"]) == {"entrybar"}
+    # entry + separation variants (W20 adds etick1/ote62/ote79 entry modes + fvgbody)
+    assert set(summary["entry_variants"]) == {"entrybar", "etick1", "ote62", "ote79", "fvgbody"}
     assert summary["entry_variants"]["entrybar"]["entry_mode"] == "fvg_bar"
     assert summary["entry_variants"]["entrybar"]["file"] == "labels_entrybar.parquet"
+    assert summary["entry_variants"]["etick1"]["entry_mode"] == "tick1"
+    assert summary["entry_variants"]["ote62"]["entry_mode"] == "ote62"
+    assert summary["entry_variants"]["fvgbody"]["fvg_invalidate"] == "bodyclose"
+    assert summary["entry_variants"]["fvgbody"]["file"] == "labels_fvgbody.parquet"
+    # the tick1 entry really fills at the FVG edge + 1 tick (101.0 + 0.25 = 101.25)
+    tick1_ev = pd.read_parquet(proc / "labels_etick1.parquet")
+    assert len(tick1_ev) == 1 and tick1_ev.iloc[0]["entry_price"] == pytest.approx(101.25)
     assert set(summary["separation_variants"]) == {"sep5"}
     assert summary["separation_variants"]["sep5"]["min_separation"] == 5
     # per-killzone cost model (W9-B item 4): R size = median ATR at event time (0.6 here),
@@ -1055,7 +1108,7 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert vc["windows"] == [30, 45, 60, 90] and vc["tp_rs"] == [1.0, 1.5, 2.0, 3.0]
     assert vc["tp_modes"] == ["2R", "dol", "dol_r"]
     assert vc["enable_barrier_variants"] is True
-    assert len(vc["extra_combos"]) == 20  # 6 W11 + 11 W15-a1 + 3 W16 mindol (ADR-0013)
+    assert len(vc["extra_combos"]) == 22  # 6 W11 + 11 W15-a1 + 3 W16 mindol + 2 W20 dr10
     assert vc["extra_combos"][0] == {
         "window": 45,
         "vertical_bars": None,
@@ -1066,6 +1119,8 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "entry_mode": None,
         "min_separation": None,
         "min_dol_r": None,
+        "min_dol_range_pts": None,
+        "dol_range_pool": None,
     }
     assert vc["extra_combos"][1]["tp_mode"] == "2R"  # "R" alias normalized
     assert vc["extra_combos"][4] == {
@@ -1078,6 +1133,8 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "entry_mode": None,
         "min_separation": 5,
         "min_dol_r": None,
+        "min_dol_range_pts": None,
+        "dol_range_pool": None,
     }
     # W15-a1 cells echo with their axes (tp10 = tp_r 1.0, tpdolr = dol_r)
     assert vc["extra_combos"][6] == {
@@ -1090,12 +1147,16 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "entry_mode": None,
         "min_separation": None,
         "min_dol_r": None,
+        "min_dol_range_pts": None,
+        "dol_range_pool": None,
     }
     dolr = [c for c in vc["extra_combos"][6:] if c["tp_mode"] == "dol_r"]
     # 6 W15-a1 dol_r cells + 2 W16 mindol dol_r cells (ADR-0013)
     assert len(dolr) == 8 and all(c["sl_mode"] == "sweep_extreme" for c in dolr)
     mdol = [c for c in vc["extra_combos"] if c["min_dol_r"] is not None]
     assert len(mdol) == 3 and all(c["min_dol_r"] == 2.0 for c in mdol)  # W16 mindol cells
+    dr = [c for c in vc["extra_combos"] if c["min_dol_range_pts"] is not None]
+    assert len(dr) == 2 and all(c["min_dol_range_pts"] == 10.0 for c in dr)  # W20 dr10 cells
 
     # default config: variants OFF -> only labels.parquet (w30/v60), no variant keys
     import shutil
@@ -1121,7 +1182,7 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert not (proc / "labels_w60_tp15_slsweep_tpdolr.parquet").exists()
     assert not (proc / "labels_tp10.parquet").exists()
     assert not (proc / "labels_tpdolr.parquet").exists()
-    assert len(summary2["variants_config"]["extra_combos"]) == 20  # defaults still echoed
+    assert len(summary2["variants_config"]["extra_combos"]) == 22  # defaults still echoed
     for key in (
         "window_variants",
         "vertical_variants",

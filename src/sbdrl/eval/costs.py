@@ -31,6 +31,18 @@ Conventions (same as ``eval/backtest.py:23``):
   ``metrics.json["cost_model"]`` = ``{SYM: {kz: {…}}}``; see :func:`is_pooled_cost_model`,
   :func:`pooled_cost_R_map`, :func:`symbol_killzone_cost_series`). Single-symbol behaviour
   is unchanged (:func:`cost_R_map` returns ``{}`` for a pooled model).
+
+W20 (ADR-0015, spec Part B-7): **limit-fill probability haircut** ``p_fill`` — the
+retrace/limit entries (``entry_mode="fvg_retrace"`` / ``tick<n>`` / ``ote*``) are
+touch-sensitive, so a fill is not guaranteed. ``p_fill`` (default ``None`` = 1.0 =
+current behaviour, byte-identical) applies an expected-value haircut to each acted
+event: ``strat = p_fill * (ret_R.where(acted) - cost*|dpos|)`` — a limit order that fills
+with probability ``p`` realizes ``p`` times the net (the spread cost is only paid on a
+fill). Accepts a scalar in (0, 1] or a per-event Series aligned to ``ret_R``'s index (NaN ->
+1.0). Threaded through :func:`apply_cost_R`, :func:`cost_sweep` and
+:func:`cost_sweep_with_ci`; the gate's ``--fill-prob`` flag passes it on the ``--oos``
+recompute path. ``breakeven_cost_R`` is unchanged (``p`` scales net linearly, so the
+breakeven cost is the same).
 """
 
 from __future__ import annotations
@@ -146,6 +158,26 @@ def _per_killzone_breakdown(
     return out
 
 
+def _p_fill_series(p_fill: float | pd.Series | None, index: pd.Index) -> pd.Series | None:
+    """Normalize ``p_fill`` to a per-event Series aligned to ``index`` (None = off).
+
+    W20 (ADR-0015, spec B-7): scalar in (0, 1] broadcast, or a Series (reindexed; NaN ->
+    1.0). Values outside (0, 1] raise — a fill probability is a probability.
+    """
+    if p_fill is None:
+        return None
+    if isinstance(p_fill, (int, float)) and not isinstance(p_fill, bool):
+        v = float(p_fill)
+        if not (0.0 < v <= 1.0):
+            raise ValueError(f"p_fill must be in (0, 1], got {p_fill!r}")
+        return pd.Series(v, index=index)
+    s = pd.Series(p_fill, dtype=float).reindex(index).fillna(1.0)
+    bad = (s <= 0.0) | (s > 1.0)
+    if bool(bad.any()):
+        raise ValueError(f"p_fill values must be in (0, 1], got {s[bad].tolist()[:5]}")
+    return s
+
+
 def apply_cost_R(
     ret_R: pd.Series,
     pos: pd.Series,
@@ -153,6 +185,7 @@ def apply_cost_R(
     dpos: pd.Series | None = None,
     cost_per_event: pd.Series | None = None,
     killzone: pd.Series | None = None,
+    p_fill: float | pd.Series | None = None,
 ) -> pd.Series:
     """Cost-aware strategy P&L in R: ``ret_R.where(acted) - cost * |Δpos|``.
 
@@ -166,6 +199,11 @@ def apply_cost_R(
         ``cost_R.get(kz, default=0.0)`` (see :func:`killzone_cost_series`);
       - ``cost_per_event``: an explicit per-event cost Series aligned to ``ret_R``'s
         index (highest precedence; wins over ``cost_R``/``killzone``).
+
+    W20 (ADR-0015, spec B-7) ``p_fill``: limit-fill probability — the net per acted
+    event is scaled by ``p_fill`` (expected value: a limit fill with probability ``p``
+    realizes ``p`` x net; the cost is paid only on a fill). ``None``/``1.0`` = off, the
+    result is byte-identical to the historical behaviour.
     """
     ret = pd.Series(ret_R).astype(float)
     p = pd.Series(pos).reindex(ret.index).fillna(0.0).astype(float)
@@ -176,14 +214,19 @@ def apply_cost_R(
     acted = p != 0
     if cost_per_event is not None:
         cpe = pd.Series(cost_per_event).reindex(ret.index).fillna(0.0).astype(float)
-        return (ret.where(acted, 0.0) - cpe * dp).rename("strat_R")
-    if isinstance(cost_R, Mapping):
+        net = ret.where(acted, 0.0) - cpe * dp
+    elif isinstance(cost_R, Mapping):
         if killzone is None:
             raise ValueError("killzone series is required when cost_R is a mapping")
         cpe = killzone_cost_series(pd.Series(killzone).reindex(ret.index), cost_R, default=0.0)
-        return (ret.where(acted, 0.0) - cpe * dp).rename("strat_R")
-    flat = float(cost_R) if cost_R is not None else 0.0
-    return (ret.where(acted, 0.0) - flat * dp).rename("strat_R")
+        net = ret.where(acted, 0.0) - cpe * dp
+    else:
+        flat = float(cost_R) if cost_R is not None else 0.0
+        net = ret.where(acted, 0.0) - flat * dp
+    pf = _p_fill_series(p_fill, ret.index)
+    if pf is not None:
+        net = net * pf  # W20 EV haircut on retrace/limit fills (p_fill=1.0 -> unchanged)
+    return net.rename("strat_R")
 
 
 def breakeven_cost_R(
@@ -262,6 +305,7 @@ def cost_sweep(
     cost_per_event: pd.Series | None = None,
     symbol: pd.Series | None = None,
     cost_R_by_symbol_killzone: Mapping[str, Mapping[str, float]] | None = None,
+    p_fill: float | pd.Series | None = None,
 ) -> list[dict]:
     """Cost sweep: trading metrics at each per-trade cost in R, plus breakeven.
 
@@ -283,6 +327,9 @@ def cost_sweep(
     ``{SYM: {kz: cost_R}}``, see :func:`pooled_cost_R_map`) — the per-event base cost
     is then ``pool[symbol][killzone]`` per row (missing pair -> multiplier default 1.0),
     and each grid value ``c`` is a multiplier on it, exactly like the per-killzone case.
+
+    W20 (ADR-0015, spec B-7) ``p_fill``: limit-fill probability EV haircut applied to every
+    row (see :func:`apply_cost_R`); ``None``/``1.0`` = byte-identical.
     """
     ret = pd.Series(ret_R).astype(float)
     base = _base_cost_vector(
@@ -296,9 +343,11 @@ def cost_sweep(
     rows: list[dict] = []
     for c in grid:
         if base is not None:
-            strat = apply_cost_R(ret, pos, 0.0, dpos=dpos, cost_per_event=float(c) * base)
+            strat = apply_cost_R(
+                ret, pos, 0.0, dpos=dpos, cost_per_event=float(c) * base, p_fill=p_fill
+            )
         else:
-            strat = apply_cost_R(ret, pos, float(c), dpos=dpos)
+            strat = apply_cost_R(ret, pos, float(c), dpos=dpos, p_fill=p_fill)
         row = {"cost_R": float(c), **trading_metrics_R(strat), "breakeven_cost_R": be}
         if kz is not None:
             row["per_killzone"] = _per_killzone_breakdown(strat, kz, float(c))
@@ -319,6 +368,7 @@ def cost_sweep_with_ci(
     cost_per_event: pd.Series | None = None,
     symbol: pd.Series | None = None,
     cost_R_by_symbol_killzone: Mapping[str, Mapping[str, float]] | None = None,
+    p_fill: float | pd.Series | None = None,
 ) -> list[dict]:
     """cost_sweep + block-bootstrap (by day, fixed seed) CI on per-trade net expectancy.
 
@@ -327,6 +377,8 @@ def cost_sweep_with_ci(
     row — the ROUND5 edge gate requires the 0.1R entry to have expectancy >= 0.05R
     with CI lower bound > 0. Per-killzone costs pass through to :func:`cost_sweep`,
     as does the W19 pooled ``symbol`` + ``cost_R_by_symbol_killzone`` pair.
+    W20 (ADR-0015, spec B-7) ``p_fill``: limit-fill probability haircut on every row
+    (``None``/``1.0`` = byte-identical).
     """
     from sbdrl.eval.metrics import expectancy_ci_by_day
 
@@ -342,15 +394,18 @@ def cost_sweep_with_ci(
         cost_per_event=cost_per_event,
         symbol=symbol,
         cost_R_by_symbol_killzone=cost_R_by_symbol_killzone,
+        p_fill=p_fill,
     )
     base = _base_cost_vector(
         ret, killzone, cost_R_by_killzone, cost_per_event, symbol, cost_R_by_symbol_killzone
     )
     for row in rows:
         if base is not None:
-            strat = apply_cost_R(ret, pos, 0.0, dpos=dpos, cost_per_event=row["cost_R"] * base)
+            strat = apply_cost_R(
+                ret, pos, 0.0, dpos=dpos, cost_per_event=row["cost_R"] * base, p_fill=p_fill
+            )
         else:
-            strat = apply_cost_R(ret, pos, row["cost_R"], dpos=dpos)
+            strat = apply_cost_R(ret, pos, row["cost_R"], dpos=dpos, p_fill=p_fill)
         strat.index = idx
         lo, hi = expectancy_ci_by_day(strat.index, strat, n_boot=n_boot, seed=seed, alpha=alpha)
         row["expectancy_ci"] = [lo, hi]

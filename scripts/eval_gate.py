@@ -63,6 +63,12 @@ column AND the metrics carry a POOLED cost model (``metrics["cost_model"]`` =
 multipliers, so the ``cost_R == 1.0`` row is the realistic pooled cost). Single-symbol
 behaviour is unchanged.
 
+W20 (ADR-0015, spec Part B-7): ``--fill-prob P`` (default 1.0 = off, byte-identical)
+applies the limit-fill probability EV haircut on the ``--oos`` recompute path: every
+acted retrace/limit entry's net is scaled by ``P`` (``sbdrl.eval.costs`` ``p_fill`` —
+a limit order that fills with probability ``P`` realizes ``P`` x net). Use it to test
+touch-sensitive fills (candle3-low+1tick entries) at ``P < 1``, e.g. ``--fill-prob 0.8``.
+
 Exit codes: 0 = all checks PASS, 1 = at least one FAIL (incl. missing keys), 2 = input unreadable.
 
 Usage:
@@ -623,7 +629,11 @@ def _filter_metrics_rows(metrics: dict, exclude: list[str]) -> tuple[dict, list[
 
 
 def _recompute_from_oos(
-    metrics: dict, oos_path: str, exclude: list[str], costs_path: str | None
+    metrics: dict,
+    oos_path: str,
+    exclude: list[str],
+    costs_path: str | None,
+    fill_prob: float = 1.0,
 ) -> tuple[dict, list[str]]:
     """Killzone filter WITH --oos: recompute cost_sweep / per_killzone classification /
     per_year / positive_year_fraction / acted_rule on the filtered event set straight
@@ -634,6 +644,10 @@ def _recompute_from_oos(
     recomputed rows are bit-comparable with the unfiltered run. This path lazily adds
     the repo's ``src/`` to ``sys.path`` and imports pandas/numpy — the default gate
     path stays pure stdlib.
+
+    W20 (ADR-0015, spec B-7) ``fill_prob``: limit-fill probability EV haircut on the
+    acted retrace/limit entries (``p_fill`` passthrough to the cost sweep / per-kz CI;
+    ``1.0`` = off = byte-identical). Also scales ``oos_trading``/``per_year`` gross series.
     """
     import copy
 
@@ -669,12 +683,20 @@ def _recompute_from_oos(
     oos = pd.read_parquet(oos_path)
     if "killzone" not in oos.columns:
         raise ValueError(f"{oos_path} has no 'killzone' column — cannot killzone-filter")
+    if not (0.0 < float(fill_prob) <= 1.0):
+        raise ValueError(f"--fill-prob must be in (0, 1], got {fill_prob!r}")
+    p_fill = None if float(fill_prob) == 1.0 else float(fill_prob)  # None = off (byte-identical)
     kz_all = oos["killzone"].astype(str)
     kept = oos[~kz_all.isin(excl)]
     notes.append(
         f"killzone filter (--exclude-killzones {sorted(excl)}), recomputed from "
         f"{oos_path}: {len(kept)}/{len(oos)} OOS events kept"
     )
+    if p_fill is not None:
+        notes.append(
+            f"W20 fill-prob haircut (--fill-prob {p_fill}): acted retrace/limit entries' net "
+            "scaled by p_fill (limit-fill probability EV haircut, spec B-7 / ADR-0015)"
+        )
     # W19 (ADR-0014): pooled runs carry a 'symbol' column and a POOLED cost model
     # {SYM: {kz: cost_R}} — each row is then priced at pool[symbol][killzone].
     has_symbol = "symbol" in oos.columns
@@ -720,6 +742,7 @@ def _recompute_from_oos(
         # W19 pooled (ADR-0014): per-row base cost = pool[symbol][killzone]
         symbol=acted["symbol"] if (use_pool and len(acted)) else None,
         cost_R_by_symbol_killzone=pool_map if use_pool else None,
+        p_fill=p_fill,  # W20 (ADR-0015): limit-fill EV haircut (None = off)
     )
     # per-killzone bootstrap CI at the realistic-cost row (cost_R == 1.0 multiplier)
     if (cmap or use_pool) and 1.0 in grid and len(acted):
@@ -745,12 +768,15 @@ def _recompute_from_oos(
                     0.0,
                     dpos=sub["pos"].abs(),
                     cost_per_event=base.reindex(sub.index),
+                    p_fill=p_fill,  # W20 (ADR-0015)
                 )
                 lo, hi = expectancy_ci_by_day(pd.DatetimeIndex(sub.index), strat)
                 pk[kz_name]["expectancy_ci"] = [lo, hi]
                 pk[kz_name]["expectancy_ci_lower"] = lo
                 pk[kz_name]["expectancy_ci_upper"] = hi
     m["cost_sweep"] = rows
+    if p_fill is not None:
+        m["fill_prob"] = p_fill
     # W15-a3 (ADR-0011): when the oos parquet carries a "size" column (written causal —
     # equity path up to t-1), also recompute the SIZED advisory series with pos*size.
     # The gated cost_sweep rows above stay UNIT-size (gate thresholds unchanged); the
@@ -769,8 +795,11 @@ def _recompute_from_oos(
             cost_R_by_killzone=None if use_pool else (cmap if (cmap and len(acted)) else None),
             symbol=acted["symbol"] if (use_pool and len(acted)) else None,
             cost_R_by_symbol_killzone=pool_map if use_pool else None,
+            p_fill=p_fill,  # W20 (ADR-0015)
         )
-        if (cmap or use_pool) and 1.0 in grid:  # per-kz bootstrap CI at the realistic-cost row, sized
+        if (
+            cmap or use_pool
+        ) and 1.0 in grid:  # per-kz bootstrap CI at the realistic-cost row, sized
             if use_pool:
                 base = symbol_killzone_cost_series(
                     acted["symbol"], acted["killzone"], pool_map, default=1.0
@@ -793,6 +822,7 @@ def _recompute_from_oos(
                         0.0,
                         dpos=pos_eff.reindex(sub.index).abs(),
                         cost_per_event=base.reindex(sub.index),
+                        p_fill=p_fill,  # W20 (ADR-0015)
                     )
                     lo, hi = expectancy_ci_by_day(pd.DatetimeIndex(sub.index), strat)
                     pk[kz_name]["expectancy_ci"] = [lo, hi]
@@ -824,11 +854,14 @@ def _recompute_from_oos(
     # per-year positivity + acted-rule stats on the filtered set (same gross-ret_R
     # convention as the Modal eval job)
     if len(acted):
-        yrs = pd.Series(acted["ret_R"].to_numpy(), index=pd.to_datetime(acted.index).year)
+        ret_gross = acted["ret_R"].to_numpy(dtype=float)
+        if p_fill is not None:  # W20: scale the gross series by the fill probability
+            ret_gross = ret_gross * p_fill
+        yrs = pd.Series(ret_gross, index=pd.to_datetime(acted.index).year)
         per_year = yrs.groupby(level=0).sum()
         m["per_year"] = {int(a): float(b) for a, b in per_year.items()}
         m["positive_year_fraction"] = float((per_year > 0).mean()) if len(per_year) else None
-        strat0 = pd.Series(acted["ret_R"].to_numpy(dtype=float), index=acted.index)
+        strat0 = pd.Series(ret_gross, index=acted.index)
         m["oos_trading"] = trading_metrics_R(strat0)
         m["acted_rule"] = {
             "n_trades": int(len(acted)),
@@ -860,6 +893,7 @@ def apply_killzone_filter(
     exclude: str | list | None,
     oos_path: str | None = None,
     costs_path: str | None = None,
+    fill_prob: float = 1.0,
 ) -> tuple[dict, list[str]]:
     """W13 entry point: apply ``--exclude-killzones`` to a parsed metrics dict.
 
@@ -867,10 +901,13 @@ def apply_killzone_filter(
     ``oos_predictions.parquet`` (:func:`_recompute_from_oos`); otherwise the
     per_killzone/cost_sweep per-kz rows are filtered and re-aggregated
     (:func:`_filter_metrics_rows`). Returns ``(metrics, notes)``.
+
+    W20 (ADR-0015) ``fill_prob``: limit-fill probability EV haircut on the ``--oos``
+    recompute path (1.0 = off = byte-identical).
     """
     excl = parse_killzone_list(exclude)
     if oos_path:
-        return _recompute_from_oos(metrics, oos_path, excl, costs_path)
+        return _recompute_from_oos(metrics, oos_path, excl, costs_path, fill_prob=fill_prob)
     return _filter_metrics_rows(metrics, excl)
 
 
@@ -1496,6 +1533,7 @@ def evaluate_matrix(
     costs_path: str | None = None,
     exclude_killzones: str | list | None = None,
     oos_path: str | None = None,
+    fill_prob: float = 1.0,
 ) -> tuple[str, int]:
     """Matrix mode: per-run verdicts + Holm-adjusted family-wise verdict + matrix PBO note.
 
@@ -1542,9 +1580,11 @@ def evaluate_matrix(
         if excl or oos_path:
             try:
                 metrics, kz_notes = apply_killzone_filter(
-                    metrics, excl, oos_path=oos_path, costs_path=costs_path
+                    metrics, excl, oos_path=oos_path, costs_path=costs_path, fill_prob=fill_prob
                 )
                 kz_note = f"; killzone filter: {kz_notes[0] if kz_notes else ''}"
+                if fill_prob != 1.0:
+                    kz_note += f"; fill-prob {fill_prob}"
             except (RuntimeError, OSError, ValueError, KeyError) as e:
                 lines.append(f"[FAIL] {name}: killzone filter failed: {e}")
                 results.append({"name": name, "p_value": 1.0})
@@ -1702,7 +1742,18 @@ def main(argv: list[str] | None = None) -> int:
         "src/; the default path stays pure stdlib). Without --oos the per_killzone dict and "
         "cost_sweep[].per_killzone rows are filtered and re-aggregated instead",
     )
+    ap.add_argument(
+        "--fill-prob",
+        type=float,
+        default=1.0,
+        help="W20 (ADR-0015, spec B-7): limit-fill probability P in (0, 1] applied on the "
+        "--oos recompute path as an EV haircut on the acted retrace/limit entries "
+        "(net x P — sbdrl.eval.costs p_fill). Default 1.0 = off = byte-identical.",
+    )
     args = ap.parse_args(argv)
+    if not (0.0 < args.fill_prob <= 1.0):
+        print(f"EVAL GATE: --fill-prob must be in (0, 1], got {args.fill_prob!r}", file=sys.stderr)
+        return 2
     if args.matrix:
         text, rc = evaluate_matrix(
             args.matrix,
@@ -1711,6 +1762,7 @@ def main(argv: list[str] | None = None) -> int:
             costs_path=args.costs,
             exclude_killzones=args.exclude_killzones,
             oos_path=args.oos,
+            fill_prob=args.fill_prob,
         )
         print(text)
         return rc
@@ -1728,7 +1780,7 @@ def main(argv: list[str] | None = None) -> int:
     if exclude or args.oos:
         try:
             metrics, kz_notes = apply_killzone_filter(
-                metrics, exclude, oos_path=args.oos, costs_path=args.costs
+                metrics, exclude, oos_path=args.oos, costs_path=args.costs, fill_prob=args.fill_prob
             )
         except (RuntimeError, OSError, ValueError, KeyError) as e:
             print(f"EVAL GATE: killzone filter failed: {e}", file=sys.stderr)

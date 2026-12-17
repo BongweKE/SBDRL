@@ -23,6 +23,18 @@ Run (workspace ciforicraf-ai, secret names per docs/sops.md):
       modal run modal_app/app.py --job ts-arms --run-id <id> --symbol ES --arms none,same,opp --mindol-r 2.0  # W16: arm parquets + ts_arms in metrics.json (CPU)
       modal run modal_app/app.py --job meta-train --run-id <id> --algo ppo --gpu L40S --symbol ES  # W15b: meta-labeler on frozen GBM signals
 
+W20 (ADR-0015, owner spec docs/research/inbox/ict-sb-validation-spec-2026-12-17.md) — two more
+CPU jobs, additive on all previous ones (none of them modified):
+      modal run modal_app/app.py --job kz-control --run-id <id> --symbol ES \
+          [--labels-file labels_ES_kzall.parquet]   # killzone control: inside-vs-outside
+          # SB-window arms of the run's OOS acts (spec Part C-2) -> arm parquets +
+          # kz_control section in metrics.json. Needs a run trained on the all-day
+          # labels_ES_kzall.parquet (killzone=None variant from --job features --variants).
+      modal run modal_app/app.py --job gap930 --symbol ES \
+          --dataset syncster-data/historical-market-data   # 9:30-gap CE-by-10:00 claim
+          # (spec Part A/B-3/C-1): per-session gap table, hit-rate per 'large' threshold +
+          # Wilson CI -> /runs/gap930_<SYM>.json. Pure claim validation, NO trading.
+
 Multi-symbol (ROUND11 W9): --dataset/--symbol resolve through HF_DATASETS. ES/NQ futures
 (free, pinned syncster-data/historical-market-data, parquet layout — ingest happens
 automatically via load_ohlcv on the features job):
@@ -178,6 +190,10 @@ META_TIMEOUT_S = 4 * 3600
 # W16 (ADR-0013): ts-bias is a CPU job (1h resample + expanding ARIMA/GARCH refits, capped
 # $0.13/run at the CPU rate); ts-arms is a tiny CPU job on a run's frozen OOS parquet.
 TS_BIAS_TIMEOUT_S = 3600
+# W20 (ADR-0015): kz-control and gap930 are cheap CPU jobs on an existing run's OOS
+# parquet / the cached bars (1800 s cap each, ~$0.065/run at the CPU rate).
+KZ_CONTROL_TIMEOUT_S = 1800
+GAP930_TIMEOUT_S = 1800
 # Commit the checkpoint (models Volume) every N folds inside the fold loop — NOT only at
 # function exit, otherwise a timeout kill loses everything since the last commit
 # (ROUND5 CRITICAL-2). N is configurable via env; default 10.
@@ -1188,6 +1204,102 @@ def meta_train(
     return result
 
 
+@app.function(**_common(None, BASE_IMAGE, timeout=KZ_CONTROL_TIMEOUT_S))  # CPU
+def kz_control(run_id: str, symbol: str = "", labels_file: str = "") -> dict:
+    """W20 (ADR-0015, spec Part C-2): killzone control — inside-vs-outside SB-window arms (CPU).
+
+    Reads /runs/<run_id>/artifacts/oos_predictions.parquet + the all-day (``kzall``,
+    killzone=None) label file /data/processed/labels_<SYM>_kzall.parquet (default), joins
+    them by ``event_time``, masks events by NY time of day (03-04 / 10-11 / 14-15, IANA tz),
+    and computes gate-style metrics (cost sweep at the run's per-killzone realistic cost
+    + day-block bootstrap CIs — the same ``--oos`` machinery as scripts/eval_gate.py)
+    for acts restricted to events INSIDE vs OUTSIDE the SB windows. Writes
+    /runs/<run_id>/artifacts/{oos_predictions_kz_inside.parquet,
+    oos_predictions_kz_outside.parquet, kz_control_summary.json} and merges a
+    ``kz_control`` section into the run's metrics.json (existing keys untouched). Tests
+    whether the time constraint adds genuine edge (falsifiability) — filter-only eval on
+    the frozen run (ADR-0002), no standalone trading. Gate an arm via
+    ``scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --oos
+    runs/<run_id>/artifacts/oos_predictions_kz_inside.parquet``.
+    """
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.eval.kz_control import run_kz_control
+
+    symbol = symbol or "ES"
+    labels_file = labels_file or f"labels_{symbol}_kzall.parquet"
+    run_dir = Path("/runs") / run_id
+    if not (run_dir / "artifacts" / "oos_predictions.parquet").exists():
+        raise SystemExit(
+            f"no oos_predictions.parquet under {run_dir}/artifacts — run --job eval first "
+            "(and train the run on the all-day kzall labels for the outside arm to be non-empty)"
+        )
+    labels_path = Path("/data/processed") / labels_file
+    summary = run_kz_control(run_dir, labels_path)
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return summary
+
+
+@app.function(**_common(None, BASE_IMAGE, timeout=GAP930_TIMEOUT_S))  # CPU
+def gap930(
+    symbol: str = "",
+    dataset: str = SYNCSTER_HF_REPO,
+    revision: str | None = None,
+    gap_years: str = "",
+) -> dict:
+    """W20 (ADR-0015, spec Part A/B-3/C-1): the 9:30 opening-gap claim, standalone (CPU).
+
+    Loads the cached 1m bars for ``--symbol`` (default ES; ``--gap-years`` overrides the
+    dataset's year range, default = the entry's full range, 2016-2026 for the syncster
+    futures) and runs ``sbdrl.eval.gap930.run_gap930``: per NY session, open gap =
+    open(first bar with NY time >= 09:30) - prior NY session's last bar close (the
+    documented settlement choice), and whether the gap's 50% CE is touched by 10:00 NY.
+    Reports hit-rate per "large" threshold (top-quartile |gap|; |gap| >= k*ATR(14), k in
+    0.25/0.5/1.0) with Wilson 95% CIs, and writes /runs/gap930_<SYM>.json. Pure claim
+    validation — NO trading, no labels, no model.
+    """
+    import json
+    import sys
+    from dataclasses import replace
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import Paths
+    from sbdrl.data.loaders import load_cached
+    from sbdrl.eval.gap930 import run_gap930
+
+    meta = _dataset_meta(dataset, symbol)
+    revision = revision or meta["revision"]
+    symbol = meta["symbol"]
+    yrs = (
+        tuple(int(y) for y in gap_years.split(",") if y.strip())
+        if gap_years.strip()
+        else tuple(meta.get("years", (2016, 2026)))
+    )
+    paths = replace(
+        Paths(),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+        runs=Path("/runs"),
+        models=Path("/models"),
+    )
+    df = load_cached(symbol, yrs, paths)
+    if df is None:
+        raise SystemExit(
+            f"no cached bars for {symbol} years {yrs} under /data/processed — "
+            f"run --job ingest --dataset {dataset} --symbol {symbol} first"
+        )
+    out = Path("/runs") / f"gap930_{symbol}.json"
+    summary = run_gap930(df, symbol, out_json=out)
+    summary["dataset_revision"] = f"{dataset}@{revision}"
+    summary["years"] = list(yrs)
+    out.write_text(json.dumps(summary, indent=2, default=str))  # include the extra fields
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return summary
+
+
 def _git_sha_short() -> str:
     """Entrypoint-side git sha so cloud run_ids carry the code version (ROUND5 HIGH-3).
 
@@ -1254,6 +1366,7 @@ def main(
     extra_drop_cols: str = "",
     symbols: str = "ES,NAS100USD",  # W19 (ADR-0014): --job features-pool --symbols ES,NAS100USD[,NQ]
     label_suffix: str = "",  # W19: label-variant suffix for the pool (e.g. w45_slsweep_tpdol)
+    gap_years: str = "",  # W20 (ADR-0015): --job gap930 --gap-years 2016,2017,... (default: dataset years)
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
@@ -1373,9 +1486,19 @@ def main(
                 timeout_s=meta_timeout_s,
             )
         )
+    elif job == "kz-control":
+        # W20 (ADR-0015): killzone control — inside/outside SB-window arms of the run's
+        # frozen OOS acts (CPU); default all-day labels file labels_<SYM>_kzall.parquet
+        if not run_id:
+            raise SystemExit("--job kz-control requires --run-id <id>")
+        sym = symbol or "ES"
+        print(kz_control.remote(run_id, sym, labels_file or f"labels_{sym}_kzall.parquet"))
+    elif job == "gap930":
+        # W20 (ADR-0015): 9:30-gap CE-by-10:00 claim validation on the cached bars (CPU)
+        print(gap930.remote(symbol, dataset, revision, gap_years))
     else:
         raise SystemExit(
             f"unknown job {job!r} "
             "(ingest|eda|features|features-pool|gpu-check|train|eval|ts-eval|ts-bias|ts-arms|"
-            "meta-train)"
+            "meta-train|kz-control|gap930)"
         )
