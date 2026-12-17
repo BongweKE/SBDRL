@@ -1492,3 +1492,22 @@ def test_w13_min_act_rate_default_and_passthrough_recorded(tmp_path):
     # act_rate >= min_act_rate (coverage band is margin-shifted, W11)
     for row in result["metrics"]["tuning"]["grid"]:
         assert not row["feasible"] or row["act_rate"] >= 0.05
+
+
+def test_select_feature_cols_extra_drop_prefix_w16():
+    # W16 (ADR-0013): extra_drop_cols are PREFIX drops — ("htf_",) removes the whole htf_
+    # group (the features on/off arm), leaving non-matching columns untouched.
+    df = pd.DataFrame(
+        {
+            "htf_15min_ret": [0.0, 0.01],
+            "htf_dist_week_open_atr": [1.0, 2.0],
+            "htf_week_open": [1.0, 1.0],  # raw level: already in DROP_COLS
+            "range_atr_ratio": [1.0, 2.0],
+        }
+    )
+    cols = select_feature_cols(df)
+    assert "htf_15min_ret" in cols and "htf_dist_week_open_atr" in cols
+    assert "htf_week_open" not in cols
+    cols_off = select_feature_cols(df, extra_drop_cols=("htf_",))
+    assert cols_off == ["range_atr_ratio"]
+    assert select_feature_cols(df, extra_drop_cols=()) == cols

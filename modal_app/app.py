@@ -19,6 +19,8 @@ Run (workspace ciforicraf-ai, secret names per docs/sops.md):
       modal run modal_app/app.py --job gpu-check --gpu T4     # tiny: assert GPU wiring
       modal run modal_app/app.py --job eval --run-id <id>     # writes metrics_summary.json
       modal run modal_app/app.py --job ts-eval --run-id <id> --symbol ES        # W15b: TS filters on the run's OOS events (CPU)
+      modal run modal_app/app.py --job ts-bias --symbol ES --dataset syncster-data/historical-market-data  # W16: 1h bias frame -> features_ES_h1.parquet (CPU)
+      modal run modal_app/app.py --job ts-arms --run-id <id> --symbol ES --arms none,same,opp --mindol-r 2.0  # W16: arm parquets + ts_arms in metrics.json (CPU)
       modal run modal_app/app.py --job meta-train --run-id <id> --algo ppo --gpu L40S --symbol ES  # W15b: meta-labeler on frozen GBM signals
 
 Multi-symbol (ROUND11 W9): --dataset/--symbol resolve through HF_DATASETS. ES/NQ futures
@@ -156,6 +158,9 @@ TRAIN_TIMEOUT_S = 6 * 3600
 # a GPU job capped at 4 h (plan cap $7.96/run at L40S $1.99/h).
 TS_EVAL_TIMEOUT_S = 1800
 META_TIMEOUT_S = 4 * 3600
+# W16 (ADR-0013): ts-bias is a CPU job (1h resample + expanding ARIMA/GARCH refits, capped
+# $0.13/run at the CPU rate); ts-arms is a tiny CPU job on a run's frozen OOS parquet.
+TS_BIAS_TIMEOUT_S = 3600
 # Commit the checkpoint (models Volume) every N folds inside the fold loop — NOT only at
 # function exit, otherwise a timeout kill loses everything since the last commit
 # (ROUND5 CRITICAL-2). N is configurable via env; default 10.
@@ -490,7 +495,8 @@ def features(
     )
     if variants:
         # --variants turns on ALL label-variant axes (window/vertical/barrier/entry/separation,
-        # ROUND11 W9-B) so one features run emits the full experiment matrix.
+        # ROUND11 W9-B) so one features run emits the full experiment matrix. W16 (ADR-0013):
+        # the filter (mindol) axis rides along too (labels_*_mdol*.parquet combo cells).
         cfg = replace(
             cfg,
             variants=replace(
@@ -500,6 +506,7 @@ def features(
                 enable_barrier_variants=True,
                 enable_entry_variants=True,
                 enable_separation_variants=True,
+                enable_filter_variants=True,
             ),
         )
     paths = replace(
@@ -545,6 +552,7 @@ def train(
     min_act_rate: float = 0.10,
     adaptive_conformal: bool = False,
     min_data_in_leaf: int = 10,
+    extra_drop_cols: str = "",
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -650,6 +658,9 @@ def train(
         min_act_rate=min_act_rate,  # W13: act-rate floor passthrough (n_trades>=300 gate)
         adaptive_conformal=adaptive_conformal,
         lgbm_params={"min_data_in_leaf": min_data_in_leaf},
+        # W16 (ADR-0013): feature-drop prefixes for the features on/off arm (e.g. "htf_"),
+        # recorded in runs/<run_id>/config.json under "extra_drop_cols"
+        extra_drop_cols=tuple(p for p in extra_drop_cols.split(",") if p.strip()),
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -854,6 +865,106 @@ def ts_eval(run_id: str, symbol: str = "", features_file: str = "") -> dict:
     return summary
 
 
+@app.function(
+    **_common(None, TRAIN_IMAGE, timeout=TS_BIAS_TIMEOUT_S)
+)  # CPU; TRAIN_IMAGE for the pinned statsmodels (image-train section)
+def ts_bias(
+    symbol: str = "",
+    dataset: str = HF_DATASET_REPO,
+    features_file: str = "",
+    refit_sessions: int = 5,
+    max_blocks: int = 500,
+) -> dict:
+    """W16 (ADR-0013): 1h TS-bias frame on the cached 1m features (CPU).
+
+    Resamples the 1m features parquet to NY-hour-aligned 1h blocks (IANA tz, empty bins
+    dropped, stored UTC), fits the expanding per-block ARIMA(p,d,q)-by-AIC (d from ADF/KPSS)
+    + GARCH(1,1)/EGARCH(1,1)-by-AIC (reusing ts_filters helpers) + HAR-RV on blocks
+    STRICTLY before each refit block (refit every ``refit_sessions`` sessions, window
+    capped at ``max_blocks``), merges the bias causally onto the 1m frame (shift(1) +
+    merge_asof — the add_htf_context contract), and writes:
+      /data/processed/features_<symbol>_h1.parquet  (features + h1_* columns)
+      /data/processed/ts_bias_1h_<symbol>.parquet (per-block bias frame)
+      /runs/ts_bias_summary_<symbol>.json
+    TRAIN_IMAGE (not BASE_IMAGE) because statsmodels is pinned in the image-train section of
+    requirements-modal.txt; the job itself is CPU-only (no --gpu).
+    """
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.eval.ts_bias import run_ts_bias_features
+
+    meta = _dataset_meta(dataset, symbol)
+    symbol = meta["symbol"]
+    features_file = features_file or f"features_{symbol}.parquet"
+    processed = Path("/data/processed")
+    summary = run_ts_bias_features(
+        processed / features_file,
+        out_features_h1=processed / f"features_{symbol}_h1.parquet",
+        out_bias=processed / f"ts_bias_1h_{symbol}.parquet",
+        summary_path=Path("/runs") / f"ts_bias_summary_{symbol}.json",
+        refit_sessions=refit_sessions,
+        max_blocks=max_blocks,
+    )
+    summary["symbol"] = symbol
+    summary["dataset_revision"] = f"{dataset}@{meta['revision']}"
+    modal.Volume.from_name("sbdrl-data").commit()
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return summary
+
+
+@app.function(**_common(None, BASE_IMAGE, timeout=TS_EVAL_TIMEOUT_S))  # CPU
+def ts_arms(
+    run_id: str,
+    symbol: str = "",
+    features_file: str = "",
+    arms: str = "none,same,opp",
+    mindol_r: float = 2.0,
+) -> dict:
+    """W16 (ADR-0013): the 3 pre-registered ts-bias arms on a run's FROZEN OOS act rule (CPU).
+
+    Reads /runs/<run_id>/artifacts/oos_predictions.parquet + the 1m features frame (default
+    ``features_<symbol>_h1.parquet`` written by ``--job ts-bias``; if the h1_* columns are
+    absent the bias is recomputed in memory — note BASE_IMAGE has no statsmodels, so pass the
+    h1 file for full runs), applies the deterministic arm filters (act AND sign(h1_bias)==
+    direction for "same", == -direction for "opp", unchanged for "none"; optional mindol
+    mask = opposing-DoL distance at entry >= mindol_r), writes
+    /runs/<run_id>/artifacts/{oos_predictions_bias_<arm>.parquet,
+    oos_predictions_mindol<k>_bias_<arm>.parquet, ts_arms_summary.json} and merges a
+    ``ts_arms`` section into the run's metrics.json (existing keys untouched). Filter-only
+    (ADR-0002): no standalone trading. Gate each arm with
+    ``scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --exclude-killzones SB_London
+    --oos runs/<run_id>/artifacts/oos_predictions_bias_<arm>.parquet``.
+    """
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.eval.ts_bias import ARMS, run_ts_arms
+
+    symbol = symbol or "ES"
+    features_file = features_file or f"features_{symbol}_h1.parquet"
+    arms_t = tuple(a.strip() for a in arms.split(",") if a.strip())
+    bad = [a for a in arms_t if a not in ARMS]
+    if bad:
+        raise SystemExit(f"unknown arms {bad!r}; choose from {list(ARMS)}")
+    run_dir = Path("/runs") / run_id
+    if not (run_dir / "artifacts" / "oos_predictions.parquet").exists():
+        raise SystemExit(
+            f"no oos_predictions.parquet under {run_dir}/artifacts — run --job eval first"
+        )
+    feats_path = Path("/data/processed") / features_file
+    if not feats_path.exists():
+        raise SystemExit(
+            f"missing {feats_path} — run --job ts-bias --symbol {symbol} first "
+            f"(or pass --features-file features_{symbol}.parquet to recompute in memory)"
+        )
+    summary = run_ts_arms(run_dir, feats_path, arms=arms_t, mindol_r=mindol_r)
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return summary
+
+
 @app.function(**_common(None, TRAIN_IMAGE, timeout=META_TIMEOUT_S))
 def meta_train(
     run_id: str,
@@ -977,6 +1088,11 @@ def main(
     # found when W15b jobs failed post-merge; the remote fn keeps size_cap_R).
     size_cap_r: float = 2.0,
     meta_timeout_s: int = META_TIMEOUT_S,
+    arms: str = "none,same,opp",
+    mindol_r: float = 2.0,
+    refit_sessions: int = 5,
+    max_blocks: int = 500,
+    extra_drop_cols: str = "",
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
@@ -1032,6 +1148,7 @@ def main(
                 min_act_rate=min_act_rate,  # W13: --min-act-rate passthrough
                 adaptive_conformal=adaptive_conformal,
                 min_data_in_leaf=min_data_in_leaf,
+                extra_drop_cols=extra_drop_cols,  # W16 (ADR-0013): e.g. "htf_"
             )
         )
     elif job == "eval":
@@ -1041,6 +1158,19 @@ def main(
         if not run_id:
             raise SystemExit("--job ts-eval requires --run-id <id>")
         print(ts_eval.remote(run_id, symbol, features_file))
+    elif job == "ts-bias":
+        # W16 (ADR-0013): 1h bias frame + causal merge into features_<sym>_h1.parquet (CPU)
+        print(ts_bias.remote(symbol, dataset, features_file, refit_sessions, max_blocks))
+    elif job == "ts-arms":
+        # W16 (ADR-0013): 3 pre-registered arms on the run's frozen OOS act rule (CPU);
+        # default features file is the h1-merged frame written by --job ts-bias
+        if not run_id:
+            raise SystemExit("--job ts-arms requires --run-id <id>")
+        print(
+            ts_arms.remote(
+                run_id, symbol, features_file or f"features_{symbol}_h1.parquet", arms, mindol_r
+            )
+        )
     elif job == "meta-train":
         # W15b: GPU meta-labeler on the run's frozen GBM signals (ADR-0002/0012); --gpu is
         # really applied via with_options like train (ROUND5 CRITICAL-1)
@@ -1065,5 +1195,6 @@ def main(
         )
     else:
         raise SystemExit(
-            f"unknown job {job!r} (ingest|eda|features|gpu-check|train|eval|ts-eval|meta-train)"
+            f"unknown job {job!r} "
+            "(ingest|eda|features|gpu-check|train|eval|ts-eval|ts-bias|ts-arms|meta-train)"
         )

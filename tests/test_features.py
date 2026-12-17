@@ -884,3 +884,217 @@ def test_w15_new_features_future_mutation_no_lookahead():
         pd.testing.assert_frame_equal(
             base[feat_cols].iloc[: T + 1], after[feat_cols].iloc[: T + 1], check_dtype=False
         )
+
+
+# ---------------------------------------------------------------------------
+# W16 idea 2 (ADR-0013, docs/plans/W16.md §2.1): features/htf.py — HTF/session reference
+# features (last-3-sessions OHLC distances, weekly/monthly opens, prev-3-weeks H/L, all
+# ATR-scaled, 'htf_'-prefixed, completed periods only). Known answers at session/week/
+# month boundaries (NY calendar, DST-aware) + future-mutation leak test through build_features.
+# ---------------------------------------------------------------------------
+
+from sbdrl.features.htf import (  # noqa: E402
+    HTF_REF_ATR_COLS,
+    HTF_REF_RAW_COLS,
+    add_htf_ref_features,
+)
+
+
+def _days(n_days=4, bars_per_day=60, start="2024-01-02 14:00", start_price=100.0):
+    """1m bars over several UTC days with overnight gaps; day d opens at start_price+10*d
+    (session fallback segmentation = UTC date when no Session_* flags)."""
+    frames = []
+    for d in range(n_days):
+        idx = pd.date_range(
+            pd.Timestamp(start, tz="UTC") + pd.Timedelta(days=d),
+            periods=bars_per_day,
+            freq="1min",
+            tz="UTC",
+        )
+        base = start_price + 10 * d
+        rows = []
+        for i in range(bars_per_day):
+            o = base + 0.1 * i
+            rows.append([o, o + 0.5, o - 0.5, o + 0.2, 10.0])
+        frames.append(
+            pd.DataFrame(
+                rows, index=idx, columns=["Open", "High", "Low", "Close", "Volume"]
+            ).astype(float)
+        )
+    return pd.concat(frames)
+
+
+def test_w16_htf_sess_known_answer():
+    df = _days(n_days=4, bars_per_day=60)
+    df["ATR"] = 1.0  # constant ATR -> ATR-scaled distances are exact
+    out = add_htf_ref_features(df, df["ATR"])
+    d1 = 60  # first bar of day 1 (index 60)
+    # k=1 at day 1 = day 0 (completed): open 100.0, high 100+0.1*59+0.5, low 100-0.5
+    assert out["htf_sess_open_1"].iloc[d1] == 100.0
+    assert out["htf_sess_high_1"].iloc[d1] == df["High"].iloc[:d1].max()
+    assert out["htf_sess_low_1"].iloc[d1] == df["Low"].iloc[:d1].min()
+    assert out["htf_dist_sess_open_1_atr"].iloc[d1] == df["Close"].iloc[d1] - 100.0
+    assert out["htf_dist_sess_high_1_atr"].iloc[d1] == (
+        out["htf_sess_high_1"].iloc[d1] - df["Close"].iloc[d1]
+    )
+    # k=2 at day 2 = day 0; k=3 at day 3 = day 0; day 0 has no completed session -> NaN
+    assert np.isnan(out["htf_sess_open_1"].iloc[0])
+    assert out["htf_sess_open_2"].iloc[2 * d1] == 100.0
+    assert out["htf_sess_open_3"].iloc[3 * d1] == 100.0
+    assert np.isnan(out["htf_sess_open_3"].iloc[2 * d1])  # only 2 completed sessions at day 2
+    # range_3sess: at day 3, max high / min low over days 0..2
+    hi = max(
+        df["High"].iloc[0:d1].max(),
+        df["High"].iloc[d1 : 2 * d1].max(),
+        df["High"].iloc[2 * d1 : 3 * d1].max(),
+    )
+    lo = min(
+        df["Low"].iloc[0:d1].min(),
+        df["Low"].iloc[d1 : 2 * d1].min(),
+        df["Low"].iloc[2 * d1 : 3 * d1].min(),
+    )
+    assert np.isclose(out["htf_range_3sess_atr"].iloc[3 * d1], hi - lo)
+    # with fewer than 3 completed sessions the range uses what exists (NaN-skipping max/min)
+    hi2 = max(df["High"].iloc[0:d1].max(), df["High"].iloc[d1 : 2 * d1].max())
+    lo2 = min(df["Low"].iloc[0:d1].min(), df["Low"].iloc[d1 : 2 * d1].min())
+    assert np.isclose(out["htf_range_3sess_atr"].iloc[2 * d1], hi2 - lo2)
+    assert np.isnan(out["htf_range_3sess_atr"].iloc[0])  # no completed session yet
+
+
+def test_w16_htf_week_month_boundaries_ny_dst_known_answer():
+    # Weekly frame: ISO week of the NY date. Frame spans Fri 2024-03-08 .. Tue 2024-03-12;
+    # the NY week flips on Mon 2024-03-11 00:00 NY = 04:00 UTC (EDT — DST sprang forward on
+    # 2024-03-10, so NY midnight is 04:00 UTC, not 05:00).
+    idx = pd.date_range("2024-03-08 12:00", "2024-03-12 12:00", freq="1h", tz="UTC")
+    price = 100.0 + np.arange(len(idx)) * 0.1
+    df = pd.DataFrame(
+        {"Open": price, "High": price + 0.5, "Low": price - 0.5, "Close": price, "Volume": 10.0},
+        index=idx,
+    )
+    df["ATR"] = 1.0
+    out = add_htf_ref_features(df, df["ATR"])
+    ny_dates = idx.tz_convert("America/New_York").date
+    wk11 = [i for i, d in enumerate(ny_dates) if d >= pd.Timestamp("2024-03-11").date()]
+    wk10 = [i for i, d in enumerate(ny_dates) if d < pd.Timestamp("2024-03-11").date()]
+    # week 10 (Mar 4-10) never completes inside the frame -> NaN throughout week 10
+    assert out["htf_week_open"].iloc[wk10].isna().all()
+    # from the first bar of NY week 11 (Mon 2024-03-11 00:00 EDT = 04:00 UTC) the last
+    # completed week's open = first Open of the frame (week 10 as seen in the frame)
+    first_wk11 = wk11[0]
+    assert idx[first_wk11] == pd.Timestamp("2024-03-11 04:00", tz="UTC")  # DST-aware boundary
+    assert out["htf_week_open"].iloc[first_wk11] == df["Open"].iloc[0]
+    assert out["htf_week_open"].iloc[wk11].notna().all()
+    assert np.isclose(
+        out["htf_dist_week_open_atr"].iloc[first_wk11],
+        df["Close"].iloc[first_wk11] - df["Open"].iloc[0],
+    )
+    # prev3w high/low populated from week 11 on (rolling 3 over the shifted weekly frame)
+    assert out["htf_prev3w_high"].iloc[first_wk11] == df["High"].iloc[wk10].max()
+    assert (
+        out["htf_dist_w3_high_atr"].iloc[first_wk11]
+        == df["High"].iloc[wk10].max() - df["Close"].iloc[first_wk11]
+    )
+
+    # Fall-back 2024-11-03: NY midnight on Mon 2024-11-04 is 05:00 UTC (EST after fall-back)
+    idx2 = pd.date_range("2024-11-01 12:00", "2024-11-05 12:00", freq="1h", tz="UTC")
+    price2 = 200.0 + np.arange(len(idx2)) * 0.1
+    df2 = pd.DataFrame(
+        {
+            "Open": price2,
+            "High": price2 + 0.5,
+            "Low": price2 - 0.5,
+            "Close": price2,
+            "Volume": 10.0,
+        },
+        index=idx2,
+    )
+    df2["ATR"] = 1.0
+    out2 = add_htf_ref_features(df2, df2["ATR"])
+    ny2 = idx2.tz_convert("America/New_York").date
+    nov4 = [i for i, d in enumerate(ny2) if d >= pd.Timestamp("2024-11-04").date()]
+    assert idx2[nov4[0]] == pd.Timestamp("2024-11-04 05:00", tz="UTC")  # 00:00 EST
+    assert out2["htf_week_open"].iloc[nov4[0]] == df2["Open"].iloc[0]
+
+    # Monthly frame: NY month flips on 2024-02-01 00:00 EST = 05:00 UTC
+    idx3 = pd.date_range("2024-01-30 12:00", "2024-02-02 12:00", freq="1h", tz="UTC")
+    price3 = 300.0 + np.arange(len(idx3)) * 0.1
+    df3 = pd.DataFrame(
+        {
+            "Open": price3,
+            "High": price3 + 0.5,
+            "Low": price3 - 0.5,
+            "Close": price3,
+            "Volume": 10.0,
+        },
+        index=idx3,
+    )
+    df3["ATR"] = 1.0
+    out3 = add_htf_ref_features(df3, df3["ATR"])
+    ny3 = idx3.tz_convert("America/New_York")
+    feb = [i for i, t in enumerate(ny3) if t.month == 2]
+    jan = [i for i, t in enumerate(ny3) if t.month == 1]
+    assert idx3[feb[0]] == pd.Timestamp("2024-02-01 05:00", tz="UTC")
+    assert out3["htf_month_open"].iloc[jan].isna().all()
+    assert out3["htf_month_open"].iloc[feb[0]] == df3["Open"].iloc[0]
+
+
+def test_w16_htf_ref_future_mutation_no_lookahead_and_volume_zero():
+    # Leak test through pipeline.build_features for the W16 htf-ref columns, volume ON and OFF
+    # (SPX CFD Volume=0: nothing in htf.py uses volume, so the columns are still computed —
+    # graceful skip only applies to the volume-gated microstructure block). Mutate all OHLC
+    # bars after T; every htf-ref column at bars <= T must be bit-identical.
+    from dataclasses import replace
+
+    from sbdrl.config import Config
+    from sbdrl.pipeline import build_features
+
+    for vol_zero in (False, True):
+        df = _days(n_days=5, bars_per_day=240)
+        if vol_zero:
+            df["Volume"] = 0.0
+        cfg = Config()
+        assert cfg.features.enable_htf_ref_features  # default ON (W16)
+        news = pd.DataFrame(columns=["news"])
+        base = build_features(df, cfg, news_events=news)
+        assert all(c in base.columns for c in HTF_REF_RAW_COLS + HTF_REF_ATR_COLS)
+        # ATR-scaling invariant: dist * ATR == raw distance (where ATR > 0)
+        a = base["ATR"]
+        ok = a > 0
+        assert np.allclose(
+            (base.loc[ok, "htf_dist_sess_open_1_atr"] * a[ok]).to_numpy(),
+            (base.loc[ok, "Close"] - base.loc[ok, "htf_sess_open_1"]).to_numpy(),
+            equal_nan=True,
+        )
+        T = 3 * 240 + 100
+        mutated = df.copy()
+        rng = np.random.default_rng(99)
+        for col in ["Open", "High", "Low", "Close"]:
+            mutated.loc[mutated.index[T + 1 :], col] = mutated.loc[
+                mutated.index[T + 1 :], col
+            ] + rng.normal(0, 2.0, len(mutated.index[T + 1 :]))
+        after = build_features(mutated, cfg, news_events=news)
+        cols = list(HTF_REF_RAW_COLS) + list(HTF_REF_ATR_COLS)
+        pd.testing.assert_frame_equal(
+            base[cols].iloc[: T + 1], after[cols].iloc[: T + 1], check_dtype=False
+        )
+        # the lever OFF skips the group entirely
+        cfg_off = replace(cfg, features=replace(cfg.features, enable_htf_ref_features=False))
+        off = build_features(df, cfg_off, news_events=news)
+        assert not any(c in off.columns for c in HTF_REF_RAW_COLS + HTF_REF_ATR_COLS)
+
+
+def test_w16_htf_ref_raw_levels_in_drop_cols():
+    # raw htf-ref levels are dropped by select_feature_cols; the *_atr survive; the
+    # --extra-drop-cols htf_ prefix drop removes the whole group (features on/off arm).
+    from sbdrl.train import DROP_COLS, select_feature_cols
+
+    df = pd.DataFrame({c: [1.0, 2.0] for c in HTF_REF_RAW_COLS + HTF_REF_ATR_COLS})
+    df["keep_me"] = [0.1, 0.2]
+    assert set(HTF_REF_RAW_COLS) <= DROP_COLS
+    cols = select_feature_cols(df)
+    assert all(c not in cols for c in HTF_REF_RAW_COLS)
+    assert all(c in cols for c in HTF_REF_ATR_COLS)
+    assert "keep_me" in cols
+    cols_off = select_feature_cols(df, extra_drop_cols=("htf_",))
+    assert not any(c.startswith("htf_") for c in cols_off)
+    assert "keep_me" in cols_off

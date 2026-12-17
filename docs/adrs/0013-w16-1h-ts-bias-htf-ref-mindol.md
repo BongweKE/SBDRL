@@ -1,5 +1,5 @@
 # ADR-0013: W16 — 1h TS-bias filter layer (causal resample-merge contract), HTF/session reference features, `mindol` label axis
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-17
 
 ## Context

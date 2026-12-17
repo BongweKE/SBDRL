@@ -124,6 +124,7 @@ def features(
                 enable_barrier_variants=True,
                 enable_entry_variants=True,
                 enable_separation_variants=True,
+                enable_filter_variants=True,  # W16 (ADR-0013): mindol cells (mdol* suffixes)
             ),
         )
     summary = run_features_and_labels(

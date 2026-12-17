@@ -332,6 +332,113 @@ def test_dol_r_suffix_roundtrip_and_matrix_cells():
         assert suffix_for_spec(variant_spec(suf, cfg, 30), cfg, 30) == suf
 
 
+# W16 idea 3 (ADR-0013, docs/plans/W16.md §2.3): the 3 mindol filter cells appended to
+# extra_combos (opposing-DoL distance at entry >= 2.0R, suffix token mdol20) on the
+# pre-registered W16 label cells. Emitted only when the window + barrier + filter levers are
+# all on (labels._variant_specs); with the filter lever off (default) no mdol cell appears.
+W16_MDOL_COMBO_KEYS = {
+    "w45_slsweep_tpdol_mdol20",
+    "w60_slsweep_tpdolr_mdol20",
+    "w60_tp15_slsweep_tpdolr_mdol20",
+}
+
+
+def test_w16_mdol_suffix_roundtrip_and_matrix_cells():
+    # mdol<r*10> tokens encode/decode through suffix_for_spec / variant_spec, and the 3 W16
+    # mindol combo cells are emitted when the filter lever is on (and only then).
+    from sbdrl.labels import _variant_specs
+
+    cfg = Config()
+    for suf in (
+        "mdol20",
+        "w45_slsweep_tpdol_mdol20",
+        "w60_slsweep_tpdolr_mdol20",
+        "w60_tp15_slsweep_tpdolr_mdol20",
+    ):
+        spec = variant_spec(suf, cfg, 30)
+        assert spec.min_dol_r == 2.0
+        assert suffix_for_spec(spec, cfg, 30) == suf
+    # filter lever off -> no mdol cells (default run stays byte-compatible)
+    specs_off = _variant_specs(_variants_cfg(), 30)
+    assert not (W16_MDOL_COMBO_KEYS & set(specs_off))
+    assert set(specs_off) == ALL_VARIANT_KEYS
+    # filter lever on -> the 3 mdol cells appear and round-trip
+    specs_on = _variant_specs(_variants_cfg(enable_filter_variants=True), 30)
+    assert W16_MDOL_COMBO_KEYS <= set(specs_on)
+    for suf in W16_MDOL_COMBO_KEYS:
+        assert suffix_for_spec(variant_spec(suf, cfg, 30), cfg, 30) == suf
+    # default config: min_dol_r off, filter lever off
+    assert cfg.confluence.min_dol_r == 0.0
+    assert not cfg.variants.enable_filter_variants
+
+
+def test_w16_mindol_filter_drops_close_dol_events():
+    # find_confluence_events(min_dol_r=k) drops events whose OPPOSING dist_dol_*_R at entry
+    # < k (entry-time only — causal); NaN (no DoL on that side) is kept (infinitely far).
+    df = _add_bull_setup(_mk_kz(n=80))  # bull event: sweep 5 < mss 10 < fvg 15, entry 18
+    df["dist_dol_buy_R"] = 1.0  # opposing (buy-side) DoL 1R away at entry
+    df["dist_dol_sell_R"] = 5.0
+    ev = find_confluence_events(df, window=30, min_separation=5)
+    assert len(ev) == 1
+    assert len(find_confluence_events(df, window=30, min_separation=5, min_dol_r=0.5)) == 1
+    assert len(find_confluence_events(df, window=30, min_separation=5, min_dol_r=2.0)) == 0
+    # bear event uses dist_dol_sell_R: flip to a bear setup
+    df2 = _mk_kz(n=80)
+    df2.loc[df2.index[5], "sweep_BSL"] = 1
+    df2.loc[df2.index[10], "MSS_down"] = 1
+    df2.loc[df2.index[15], ["fvg_bear", "fvg_bear_bot", "fvg_bear_top"]] = [1, 99.0, 100.0]
+    for j in range(16, 18):
+        df2.loc[df2.index[j], "High"] = 98.5  # no retrace up into the gap
+    df2.loc[df2.index[18], ["High", "Close"]] = [99.5, 98.6]  # wick into the gap -> fill
+    df2["dist_dol_buy_R"] = 5.0
+    df2["dist_dol_sell_R"] = 1.5
+    assert len(find_confluence_events(df2, window=30, min_separation=5, min_dol_r=2.0)) == 0
+    assert len(find_confluence_events(df2, window=30, min_separation=5, min_dol_r=1.0)) == 1
+    # NaN opposing distance -> kept (no DoL on that side)
+    df3 = _add_bull_setup(_mk_kz(n=80))
+    df3["dist_dol_buy_R"] = np.nan
+    df3["dist_dol_sell_R"] = np.nan
+    assert len(find_confluence_events(df3, window=30, min_separation=5, min_dol_r=2.0)) == 1
+    # missing columns with min_dol_r > 0 -> loud KeyError (like the ATR requirement)
+    df4 = _add_bull_setup(_mk_kz(n=80))
+    with pytest.raises(KeyError):
+        find_confluence_events(df4, window=30, min_separation=5, min_dol_r=2.0)
+
+
+def test_w16_mdol_variant_sets_future_mutation_no_lookahead():
+    # ADR-0009 leak test for the W16 mindol suffixes: mutate all OHLC bars after T; every
+    # mdol variant's events entering <= T must be bit-identical (the mindol filter uses only
+    # entry-time dist_dol_*_R at bars <= entry <= T).
+    df = _add_bull_setup(_mk_kz(n=120))  # event: sweep 5 < mss 10 < fvg 15, entry 18
+    df["dist_dol_buy_R"] = df["Close"] + 5.0 - df["Close"]  # 5R above -> keep at mdol20
+    df["dist_dol_buy_R"] = 5.0
+    df["dist_dol_sell_R"] = 5.0
+    T = 80
+    cfg = _variants_cfg(enable_filter_variants=True)
+    base = label_variant_sets(df, cfg, window=30)
+    assert W16_MDOL_COMBO_KEYS <= set(base)
+    mutated = df.copy()
+    rng = np.random.default_rng(11)
+    for col in ["Open", "High", "Low", "Close"]:
+        mutated.loc[mutated.index[T + 1 :], col] = mutated.loc[
+            mutated.index[T + 1 :], col
+        ] + rng.normal(0, 5.0, len(mutated.index[T + 1 :]))
+    mut = label_variant_sets(mutated, cfg, window=30)
+    pos = {t: i for i, t in enumerate(df.index)}
+    for suffix in W16_MDOL_COMBO_KEYS:
+        b_ev, b_lab = base[suffix]
+        a_ev, a_lab = mut[suffix]
+        b_ev_f = b_ev[[pos[t] <= T for t in b_ev.index]]
+        a_ev_f = a_ev[[pos[t] <= T for t in a_ev.index]]
+        pd.testing.assert_frame_equal(b_ev_f, a_ev_f)
+        # labels whose whole horizon ends at/before T (entry 18 + vb 60 = 78 <= 80): identical
+        cut = T - 60
+        b_lab_f = b_lab[[pos[t] <= cut for t in b_lab.index]]
+        a_lab_f = a_lab[[pos[t] <= cut for t in a_lab.index]]
+        pd.testing.assert_frame_equal(b_lab_f, a_lab_f)
+        assert len(b_lab_f) == 1  # the entry-at-18 event is fully pre-cut
+
+
 def test_confluence_events_carry_causal_gap_columns():
     # week-5 layer: events also record bars_sweep_to_mss / bars_mss_to_fvg (known answers
     # from the engineered setup sweep=5, mss=10, fvg=15).
@@ -523,7 +630,7 @@ def test_variants_config_defaults_unchanged():
         VariantCombo(window=45, min_separation=5),  # w45_sep5
         VariantCombo(window=60, min_separation=5),  # w60_sep5
     )
-    assert len(v.extra_combos) == 17  # 6 W11 + 11 W15-a1 cells
+    assert len(v.extra_combos) == 20  # 6 W11 + 11 W15-a1 + 3 W16 mindol cells (ADR-0013)
     assert VariantCombo(window=45, tp_mode="R").tp_mode == "2R"  # alias normalization
     assert VariantCombo(window=60, tp_mode="dol_cap").tp_mode == "dol_r"  # W15-a1 alias
     assert not v.enable_window_variants and not v.enable_vertical_variants
@@ -948,7 +1055,7 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert vc["windows"] == [30, 45, 60, 90] and vc["tp_rs"] == [1.0, 1.5, 2.0, 3.0]
     assert vc["tp_modes"] == ["2R", "dol", "dol_r"]
     assert vc["enable_barrier_variants"] is True
-    assert len(vc["extra_combos"]) == 17  # 6 W11 + 11 W15-a1
+    assert len(vc["extra_combos"]) == 20  # 6 W11 + 11 W15-a1 + 3 W16 mindol (ADR-0013)
     assert vc["extra_combos"][0] == {
         "window": 45,
         "vertical_bars": None,
@@ -958,6 +1065,7 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "label_mode": None,
         "entry_mode": None,
         "min_separation": None,
+        "min_dol_r": None,
     }
     assert vc["extra_combos"][1]["tp_mode"] == "2R"  # "R" alias normalized
     assert vc["extra_combos"][4] == {
@@ -969,6 +1077,7 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "label_mode": None,
         "entry_mode": None,
         "min_separation": 5,
+        "min_dol_r": None,
     }
     # W15-a1 cells echo with their axes (tp10 = tp_r 1.0, tpdolr = dol_r)
     assert vc["extra_combos"][6] == {
@@ -980,9 +1089,13 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "label_mode": None,
         "entry_mode": None,
         "min_separation": None,
+        "min_dol_r": None,
     }
     dolr = [c for c in vc["extra_combos"][6:] if c["tp_mode"] == "dol_r"]
-    assert len(dolr) == 6 and all(c["sl_mode"] == "sweep_extreme" for c in dolr)
+    # 6 W15-a1 dol_r cells + 2 W16 mindol dol_r cells (ADR-0013)
+    assert len(dolr) == 8 and all(c["sl_mode"] == "sweep_extreme" for c in dolr)
+    mdol = [c for c in vc["extra_combos"] if c["min_dol_r"] is not None]
+    assert len(mdol) == 3 and all(c["min_dol_r"] == 2.0 for c in mdol)  # W16 mindol cells
 
     # default config: variants OFF -> only labels.parquet (w30/v60), no variant keys
     import shutil
@@ -1008,7 +1121,7 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert not (proc / "labels_w60_tp15_slsweep_tpdolr.parquet").exists()
     assert not (proc / "labels_tp10.parquet").exists()
     assert not (proc / "labels_tpdolr.parquet").exists()
-    assert len(summary2["variants_config"]["extra_combos"]) == 17  # defaults still echoed
+    assert len(summary2["variants_config"]["extra_combos"]) == 20  # defaults still echoed
     for key in (
         "window_variants",
         "vertical_variants",

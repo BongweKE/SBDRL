@@ -1,5 +1,6 @@
 """Feature engineering: ICT/SMC detectors, microstructure, temporal, fracdiff, week-5 ICT layer."""
 
+from sbdrl.features.htf import add_htf_ref_features
 from sbdrl.features.ict import (
     detect_fvg,
     detect_liquidity_sweeps,
@@ -36,6 +37,7 @@ __all__ = [
     "add_premium_discount",
     "add_sweep_features",
     "add_week5_layer",
+    "add_htf_ref_features",
     "add_microstructure_features",
     "session_segments",
     "add_htf_context",
