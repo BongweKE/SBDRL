@@ -281,3 +281,26 @@ def test_run_meta_train_rejects_unknown_algo(tmp_path):
             features_path=proc / "features.parquet",
             labels_path=proc / "labels.parquet",
         )
+
+
+def test_meta_exp_resolved_from_config_not_runid_dash_split(tmp_path):
+    """run_id = <exp>-<sha>-<YYYYMMDD-HHMMSS>; ts contains a dash, so rsplit('-',2)
+    leaves the sha attached and /models/<exp>/model.pkl 404s. exp must come from
+    config.json (W15b meta-train FileNotFoundError)."""
+    import json as _json
+
+    from sbdrl.meta import replay_run_signals
+
+    run_dir = tmp_path / "es-w15c-w45tpdol-f365-c9d4803-20261217-073613"
+    run_dir.mkdir()
+    (run_dir / "config.json").write_text(_json.dumps({"exp": "es-w15c-w45tpdol-f365"}))
+    (run_dir / "metrics.json").write_text(_json.dumps({"n_folds": 1}))
+    # no models dir entry -> should look under es-w15c-w45tpdol-f365, not ...-c9d4803
+    try:
+        replay_run_signals(run_dir, tmp_path / "models", None, None)
+    except FileNotFoundError as e:
+        assert (
+            "es-w15c-w45tpdol-f365" in str(e) and "c9d4803" not in str(e).split("models")[-1][:40]
+        ), str(e)
+    else:
+        raise AssertionError("expected FileNotFoundError for missing model bundle")
