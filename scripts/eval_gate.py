@@ -667,6 +667,13 @@ def _recompute_from_oos(
     excl = set(exclude)
     notes: list[str] = []
     oos = pd.read_parquet(oos_path)
+    # W19 pooled runs (ADR-0014): event_time repeats across symbols -> duplicate index
+    # breaks .reindex(sub.index) below. Move event_time to a column and use a unique
+    # RangeIndex; day-block bootstrap reads the event_time column instead.
+    if oos.index.duplicated().any():
+        oos = oos.reset_index()  # event_time (or unnamed) becomes a column
+        if "event_time" not in oos.columns:
+            oos = oos.rename(columns={oos.columns[0]: "event_time"})
     if "killzone" not in oos.columns:
         raise ValueError(f"{oos_path} has no 'killzone' column — cannot killzone-filter")
     kz_all = oos["killzone"].astype(str)
@@ -746,7 +753,14 @@ def _recompute_from_oos(
                     dpos=sub["pos"].abs(),
                     cost_per_event=base.reindex(sub.index),
                 )
-                lo, hi = expectancy_ci_by_day(pd.DatetimeIndex(sub.index), strat)
+                lo, hi = expectancy_ci_by_day(
+                    pd.DatetimeIndex(
+                        pd.to_datetime(sub["event_time"])
+                        if "event_time" in sub.columns
+                        else sub.index
+                    ),
+                    strat,
+                )
                 pk[kz_name]["expectancy_ci"] = [lo, hi]
                 pk[kz_name]["expectancy_ci_lower"] = lo
                 pk[kz_name]["expectancy_ci_upper"] = hi
@@ -770,7 +784,9 @@ def _recompute_from_oos(
             symbol=acted["symbol"] if (use_pool and len(acted)) else None,
             cost_R_by_symbol_killzone=pool_map if use_pool else None,
         )
-        if (cmap or use_pool) and 1.0 in grid:  # per-kz bootstrap CI at the realistic-cost row, sized
+        if (
+            cmap or use_pool
+        ) and 1.0 in grid:  # per-kz bootstrap CI at the realistic-cost row, sized
             if use_pool:
                 base = symbol_killzone_cost_series(
                     acted["symbol"], acted["killzone"], pool_map, default=1.0
@@ -794,7 +810,14 @@ def _recompute_from_oos(
                         dpos=pos_eff.reindex(sub.index).abs(),
                         cost_per_event=base.reindex(sub.index),
                     )
-                    lo, hi = expectancy_ci_by_day(pd.DatetimeIndex(sub.index), strat)
+                    lo, hi = expectancy_ci_by_day(
+                        pd.DatetimeIndex(
+                            pd.to_datetime(sub["event_time"])
+                            if "event_time" in sub.columns
+                            else sub.index
+                        ),
+                        strat,
+                    )
                     pk[kz_name]["expectancy_ci"] = [lo, hi]
                     pk[kz_name]["expectancy_ci_lower"] = lo
                     pk[kz_name]["expectancy_ci_upper"] = hi
