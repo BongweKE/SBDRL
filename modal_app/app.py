@@ -675,7 +675,8 @@ def train(
         token = os.environ.get("HF_TOKEN", "")
         if not token.startswith("hf_"):
             raise SystemExit("--push set but sbdrl-hf-write/HF_TOKEN is not mounted")
-        model_dir = paths.models / exp / run_id
+        # train saves the bundle at /models/<exp>/model.pkl (train.py:1341); push that dir
+        model_dir = paths.models / exp
         url = push_model_to_hf(
             model_dir, HF_MODEL_REPO, token=token, commit_message=f"run {run_id}"
         )
