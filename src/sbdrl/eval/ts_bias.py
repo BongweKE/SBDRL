@@ -516,13 +516,14 @@ def apply_arms(
 
     # W18: soft same-direction arm — sign agrees AND |h1_bias_conf| >= the event-median
     # confidence (deterministic, pre-registered; keeps more trades than the hard "same").
-    conf = None
     if bias_conf_at_events is not None:
         conf = pd.Series(
             bias_conf_at_events.reindex(oos.index).to_numpy(dtype=float), index=oos.index
         ).fillna(0.0)
         conf_thr = float(conf.abs().median())
     else:
+        # no confidence column: same_soft degenerates to "same" (thr 0, conf all 0)
+        conf = pd.Series(0.0, index=oos.index)
         conf_thr = 0.0
 
     def mask_for(arm: str) -> pd.Series:
