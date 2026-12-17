@@ -553,6 +553,7 @@ def train(
     adaptive_conformal: bool = False,
     min_data_in_leaf: int = 10,
     extra_drop_cols: str = "",
+    sizing: str = "none",  # W15-a3/ADR-0011: none|fixed|half_kelly (eval-side sizing)
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -661,6 +662,7 @@ def train(
         # W16 (ADR-0013): feature-drop prefixes for the features on/off arm (e.g. "htf_"),
         # recorded in runs/<run_id>/config.json under "extra_drop_cols"
         extra_drop_cols=tuple(p for p in extra_drop_cols.split(",") if p.strip()),
+        sizing=sizing,
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -1079,6 +1081,7 @@ def main(
     min_act_rate: float = 0.10,
     adaptive_conformal: bool = False,
     min_data_in_leaf: int = 10,
+    sizing: str = "none",  # W15-a3/ADR-0011: none|fixed|half_kelly
     window: int = 30,
     variants: bool = False,
     years: str = "2021,2022,2023",
@@ -1152,6 +1155,7 @@ def main(
                 adaptive_conformal=adaptive_conformal,
                 min_data_in_leaf=min_data_in_leaf,
                 extra_drop_cols=extra_drop_cols,  # W16 (ADR-0013): e.g. "htf_"
+                sizing=sizing,  # W15-a3/ADR-0011
             )
         )
     elif job == "eval":
