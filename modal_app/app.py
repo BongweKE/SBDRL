@@ -524,6 +524,10 @@ def train(
     train_days: int = 365,
     min_train_events: int = 30,
     val_folds: int = 5,
+    dataset: str = HF_DATASET_REPO,
+    revision: str | None = None,
+    symbol: str = "SPXUSD",
+    alpha_margin: float = 0.05,
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -548,7 +552,18 @@ def train(
     gpu_info = _assert_gpu_visible(gpu)
     _print_cost(timeout_s, gpu)
 
-    cfg = Config()
+    meta = HF_DATASETS.get(dataset, {})
+    revision = revision or meta.get("revision", HF_DATASET_REVISION)
+    cfg = replace(
+        Config(),
+        data=replace(
+            Config().data,
+            symbol=symbol,
+            hf_repo_id=dataset,
+            hf_revision=revision,
+            hf_base_url=_hf_base(dataset, revision),
+        ),
+    )
     paths = replace(
         Paths(),
         runs=Path("/runs"),
@@ -609,6 +624,7 @@ def train(
         train_size_days=train_days,
         min_train_events=min_train_events,
         val_folds=val_folds,
+        alpha_margin=alpha_margin,
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -819,6 +835,7 @@ def main(
     min_train_events: int = 30,
     val_folds: int = 5,
     matrix_size: int = 1,
+    alpha_margin: float = 0.05,
     window: int = 30,
     variants: bool = False,
     years: str = "2021,2022,2023",
@@ -871,6 +888,10 @@ def main(
                 train_days=train_days,
                 min_train_events=min_train_events,
                 val_folds=val_folds,
+                dataset=dataset,
+                revision=revision,
+                symbol=symbol,
+                alpha_margin=alpha_margin,
             )
         )
     elif job == "eval":
