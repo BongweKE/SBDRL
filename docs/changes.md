@@ -2,6 +2,16 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## Research paper — 2026-12-17 — branch `fix/paper`
+- **New `docs/council/RESEARCH_PAPER_2026-12-17.md`** (linked from `docs/index.md`): full research-paper
+  writeup of the 18 waves (W1–W18) on the ICT Silver Bullet ML advisor — GBM + isotonic/Mondrian
+  conformal + anchored WFO/purged-embargoed CV + gate v2 (21 checks) on free HF data
+  (`h0d4r1/SPX@283f84c`, `syncster-data/historical-market-data@eff0dac5`). Champions: ES
+  w45tpdol htfoff (+0.146R net excl-London, AM+PM positive, PBO 0.075, gate 8/21) and NAS100USD
+  w60tpdol-loose (+0.818R net, AM +1.027, PBO 0.392, gate 8/21); no run passes gate v2 yet
+  (n<300, NAS PBO, DSR). Every number cited to `evals/*.json`, `runs/*-metrics.json`,
+  `docs/analysis/run-metrics.csv`, `docs/council/ROUND*.md`. Docs-only change.
+
 ## W16 code PR — 2026-12-17 — branch `fix/w16-impl` (ADR-0013)
 - **HTF/session reference features (W16 idea 2)**: new `src/sbdrl/features/htf.py`
   (`add_htf_ref_features`) — last-3-sessions OHLC distances (`htf_dist_sess_{open,high,low}_{1,2,3}_atr`),
