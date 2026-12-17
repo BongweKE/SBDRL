@@ -445,6 +445,6 @@ def test_same_soft_arm_uses_conf_threshold():
         oos, sign, arms=("none", "same", "same_soft", "opp"), bias_conf_at_events=conf
     )
     # median |conf| = 0.9 -> same_soft keeps only conf>=0.9 rows with sign==direction
-    assert counts["arms"]["same"]["n_acted"] == 3  # rows 0,1,2
-    assert counts["arms"]["same_soft"]["n_acted"] == 2  # rows 0,2 (row1 conf 0.1 dropped)
+    assert counts["arms"]["same"]["n_acted"] == 4  # rows 0,1,2,5
+    assert counts["arms"]["same_soft"]["n_acted"] == 3  # rows 0,2,5 (row1 conf 0.1 dropped)
     assert counts["arms"]["opp"]["n_acted"] == 2  # rows 3,4 (row5 sign==direction)
