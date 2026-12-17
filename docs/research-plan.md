@@ -58,3 +58,29 @@ DSR 0.04-0.24, best expectancy +0.113R@0.1R n=100 CI incl. 0). Next phase:
 3. W14: pre-registered primary + matrix CPCV-PBO; decision point (edge -> promote to
    evals/baseline.json + ship advisor; no edge -> keep ROUND10 honest advisor).
 Budget: <= ~$145 total. Kill-criteria in `docs/council/ROUND11_next-phase.md`.
+
+## Plan delta — W18 adjustment (2026-12-17, branch `fix/w18-plan`)
+
+Adjusted after the ROUND18/W17 readout (`docs/council/ROUND18_W17.md`); full design in
+`docs/plans/W18.md`. Evidence: `docs/council/ROUND17_W16.md`, `docs/council/ROUND16_PROGRESS_BRIEF.md`,
+`docs/analysis/factor-attribution.md`, `docs/adrs/0011-0013.md`, `docs/analysis/run-metrics.csv`.
+
+- **Keep:** pooled GBM + Mondrian conformal + London exclusion at the gate + train-days 365 +
+  slsweep_tpdol labels + HTF reference features OFF (`--extra-drop-cols htf_`).
+- **Drop:** `mindol` axis (n 248→15, net −1.071), `tpdolr` axis (negative on ES 3× and NAS 2×),
+  per-killzone isolated models, ACI; **RL meta-labeler deprioritized** (PPO abstain-collapse, SAC n=3)
+  → half-Kelly sizing instead (ES sized cumR +202.6 vs +59.1 unit; NAS sized worse → per-market
+  sizing choice).
+- **Champions:** NAS100USD w45/w60 tpdol loose/htfoff (+0.72–0.90R net excl-London, AM +0.67–1.03) and
+  ES w45tpdol htfoff (+0.146R, AM+PM both positive, PBO 0.075).
+- **W18 focus:** `step_days 15` fold density (4 trains running now), `same_soft` 1h-bias arm on both
+  champions, sizing arms (none/half_kelly/fixed per market), SPX500 loose cell; gate v2 +
+  Holm over the full ledger N = 65.
+- **Promotion rule:** first run passing gate v2 individually (excl-London, `--oos`) + Holm reject
+  → `evals/baseline.json` + `--push` to `h0d4r1/sbdrl-models` + ADR-0010 advisor emitting
+  `{direction, p_cal, conformal_set, tier, size}` per SB event.
+- **If still n < 300 excl-London:** pooled multi-symbol ES+NAS100USD training with symbol one-hot
+  (new code, ADR-0014, W19) or GC with a longer train window; MarketParquet ES 2008–2016 ($79)
+  remains the paid fallback (owner decision).
+- **Remaining gate gaps:** n ≥ 300 excl-London (best 154 ES / 51 NAS), NAS PBO 0.35–0.43,
+  DSR ≥ 0.90 (best 0.745), ECE/Brier/coverage. Date: 2026-12-17.
