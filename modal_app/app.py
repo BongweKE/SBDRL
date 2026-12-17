@@ -554,6 +554,7 @@ def train(
     min_data_in_leaf: int = 10,
     extra_drop_cols: str = "",
     sizing: str = "none",  # W15-a3/ADR-0011: none|fixed|half_kelly (eval-side sizing)
+    step_days: int = 30,  # W18: WFO step (fold density; smaller -> more folds, lower PBO variance)
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -663,6 +664,7 @@ def train(
         # recorded in runs/<run_id>/config.json under "extra_drop_cols"
         extra_drop_cols=tuple(p for p in extra_drop_cols.split(",") if p.strip()),
         sizing=sizing,
+        step_days=step_days,
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -1082,6 +1084,7 @@ def main(
     adaptive_conformal: bool = False,
     min_data_in_leaf: int = 10,
     sizing: str = "none",  # W15-a3/ADR-0011: none|fixed|half_kelly
+    step_days: int = 30,  # W18: WFO step in days (passthrough)
     window: int = 30,
     variants: bool = False,
     years: str = "2021,2022,2023",
@@ -1156,6 +1159,7 @@ def main(
                 min_data_in_leaf=min_data_in_leaf,
                 extra_drop_cols=extra_drop_cols,  # W16 (ADR-0013): e.g. "htf_"
                 sizing=sizing,  # W15-a3/ADR-0011
+                step_days=step_days,  # W18
             )
         )
     elif job == "eval":
