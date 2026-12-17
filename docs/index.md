@@ -22,6 +22,7 @@ Canonical docs for the Silver Bullet ML advisor. Read `AGENTS.md` (repo root) fi
 
 ## Expert review & research
 - [council/](council/) — council-of-experts round syntheses (dated, verdicts + action items)
+- [council/RESEARCH_PAPER_2026-12-17.md](council/RESEARCH_PAPER_2026-12-17.md) — research paper (2026-12-17): 18 waves of leak-free WFO evidence, gate-v2 status, champions (ES w45tpdol htfoff +0.146R net excl-London PBO 0.075; NAS100USD w60tpdol-loose +0.818R AM +1.03), every number cited to `evals/*.json` / `runs/*-metrics.json` / `docs/analysis/run-metrics.csv`
 - [research/](research/) — raw research reports from the groundwork subagents (`research/inbox/`)
 
 ## Archive
