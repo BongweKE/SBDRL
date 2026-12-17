@@ -143,13 +143,12 @@ matrix Holm test (`docs/plans/W15.md:449`).
 
 ## 7. Open owner items
 
-1. **Hugging Face write token is INVALID.** `huggingface-cli whoami` failed on **2026-12-17**,
-   so we cannot push trained models to `h0d4r1/sbdrl-models`. The Modal secret **`sbdrl-hf-write`**
-   exists but currently holds the bad token — it needs to be **re-issued with a fresh write-scoped
-   token** and re-created (`modal secret create sbdrl-hf-write HF_TOKEN=<new> --force`).
-   Mechanism documented in `docs/advisor.md:123-127`; the gap itself is tracked as HIGH-5 in
-   `docs/council/REVIEW_2026-03-30_infra-ci.md:108-116`. Until this is fixed, `--push` model
-   uploads fail.
+1. **Hugging Face write token RESOLVED 2026-12-17 ~11:40 UTC.** The first token supplied failed
+   `whoami`; a fresh full-access token was supplied and verified (`whoami` = `h0d4r1`),
+   `h0d4r1/sbdrl-models` was created, the Modal secret **`sbdrl-hf-write`** was re-created with it,
+   and a smoke push via `push_model_to_hf` succeeded (commit `9ad6990`). `--push` model uploads now
+   work on train jobs. (Historical note: tracked as HIGH-5 in `docs/council/REVIEW_2026-03-30_infra-ci.md:108-116`;
+   mechanism in `docs/advisor.md:123-127`.)
 2. **n ≥ 300** — now reachable **for free** by running the existing pipeline on the newly
    registered markets (PR #31), instead of buying the $79 MarketParquet ES 2008–2016 extension
    (decision still open: `docs/research/inbox/data-options-es.md:53`, `ROUND15_W15A.md` §3.3).
