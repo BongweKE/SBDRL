@@ -430,3 +430,21 @@ def test_run_ts_arms_writes_arm_parquets_and_merges_metrics(tmp_path):
     # mindol20_none cuts the direction -1 events (dist_dol_sell_R=0.5 < 2.0): events 2,3,5
     # -> none arm 5 acted minus acted direction -1 (2,3,5 all act) = 5-3 = 2
     assert summary["counts"]["arms"]["mindol20_none"]["n_acted"] == 2
+
+
+def test_same_soft_arm_uses_conf_threshold():
+    import numpy as np
+    import pandas as pd
+
+    from sbdrl.eval.ts_bias import apply_arms
+
+    idx = pd.date_range("2026-01-05 14:30", periods=6, freq="min", tz="UTC")
+    oos = pd.DataFrame({"direction": [1, 1, -1, -1, 1, -1], "act": [True]*6}, index=idx)
+    sign = pd.Series([1, 1, -1, 1, -1, -1], index=idx, dtype=float)
+    conf = pd.Series([0.9, 0.1, 0.9, 0.9, 0.1, 0.9], index=idx, dtype=float)
+    counts = apply_arms(oos, sign, arms=("none", "same", "same_soft", "opp"),
+                        bias_conf_at_events=conf)
+    # median |conf| = 0.9 -> same_soft keeps only conf>=0.9 rows with sign==direction
+    assert counts["arms"]["same"]["n_acted"] == 3  # rows 0,1,2
+    assert counts["arms"]["same_soft"]["n_acted"] == 2  # rows 0,2 (row1 conf 0.1 dropped)
+    assert counts["arms"]["opp"]["n_acted"] == 3
