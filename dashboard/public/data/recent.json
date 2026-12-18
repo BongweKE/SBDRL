@@ -1,0 +1,119 @@
+{
+  "fetched_at": "2026-12-18T10:23:30+00:00",
+  "source": "Yahoo Finance via yfinance (no API key)",
+  "symbols": {
+    "^DJI": {
+      "1m": {
+        "rows": 2729,
+        "from": "2026-12-09 09:30:00-05:00",
+        "to": "2026-12-17 15:59:00-05:00",
+        "tz": "America/New_York",
+        "file": "DJI_1m.parquet",
+        "bytes": 132752,
+        "mode": "full"
+      }
+    },
+    "ES=F": {
+      "1d": {
+        "rows": 6629,
+        "from": "2000-09-18 00:00:00+00:00",
+        "to": "2026-12-18 00:00:00+00:00",
+        "tz": "UTC",
+        "file": "ES_1d.parquet",
+        "bytes": 258438,
+        "mode": "full"
+      },
+      "1m": {
+        "rows": 7143,
+        "from": "2026-12-11 00:09:00-05:00",
+        "to": "2026-12-18 05:11:00-05:00",
+        "tz": "America/New_York",
+        "file": "ES_1m.parquet",
+        "bytes": 154017,
+        "mode": "full"
+      },
+      "5m": {
+        "rows": 13347,
+        "from": "2026-10-09 00:05:00-04:00",
+        "to": "2026-12-18 05:10:00-05:00",
+        "tz": "America/New_York",
+        "file": "ES_5m.parquet",
+        "bytes": 326726,
+        "mode": "full"
+      }
+    },
+    "GC=F": {
+      "1m": {
+        "rows": 7184,
+        "from": "2026-12-11 00:00:00-05:00",
+        "to": "2026-12-18 05:11:00-05:00",
+        "tz": "America/New_York",
+        "file": "GC_1m.parquet",
+        "bytes": 148501,
+        "mode": "full"
+      },
+      "5m": {
+        "rows": 13382,
+        "from": "2026-10-09 00:00:00-04:00",
+        "to": "2026-12-18 05:10:00-05:00",
+        "tz": "America/New_York",
+        "file": "GC_5m.parquet",
+        "bytes": 381985,
+        "mode": "full"
+      }
+    },
+    "^GSPC": {
+      "1m": {
+        "rows": 2730,
+        "from": "2026-12-09 09:30:00-05:00",
+        "to": "2026-12-17 15:59:00-05:00",
+        "tz": "America/New_York",
+        "file": "GSPC_1m.parquet",
+        "bytes": 129236,
+        "mode": "full"
+      }
+    },
+    "^IXIC": {
+      "1m": {
+        "rows": 2729,
+        "from": "2026-12-09 09:30:00-05:00",
+        "to": "2026-12-17 15:59:00-05:00",
+        "tz": "America/New_York",
+        "file": "IXIC_1m.parquet",
+        "bytes": 133835,
+        "mode": "full"
+      }
+    },
+    "NQ=F": {
+      "1m": {
+        "rows": 7143,
+        "from": "2026-12-11 00:09:00-05:00",
+        "to": "2026-12-18 05:11:00-05:00",
+        "tz": "America/New_York",
+        "file": "NQ_1m.parquet",
+        "bytes": 202786,
+        "mode": "full"
+      },
+      "5m": {
+        "rows": 13345,
+        "from": "2026-10-09 00:05:00-04:00",
+        "to": "2026-12-18 05:10:00-05:00",
+        "tz": "America/New_York",
+        "file": "NQ_5m.parquet",
+        "bytes": 469117,
+        "mode": "full"
+      }
+    },
+    "SI=F": {
+      "1m": {
+        "rows": 7037,
+        "from": "2026-12-11 00:00:00-05:00",
+        "to": "2026-12-18 05:11:00-05:00",
+        "tz": "America/New_York",
+        "file": "SI_1m.parquet",
+        "bytes": 127052,
+        "mode": "full"
+      }
+    }
+  }
+}
