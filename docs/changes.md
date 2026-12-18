@@ -2,6 +2,22 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND24 council readout — 2026-12-18 — branch `fix/round24`
+Docs-only round: `docs/council/ROUND24_W31-W33.md` (W31+W32 pooled waves, 8 runs; W31 m08
+mon-platt boundary ECE 0.0526–0.0530 still fail, mdl50 PM point +1.58R but ci_lo −1.04,
+mdl100 collapsed 11/21, w32 s15 mon-auto 18/21 honest best with ECE 0.0835, w32 m00 global
+platt the only ECE PASS 0.0474 with PM −0.236). PR #62 (per-kz bootstrap CI aligned to the
+event-time axis in `scripts/eval_gate.py`) re-gates the best runs honestly: best is now
+**18/21** (`pool-w30-3sym-m12-vf8-s20-mon-auto-ma20` PBO 0.011 net +0.264R n=318 DSR 0.9996,
+`pool-w30-4sym-…-mon-auto-ma20` 18/21, `pool-w32-4sym-m12-vf8-s15-monauto-ma20` 18/21 PBO 0.013
+net +0.249 n=325 DSR 0.9997) — AM ci_lo>0 in w30-3sym-mon-auto (+0.042), w32-s15-monauto
+(+0.011), w26-m12-vf8-s20 (+0.052), but **PM ci_lo<0 in every run** (−0.45…−1.04); remaining
+blockers = PM per-kz ci>0 + ECE≤0.05. PR #63 (`--mondrian-pthresh`, per-kz act threshold on the
+pooled val tail, off by default, unit-tested) is the W33 lever on the PM blocker. 8 W31–W32
+run rows appended to `docs/analysis/run-metrics.csv` (111 → 119), 8 metrics files copied to
+`evals/pool-w3[12]*-metrics.json` (118 → 126). PRs #62 + #63 are the code changes in main this
+round.
+
 ## ROUND23 council readout — 2026-12-18 — branch `fix/round23`
 Docs-only round: `docs/council/ROUND23_W27-W30.md` (W27–W30 pooled waves, 16 runs; best
 `pool-w30-3sym-m12-vf8-s20-mon-auto-ma20` 20/21, n=318 PASS, net +0.264R, AM +0.256 / PM
