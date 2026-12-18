@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-18T20:51:57Z",
+ "generated_at": "2026-12-18T21:16:06Z",
  "baseline": {
   "run_id": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
   "metrics_source": "evals/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-metrics.json",
@@ -397,6 +397,14 @@
    "best_run": "pool-w35-3sym-shrink-mon-39ffcc4-20261218-194016",
    "n_runs": 5,
    "note": "shrink+Mondrian solves ECE (4sym 0.0464 PASS) and 3sym keeps pooled CI>0; per-kz GBMs rejected (10/21, 12/21); gate ceiling stays 18/21"
+  },
+  {
+   "wave": "W36",
+   "best_pass": 18,
+   "best_total": 21,
+   "best_run": "pool-w36-3sym-shrink-mon-ma20-s15-2424192-20261218-205929",
+   "n_runs": 4,
+   "note": "s15 (step-days 20->15) is the only effective lever: ECE 0.0513->0.0499 PASS and pooled CI +0.0213->+0.0267, but n 287->265; min-act 0.15 is a no-op (ma15-s15 bit-identical to ma20-s15); ECE-pass + CI>0 now co-occur but n>=300 not simultaneous; PM ci>0 fails everywhere; 4sym s15 worse (PM -0.151); gate ceiling 18/21"
   }
  ],
  "ledger": [
@@ -1103,6 +1111,50 @@
    "dsr": 0.8823,
    "n": 405,
    "ece": 0.056
+  },
+  {
+   "run_id": "pool-w36-3sym-shrink-mon-ma15-s20-2424192-20261218-205929",
+   "wave": "W36",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": 0.0429,
+   "pbo": 0.008,
+   "dsr": 0.9998,
+   "n": 401,
+   "ece": 0.0513
+  },
+  {
+   "run_id": "pool-w36-3sym-shrink-mon-ma20-s15-2424192-20261218-205929",
+   "wave": "W36",
+   "pass": 18,
+   "pass_total": 21,
+   "net_expR": -0.0083,
+   "pbo": 0.034,
+   "dsr": 0.9971,
+   "n": 379,
+   "ece": 0.0499
+  },
+  {
+   "run_id": "pool-w36-3sym-shrink-mon-ma15-s15-2424192-20261218-205929",
+   "wave": "W36",
+   "pass": 18,
+   "pass_total": 21,
+   "net_expR": -0.0083,
+   "pbo": 0.034,
+   "dsr": 0.9971,
+   "n": 379,
+   "ece": 0.0499
+  },
+  {
+   "run_id": "pool-w36-4sym-shrink-mon-ma20-s15-2424192-20261218-205930",
+   "wave": "W36",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": 0.1339,
+   "pbo": 0.021,
+   "dsr": 0.9996,
+   "n": 381,
+   "ece": 0.0584
   }
  ]
 }
