@@ -35,3 +35,4 @@ Canonical docs for the Silver Bullet ML advisor. Read `AGENTS.md` (repo root) fi
 - [archive/](archive/) — superseded docs (empty in tree; legacy pre-groundwork scripts/notebooks live in
   **git history** only — recover via `git checkout <pre-groundwork-sha> -- archive/legacy/`; their key
   learnings are captured in `docs/research/inbox/` and `docs/council/`).
+- [Showcase dashboard](dashboard.md) — Railway-hosted Next.js app: story/EDA/model/evaluations/XAI/live/transfer, yfinance 1m limits, Modal live endpoint
