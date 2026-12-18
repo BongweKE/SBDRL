@@ -75,10 +75,19 @@ ROUND8 week-7 fixes (w7-confidence; ROUND8 gate FAIL items: OOS conformal covera
   ``cal_brier`` stays on the fold's held-out tail (``cal_brier_scope=val_heldout``;
   fold rows also record ``cal_scope=val_expanding``, ``cal_n`` vs ``val_n``).
   ``cal_method`` kwarg: ``"isotonic"`` (default), ``"platt"`` (logistic on
-  logit(p), ``models/calibration.py::PlattCalibrator``) or ``"auto"`` — fit both on
-  the expanding tail and pick per fold by VAL BRIER ONLY (never OOS), recorded as
-  ``folds[].cal_method``. OOS reliability curve + ECE still reported
-  (``oos_reliability``, ``oos_classification.ece``).
+  logit(p), ``models/calibration.py::PlattCalibrator``), ``"shrink"`` (W35:
+  CV-selected shrinkage toward the base rate,
+  ``models/calibration.py::ShrinkCalibrator``) or ``"auto"`` — fit all of
+  ``CAL_METHODS`` on the expanding tail and pick per fold by VAL BRIER ONLY
+  (never OOS), recorded as ``folds[].cal_method``. OOS reliability curve + ECE
+  still reported (``oos_reliability``, ``oos_classification.ece``).
+- **W35 per-killzone GBMs** (``per_kz_models=True``, gate v2 PM-ci lever): one GBM
+  per killzone fit on that killzone's events pooled across symbols
+  (``models/gbm.py::fit_per_kz_gbms``), each OOS event scored by its killzone's
+  model, with a pooled default fallback for small/unseen killzones. The single
+  pooled calibrator + conformal tuning is unchanged; only the raw proba source
+  changes. Recorded in config.json (``per_kz_models``) and shipped in the
+  model.pkl bundle (``models`` may then contain ``PerKillzoneGBMs``).
 
 W11 (ROUND12 follow-up, task w11-coverage — OOS coverage 0.72-0.77 vs the
 [0.85, 0.95] band even with Mondrian per-killzone quantiles: exchangeability is
@@ -163,9 +172,11 @@ from sbdrl.models.gbm import (
     DEFAULT_EARLY_STOPPING_ROUNDS,
     DEFAULT_LGBM_PARAMS,
     LGBM_PARAM_GRID,
+    PerKillzoneGBMs,
     best_iteration_of,
     constant_proba_flag,
     fit_gbm,
+    fit_per_kz_gbms,
     grid_combos,
 )
 from sbdrl.models.registry import new_run_id, save_run_artifact
@@ -455,6 +466,17 @@ def _fit_lgbm(
     )
 
 
+def _model_proba(model, X: pd.DataFrame, kz: np.ndarray | None) -> np.ndarray:
+    """W35: P(win) of a fold model — per-killzone dispatch when the model is a
+    :class:`PerKillzoneGBMs` (each row scored by its killzone's GBM), plain
+    ``predict_proba(X)[:, 1]`` otherwise (pooled single GBM)."""
+    if isinstance(model, PerKillzoneGBMs):
+        if kz is None:
+            raise ValueError("PerKillzoneGBMs needs the row killzones to score")
+        return model.predict_proba_with_groups(X, np.asarray(kz))[:, 1]
+    return model.predict_proba(X)[:, 1]
+
+
 # Week-7 (ROUND8): if the val coverage at the SMALLEST alpha in the grid is still
 # below the band lower bound, the alpha grid is extended UP TO this max and the
 # extension is recorded (never silently).
@@ -706,9 +728,10 @@ def train_advisor(
     # recorded in config.json ("min_act_rate") and metrics.json["tuning"]["min_act_rate"]
     coverage_band: tuple[float, float] = (0.85, 0.95),  # OOS conformal coverage target
     flat_mass: float = 0.0,  # ROUND6 item 4: explicit flat-class mass (was silent 1e-6)
-    cal_method: str = "isotonic",  # "isotonic" (default) | "platt" | "auto" (val Brier only)
+    cal_method: str = "isotonic",  # "isotonic" (default) | "platt" | "shrink" (W35) | "auto" (val Brier only)
     cal_mondrian: bool = False,  # W30: per-killzone calibrators on the expanding val tail
     mondrian_pthresh: bool = False,  # W33: per-killzone act threshold on the pooled val tail
+    per_kz_models: bool = False,  # W35: one GBM per killzone (pooled across symbols) per fold
     mondrian: bool = True,  # ROUND8 week-7: per-killzone conformal quantiles (pooled val)
     min_group_cal: int = 10,  # groups with >= this many pooled val events gate feasibility
     alpha_margin: float
@@ -808,6 +831,7 @@ def train_advisor(
             "cal_method": cal_method,
             "cal_mondrian": cal_mondrian,  # W30: per-killzone calibrators (ECE gate arm)
             "mondrian_pthresh": mondrian_pthresh,  # W33: per-killzone act threshold
+            "per_kz_models": bool(per_kz_models),  # W35: per-killzone GBMs (PM-ci gate arm)
             # week-7 (ROUND8): Mondrian per-killzone quantiles + expanding-tail calibration
             "mondrian": mondrian,
             "min_group_cal": min_group_cal,
@@ -885,6 +909,8 @@ def train_advisor(
                 # week-7 (ROUND8): killzone per val/test event — the Mondrian grouping key
                 "kz_val": killzone_array_pos(meta, val_pos),
                 "kz_te": killzone_array_pos(meta, te_pos),
+                # W35 (per_kz_models): killzone per FIT event — the per-killzone GBM grouping key
+                "kz_fit": killzone_array_pos(meta, tr_pos[fit_idx]),
                 "Xte": Xte,
                 "yte": yte.to_numpy(),
                 "te_pos": te_pos,
@@ -906,15 +932,32 @@ def train_advisor(
     for spec in fold_specs:
         for ci, combo in enumerate(combos):
             params = {**DEFAULT_LGBM_PARAMS, **combo, **pin}
-            model = fit_gbm(
-                spec["X_fit"],
-                spec["y_fit"],
-                params,
-                seed=seed,
-                eval_set=(spec["X_val"], spec["y_val"]),
-                early_stopping_rounds=early_stopping_rounds,
-            )
-            proba_val = model.predict_proba(spec["X_val"])[:, 1]
+            if per_kz_models:
+                # W35: one GBM per killzone on that killzone's fit events (pooled
+                # across symbols) + pooled default fallback; per-group early
+                # stopping on that group's purged val events only
+                model = fit_per_kz_gbms(
+                    spec["X_fit"],
+                    spec["y_fit"],
+                    spec["kz_fit"],
+                    params,
+                    seed=seed,
+                    X_val=spec["X_val"],
+                    y_val=spec["y_val"],
+                    kz_val=spec["kz_val"],
+                    early_stopping_rounds=early_stopping_rounds,
+                    min_group_events=min_train_events,
+                )
+            else:
+                model = fit_gbm(
+                    spec["X_fit"],
+                    spec["y_fit"],
+                    params,
+                    seed=seed,
+                    eval_set=(spec["X_val"], spec["y_val"]),
+                    early_stopping_rounds=early_stopping_rounds,
+                )
+            proba_val = _model_proba(model, spec["X_val"], spec["kz_val"])
             y_val_arr = spec["y_val"].to_numpy()
             # honest calibration: calibrator fit on the HELD-OUT val tail (never on fit data)
             calibrator = fit_calibrator(y_val_arr, proba_val, method=base_cal_method)
@@ -1051,7 +1094,8 @@ def train_advisor(
                 "calibrator": calibrator,  # week-7: fit on the EXPANDING val tail
                 "te_pos": spec["te_pos"],
                 "Xte_index": spec["Xte"].index,
-                "proba_te": f["model"].predict_proba(spec["Xte"])[:, 1],
+                # W35: per-killzone models score each OOS event with its killzone's GBM
+                "proba_te": _model_proba(f["model"], spec["Xte"], spec["kz_te"]),
                 "yte": spec["yte"],
                 "ret_te": spec["ret_te"],
                 "dir_te": spec["dir_te"],
@@ -1527,6 +1571,7 @@ def train_advisor(
         "alpha": float(pooled_tuning["alpha"]) if pooled_tuning else None,
         "flat_mass": float(flat_mass),
         "cal_mondrian": bool(cal_mondrian),
+        "per_kz_models": bool(per_kz_models),  # W35: models may be PerKillzoneGBMs
         "run_id": run_id,
         "exp": exp,
     }

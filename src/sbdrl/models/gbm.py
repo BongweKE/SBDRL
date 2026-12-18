@@ -21,6 +21,18 @@ Decisions (ADR-0007 amendment 2026-12-16 week-6):
 - **Constant-model detector**: ``constant_proba_flag`` returns ``"CONSTANT_MODEL"``
   when a proba vector has ``nunique <= 1``; ``train_advisor`` logs it in the fold
   row (``warnings``) and emits a ``UserWarning``.
+
+W35 (gate v2 PM-ci blocker — PM base rate 0.245 vs AM 0.56 on the pool, so ONE pooled
+GBM cannot serve every killzone):
+- :class:`PerKillzoneGBMs` — **one GBM per group (killzone), fit on that group's
+  events pooled across symbols**, plus a pooled ``default`` fallback for groups with
+  too few fit events or unseen at predict time. ``predict_proba_with_groups(X, groups)``
+  scores each row with its own group's model; the sklearn-like ``predict_proba(X)``
+  (no groups) scores every row with the pooled default, so old call sites that do
+  ``m.predict_proba(X)[:, 1]`` keep working (they just get the fallback).
+- :func:`fit_per_kz_gbms` — builds the ensemble per WFO fold (per-group early
+  stopping on that group's purged val events only, >= 3 events); used by
+  ``train_advisor(per_kz_models=True)``.
 """
 
 from __future__ import annotations
@@ -130,5 +142,117 @@ def constant_proba_flag(proba: np.ndarray) -> str | None:
 
 
 def best_iteration_of(model) -> int:
-    """Trees actually used (early stopping) — 0 when no early stopping happened."""
+    """Trees actually used (early stopping) — 0 when no early stopping happened.
+
+    W35: a :class:`PerKillzoneGBMs` ensemble has no single ``best_iteration_``; report
+    the max over its per-group models + pooled default (the fold-row audit value).
+    """
+    if isinstance(model, PerKillzoneGBMs):
+        return max(
+            [best_iteration_of(m) for m in model.models.values()] + [best_iteration_of(model.default)]
+        )
     return int(getattr(model, "best_iteration_", 0) or 0)
+
+
+# W35: per-killzone (per-group) GBM ensemble key for the pooled fallback model.
+PER_KZ_DEFAULT_KEY = "__default__"
+
+
+def _take_rows(obj, mask: np.ndarray):
+    """Row-select ``obj`` by a boolean mask — works for DataFrame/Series (.iloc) and ndarray."""
+    mask = np.asarray(mask)
+    if hasattr(obj, "iloc"):
+        return obj.iloc[np.where(mask)[0]]
+    return obj[mask]
+
+
+class PerKillzoneGBMs:
+    """W35: one GBM per group (killzone) + a pooled ``default`` fallback.
+
+    ``models`` maps ``str(group) -> fitted GBM``; groups missing from ``models`` (too
+    few fit events at fit time, or unseen at predict time) fall back to ``default``.
+    ``predict_proba_with_groups(X, groups)`` returns the sklearn-style ``(n, 2)``
+    matrix, each row scored by its own group's model. ``predict_proba(X)`` WITHOUT
+    groups scores every row with the pooled default — so legacy call sites doing
+    ``m.predict_proba(X)[:, 1]`` keep working (they get the fallback, documented).
+    """
+
+    def __init__(self, models: dict[str, Any], default: Any) -> None:
+        self.models = {str(k): v for k, v in models.items()}
+        self.default = default
+
+    def model_for(self, group) -> Any:
+        return self.models.get(str(group), self.default)
+
+    def predict_proba(self, X, groups: np.ndarray | None = None) -> np.ndarray:
+        if groups is None:
+            p1 = np.asarray(self.default.predict_proba(X)[:, 1], dtype=float)
+            return np.stack([1.0 - p1, p1], axis=1)
+        groups = np.asarray(groups)
+        if len(groups) != len(X):
+            raise ValueError("groups must align with X rows")
+        out = np.empty((len(X), 2), dtype=float)
+        for g in np.unique(groups):
+            m = groups == g
+            p1 = np.asarray(self.model_for(g).predict_proba(_take_rows(X, m))[:, 1], dtype=float)
+            out[m, 1] = p1
+            out[m, 0] = 1.0 - p1
+        return out
+
+    def predict_proba_with_groups(self, X, groups: np.ndarray) -> np.ndarray:
+        """sklearn-style ``(n, 2)`` proba matrix, each row scored by its group's model."""
+        return self.predict_proba(X, groups)
+
+
+def fit_per_kz_gbms(
+    X_fit: pd.DataFrame,
+    y_fit: pd.Series,
+    kz_fit: np.ndarray,
+    params: dict[str, Any],
+    *,
+    seed: int = 42,
+    X_val: pd.DataFrame | None = None,
+    y_val: pd.Series | None = None,
+    kz_val: np.ndarray | None = None,
+    early_stopping_rounds: int | None = DEFAULT_EARLY_STOPPING_ROUNDS,
+    min_group_events: int = 30,
+) -> PerKillzoneGBMs:
+    """W35: fit one GBM per group (killzone) on that group's fit events (pooled across
+    symbols), plus a pooled default on ALL fit events.
+
+    Groups with fewer than ``min_group_events`` fit events get NO dedicated model —
+    they fall back to the pooled default at predict time (never silently pooled into
+    a group model). Per-group early stopping uses ONLY that group's purged val events
+    (``X_val``/``y_val``/``kz_val``, >= 3 events); without enough val events the group
+    model fits without early stopping. The OOS test set is never touched here.
+    """
+    kz_fit = np.asarray(kz_fit)
+    if len(kz_fit) != len(X_fit):
+        raise ValueError("kz_fit must align with X_fit rows")
+    models: dict[str, Any] = {}
+    for g in np.unique(kz_fit):
+        m = kz_fit == g
+        if int(m.sum()) < min_group_events:
+            continue
+        eval_set = None
+        if X_val is not None and y_val is not None and kz_val is not None:
+            vm = np.asarray(kz_val) == g
+            if int(vm.sum()) >= 3:
+                eval_set = (_take_rows(X_val, vm), _take_rows(y_val, vm))
+        models[str(g)] = fit_gbm(
+            _take_rows(X_fit, m),
+            _take_rows(y_fit, m),
+            params,
+            seed=seed,
+            eval_set=eval_set,
+            early_stopping_rounds=early_stopping_rounds if eval_set is not None else None,
+        )
+    default = fit_gbm(
+        X_fit,
+        y_fit,
+        params,
+        seed=seed,
+        eval_set=(X_val, y_val) if X_val is not None and y_val is not None else None,
+        early_stopping_rounds=early_stopping_rounds,
+    )
+    return PerKillzoneGBMs(models, default)
