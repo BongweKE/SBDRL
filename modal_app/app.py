@@ -696,6 +696,7 @@ def train(
     step_days: int = 30,  # W18: WFO step (fold density; smaller -> more folds, lower PBO variance)
     cal_method: str = "isotonic",  # W27: isotonic|platt|auto (val-Brier selection) — ECE gate arm
     cal_mondrian: bool = False,  # W30: per-killzone calibrators (ECE gate arm)
+    mondrian_pthresh: bool = False,  # W33: per-killzone act threshold
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -808,6 +809,7 @@ def train(
         step_days=step_days,
         cal_method=cal_method,  # W27: ECE gate arm (isotonic|platt|auto)
         cal_mondrian=cal_mondrian,  # W30: per-killzone calibrators
+        mondrian_pthresh=mondrian_pthresh,  # W33: per-killzone act threshold
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -1371,6 +1373,7 @@ def main(
     extra_drop_cols: str = "",
     cal_method: str = "isotonic",  # W27: --cal-method passthrough to train() (ECE gate arm)
     cal_mondrian: bool = False,  # W30: --cal-mondrian passthrough (per-killzone calibrators)
+    mondrian_pthresh: bool = False,  # W33: --mondrian-pthresh passthrough
     symbols: str = "ES,NAS100USD",  # W19 (ADR-0014): --job features-pool --symbols ES,NAS100USD[,NQ]
     label_suffix: str = "",  # W19: label-variant suffix for the pool (e.g. w45_slsweep_tpdol)
     gap_years: str = "",  # W20 (ADR-0015): --job gap930 --gap-years 2016,2017,... (default: dataset years)
@@ -1451,6 +1454,7 @@ def main(
                 step_days=step_days,  # W18
                 cal_method=cal_method,  # W27: --cal-method passthrough
                 cal_mondrian=cal_mondrian,  # W30: --cal-mondrian passthrough
+                mondrian_pthresh=mondrian_pthresh,  # W33: --mondrian-pthresh passthrough
             )
         )
     elif job == "eval":
