@@ -2,7 +2,7 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
-## ROUND27 council readout — W36: s15 is the only effective lever (ECE 0.0499 PASS + pooled CI +0.0267 co-occur, n 287→265); min-act no-op; calibrated-variant candidate; ceiling 18/21 — 2026-12-18 — branch `fix/round27`
+## ROUND27 council readout — W36: s15 is the only effective lever (ECE 0.0499 PASS + pooled CI +0.0267 co-occur, n 287→265); min-act no-op; calibrated-variant candidate; ceiling 18/21 — 2026-12-18 — branch `fix/round27` (#79)
 Docs-only round: `docs/council/ROUND27_W36.md` (W36 pooled wave, 4 runs). Gate v2 excl-London
 `--oos` re-run in this worktree on read-only copies from the `sbdrl-runs` volume staging
 `/tmp/w36/runs` — byte-identical check values to the wave-time gates on all 4 runs:

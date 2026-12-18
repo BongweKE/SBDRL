@@ -1,6 +1,6 @@
 # Council ROUND 27 — W36 readout: step-days 20→15 is the only effective lever (ECE 0.0499 PASS + pooled CI +0.0267 now co-occur, n drops 287→265); min-act 0.15 is a no-op; calibrated-variant candidate `pool-w36-3sym-shrink-mon-ma20-s15`; gate ceiling stays 18/21 — 2026-12-18
 
-Branch `fix/round27` on main @ `2424192`. Docs-only round: no code changed; this round
+Branch `fix/round27` on main @ `2424192`, PR **#79**. Docs-only round: no code changed; this round
 compiles the **W36 pooled wave (4 runs)** and its verdicts. All gate numbers below are gate v2
 = `scripts/eval_gate.py <metrics.json> --profile v2 --exclude-killzones SB_London --oos <oos.parquet>`,
 **re-run in this worktree** on read-only copies of the artifacts (from the `sbdrl-runs` volume
@@ -118,4 +118,4 @@ the promoted baseline `runs/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-2026
 `docs/analysis/run-metrics.csv` (136 data rows),
 `dashboard/public/data/metrics.json` (ledger 68 rows, waves 16 incl. W36),
 `dashboard/lib/metrics.ts` (schema contract), `docs/council/ROUND26_W35.md`,
-`docs/council/ROUND25_W33-W34_FINAL.md`, `scripts/eval_gate.py`. Date: 2026-12-18.
+`docs/council/ROUND25_W33-W34_FINAL.md`, `scripts/eval_gate.py`, PR #79. Date: 2026-12-18.
