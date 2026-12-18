@@ -777,14 +777,16 @@ def _recompute_from_oos(
                     cost_per_event=base.reindex(sub.index),
                     p_fill=p_fill,  # W20 (ADR-0015)
                 )
-                lo, hi = expectancy_ci_by_day(
-                    pd.DatetimeIndex(
-                        pd.to_datetime(sub["event_time"])
-                        if "event_time" in sub.columns
-                        else sub.index
-                    ),
-                    strat,
+                sub_dates = pd.DatetimeIndex(
+                    pd.to_datetime(sub["event_time"])
+                    if "event_time" in sub.columns
+                    else sub.index
                 )
+                # W33: align the strategy series to the event-time axis BEFORE the
+                # day-block bootstrap — a RangeIndex (post reset_index) as dates makes
+                # every trade its own block and the CI degenerates to the point estimate.
+                strat = strat.set_axis(sub_dates)
+                lo, hi = expectancy_ci_by_day(sub_dates, strat)
                 pk[kz_name]["expectancy_ci"] = [lo, hi]
                 pk[kz_name]["expectancy_ci_lower"] = lo
                 pk[kz_name]["expectancy_ci_upper"] = hi
@@ -838,14 +840,14 @@ def _recompute_from_oos(
                         cost_per_event=base.reindex(sub.index),
                         p_fill=p_fill,  # W20 (ADR-0015)
                     )
-                    lo, hi = expectancy_ci_by_day(
-                        pd.DatetimeIndex(
-                            pd.to_datetime(sub["event_time"])
-                            if "event_time" in sub.columns
-                            else sub.index
-                        ),
-                        strat,
+                    sub_dates = pd.DatetimeIndex(
+                        pd.to_datetime(sub["event_time"])
+                        if "event_time" in sub.columns
+                        else sub.index
                     )
+                    # W33: same index-alignment fix as the unit-size path above.
+                    strat = strat.set_axis(sub_dates)
+                    lo, hi = expectancy_ci_by_day(sub_dates, strat)
                     pk[kz_name]["expectancy_ci"] = [lo, hi]
                     pk[kz_name]["expectancy_ci_lower"] = lo
                     pk[kz_name]["expectancy_ci_upper"] = hi
