@@ -150,7 +150,9 @@ from sbdrl.models.calibration import (
     ConformalAdvisor,
     MondrianConformalAdvisor,
     apply_calibrator,
+    apply_group_calibrators,
     fit_calibrator,
+    fit_group_calibrators,
     proba3,
     set_coverage,
 )
@@ -680,6 +682,7 @@ def train_advisor(
     coverage_band: tuple[float, float] = (0.85, 0.95),  # OOS conformal coverage target
     flat_mass: float = 0.0,  # ROUND6 item 4: explicit flat-class mass (was silent 1e-6)
     cal_method: str = "isotonic",  # "isotonic" (default) | "platt" | "auto" (val Brier only)
+    cal_mondrian: bool = False,  # W30: per-killzone calibrators on the expanding val tail
     mondrian: bool = True,  # ROUND8 week-7: per-killzone conformal quantiles (pooled val)
     min_group_cal: int = 10,  # groups with >= this many pooled val events gate feasibility
     alpha_margin: float
@@ -777,6 +780,7 @@ def train_advisor(
             "coverage_band": list(coverage_band),
             "flat_mass": flat_mass,
             "cal_method": cal_method,
+            "cal_mondrian": cal_mondrian,  # W30: per-killzone calibrators (ECE gate arm)
             # week-7 (ROUND8): Mondrian per-killzone quantiles + expanding-tail calibration
             "mondrian": mondrian,
             "min_group_cal": min_group_cal,
@@ -955,36 +959,61 @@ def train_advisor(
     # cal_method="auto" fits isotonic AND platt on the expanding tail and picks per
     # fold by VAL BRIER ONLY (never OOS); the choice is recorded in the fold row.
     def _fit_expanding_calibrator(
-        p_exp: np.ndarray, y_exp: np.ndarray, p_cur: np.ndarray, y_cur: np.ndarray
+        p_exp: np.ndarray,
+        y_exp: np.ndarray,
+        p_cur: np.ndarray,
+        y_cur: np.ndarray,
+        g_exp: np.ndarray | None = None,
+        g_cur: np.ndarray | None = None,
     ) -> tuple[object, str, dict | None]:
+        # W30 (cal_mondrian): per-killzone calibrators on the same expanding tail;
+        # "auto" still resolves isotonic-vs-platt on the CURRENT fold's held-out val
+        # Brier only (group-applied), never on OOS.
+        def _fit(m: str, pe, ye, ge):
+            if cal_mondrian and ge is not None:
+                return fit_group_calibrators(ye, pe, ge, method=m)
+            return fit_calibrator(ye, pe, method=m)
+
+        def _apply(c, p, g):
+            if cal_mondrian and isinstance(c, dict) and g is not None:
+                return apply_group_calibrators(c, p, g)
+            return apply_calibrator(c, p)
+
         if cal_method == "auto":
             briers: dict[str, float] = {}
             cands: dict[str, object] = {}
             for m in CAL_METHODS:
-                c = fit_calibrator(y_exp, p_exp, method=m)
-                briers[m] = float(np.mean((apply_calibrator(c, p_cur) - y_cur) ** 2))
+                c = _fit(m, p_exp, y_exp, g_exp)
+                briers[m] = float(np.mean((_apply(c, p_cur, g_cur) - y_cur) ** 2))
                 cands[m] = c
             best_m = min(CAL_METHODS, key=lambda m: briers[m])  # val Brier only
             return cands[best_m], best_m, briers
-        return fit_calibrator(y_exp, p_exp, method=cal_method), cal_method, None
+        return _fit(cal_method, p_exp, y_exp, g_exp), cal_method, None
 
     # fold cache with the SELECTED combo only; the OOS proba is predicted here for the
     # first time — strictly AFTER the val-only selection (no OOS leakage, ROUND7)
     fold_cache: list[dict] = []
     exp_p: list[np.ndarray] = []  # expanding val tail: raw val proba of windows 0..wi
     exp_y: list[np.ndarray] = []
+    exp_g: list[np.ndarray] = []  # W30: expanding-tail killzone groups for Mondrian cal
     cal_method_counts: dict[str, int] = {}
     for spec in fold_specs:  # window order (wi ascending) -> the tail really expands
         f = fitted[(spec["wi"], best_ci)]
         exp_p.append(np.asarray(f["proba_val"], dtype=float))
         exp_y.append(np.asarray(spec["y_val"].to_numpy(), dtype=float))
+        exp_g.append(np.asarray(spec["kz_val"]))
         p_exp = np.concatenate(exp_p)
         y_exp = np.concatenate(exp_y)
+        g_exp = np.concatenate(exp_g) if cal_mondrian else None
         y_val_arr = spec["y_val"].to_numpy()
         calibrator, cal_method_sel, cal_briers = _fit_expanding_calibrator(
-            p_exp, y_exp, np.asarray(f["proba_val"], dtype=float), y_val_arr
+            p_exp, y_exp, np.asarray(f["proba_val"], dtype=float), y_val_arr,
+            g_exp=g_exp, g_cur=np.asarray(spec["kz_val"]),
         )
-        p_cal_val = apply_calibrator(calibrator, f["proba_val"])
+        if cal_mondrian and isinstance(calibrator, dict):
+            p_cal_val = apply_group_calibrators(calibrator, f["proba_val"], spec["kz_val"])
+        else:
+            p_cal_val = apply_calibrator(calibrator, f["proba_val"])
         cal_brier = float(np.mean((p_cal_val - y_val_arr) ** 2))  # held-out val tail Brier
         cal_method_counts[cal_method_sel] = cal_method_counts.get(cal_method_sel, 0) + 1
         fold_cache.append(
@@ -1071,7 +1100,10 @@ def train_advisor(
     for fc in fold_cache:
         wi, w = fc["wi"], fc["w"]
         models.append(fc["model"])
-        p_cal_te = apply_calibrator(fc["calibrator"], fc["proba_te"])
+        if cal_mondrian and isinstance(fc["calibrator"], dict):
+            p_cal_te = apply_group_calibrators(fc["calibrator"], fc["proba_te"], fc["kz_te"])
+        else:
+            p_cal_te = apply_calibrator(fc["calibrator"], fc["proba_te"])
         if tune_mode == "pooled":
             assert pooled_tuning is not None  # set above when tune_mode == "pooled"
             conformal = pooled_tuning["conformal"]

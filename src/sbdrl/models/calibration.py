@@ -157,6 +157,45 @@ def apply_calibrator(calibrator, proba: np.ndarray) -> np.ndarray:
     return calibrator.predict(p)
 
 
+# W30: Mondrian calibration — one calibrator per group (killzone). Motivation: pooled
+# OOS base rates differ sharply per killzone (AM ~0.56, PM ~0.25 on the 3sym pool),
+# so a single global isotonic/Platt curve cannot be calibrated everywhere; per-group
+# calibrators fit on the same held-out expanding val tail fix exactly the low-bin /
+# top-bin miscalibration that drove ECE to 0.06+ (see ROUND22). Groups with fewer
+# than ``min_group_n`` expanding-tail events fall back to the global calibrator.
+GROUP_CAL_DEFAULT_KEY = "__default__"
+
+
+def fit_group_calibrators(
+    y_true: np.ndarray,
+    proba: np.ndarray,
+    groups: np.ndarray,
+    method: str = "isotonic",
+    min_group_n: int = 30,
+) -> dict:
+    """Fit one calibrator per group on the SAME held-out slice; plus a global fallback."""
+    p = proba[:, -1] if proba.ndim == 2 else proba
+    groups = np.asarray(groups)
+    out: dict = {GROUP_CAL_DEFAULT_KEY: fit_calibrator(y_true, p, method=method)}
+    for g in np.unique(groups):
+        m = groups == g
+        if int(m.sum()) >= min_group_n:
+            out[g] = fit_calibrator(np.asarray(y_true)[m], p[m], method=method)
+    return out
+
+
+def apply_group_calibrators(calibrators: dict, proba: np.ndarray, groups: np.ndarray) -> np.ndarray:
+    """Apply per-group calibrators row-wise; unknown groups use the global fallback."""
+    p = proba[:, -1] if proba.ndim == 2 else proba
+    groups = np.asarray(groups)
+    out = np.empty(p.shape, dtype=float)
+    default = calibrators[GROUP_CAL_DEFAULT_KEY]
+    for g in np.unique(groups):
+        m = groups == g
+        out[m] = apply_calibrator(calibrators.get(g, default), p[m])
+    return out
+
+
 def calibrate_probabilities(
     y_true: np.ndarray, proba: np.ndarray, method: str = "isotonic"
 ) -> tuple[np.ndarray, dict]:
