@@ -495,9 +495,15 @@ def advise_bars(
     p_raw = np.full(len(feats), np.nan)
     p_cal = np.full(len(feats), np.nan)
     p_raw[scored] = proba[scored]
-    p_cal[scored] = (
-        apply_calibrator(calibrator, p_raw[scored]) if calibrator is not None else p_raw[scored]
-    )
+    if calibrator is not None:
+        if isinstance(calibrator, dict):  # W30: Mondrian per-killzone calibrators
+            from sbdrl.models.calibration import apply_group_calibrators
+
+            p_cal[scored] = apply_group_calibrators(calibrator, p_raw[scored], kz[scored])
+        else:
+            p_cal[scored] = apply_calibrator(calibrator, p_raw[scored])
+    else:
+        p_cal[scored] = p_raw[scored]
 
     if conformal is not None:
         groups = kz if isinstance(conformal, MondrianConformalAdvisor) else None

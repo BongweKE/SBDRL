@@ -1511,3 +1511,32 @@ def test_select_feature_cols_extra_drop_prefix_w16():
     cols_off = select_feature_cols(df, extra_drop_cols=("htf_",))
     assert cols_off == ["range_atr_ratio"]
     assert select_feature_cols(df, extra_drop_cols=()) == cols
+
+
+def test_group_calibrators_roundtrip():
+    # W30: Mondrian calibration — per-group calibrators + global fallback dispatch
+    import numpy as np
+    from sbdrl.models.calibration import (
+        GROUP_CAL_DEFAULT_KEY,
+        apply_group_calibrators,
+        fit_group_calibrators,
+    )
+
+    rng = np.random.default_rng(0)
+    n = 400
+    groups = np.array(["SB_AM"] * (n // 2) + ["SB_PM"] * (n // 2))
+    p = rng.uniform(0.05, 0.95, n)
+    # per-group base rates differ sharply (AM high, PM low) — the ECE motivation
+    y = np.where(groups == "SB_AM", rng.random(n) < 0.7, rng.random(n) < 0.2).astype(float)
+    cals = fit_group_calibrators(y, p, groups, method="isotonic", min_group_n=30)
+    assert GROUP_CAL_DEFAULT_KEY in cals and "SB_AM" in cals and "SB_PM" in cals
+    out = apply_group_calibrators(cals, p, groups)
+    assert out.shape == p.shape and np.all((out >= 0) & (out <= 1))
+    # unknown group falls back to the global calibrator
+    out2 = apply_group_calibrators(cals, p[:5], np.array(["SB_London"] * 5))
+    from sbdrl.models.calibration import apply_calibrator
+
+    np.testing.assert_allclose(out2, apply_calibrator(cals[GROUP_CAL_DEFAULT_KEY], p[:5]))
+    # tiny group (< min_group_n) must NOT get its own calibrator
+    cals2 = fit_group_calibrators(y, p, np.where(groups == "SB_AM", "SB_AM", "SB_PM"), min_group_n=10**9)
+    assert set(cals2) == {GROUP_CAL_DEFAULT_KEY}
