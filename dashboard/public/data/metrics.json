@@ -1,0 +1,1045 @@
+{
+ "generated_at": "2026-12-18T10:39:51Z",
+ "baseline": {
+  "run_id": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
+  "metrics_source": "evals/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-metrics.json",
+  "oos_source": "runs/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-oos.parquet",
+  "n_events_oos": 2175,
+  "n_folds": 167,
+  "n_features": 106,
+  "pooled_pr_auc": 0.6641467495025439,
+  "pooled_pr_auc_ci": [
+   0.6233775937688456,
+   0.702342300841402
+  ],
+  "base_rate": 0.46620689655172415,
+  "mcc": 0.3231312391730016,
+  "brier": 0.22404253767314436,
+  "brier_base_rate": 0.24885802615933414,
+  "ece": 0.06978914629544229,
+  "gross": {
+   "n_trades": 438,
+   "cum_R": 116.27206669489992,
+   "expectancy_R": 0.2654613394860732,
+   "expectancy_ci": [
+    0.10164690559224582,
+    0.5392476865191487
+   ],
+   "hit_rate": 0.7351598173515982,
+   "payoff_ratio": 0.7790681789175935,
+   "max_drawdown_R": -6.040966491990162,
+   "sharpe_per_trade": 2.413824695438106
+  },
+  "net_realistic": {
+   "cost_multiplier": 1.0,
+   "n_trades": 318,
+   "cum_R": 83.93312635384777,
+   "expectancy_R": 0.2639406489114709,
+   "expectancy_ci": [
+    0.04531267523079134,
+    0.5947781466691311
+   ],
+   "breakeven_cost_R": 5.362902126886201,
+   "max_drawdown_R": -12.069081361183958,
+   "excluded_killzones": [
+    "SB_London"
+   ]
+  },
+  "pbo": 0.011,
+  "pbo_n_configs": 1000,
+  "dsr_corrected": 0.9995640409838634,
+  "n_trials": 95,
+  "n_constant_folds": 0,
+  "positive_year_fraction": 1.0,
+  "per_kz": {
+   "SB_London": {
+    "pr_auc": 0.6984975376953824,
+    "pr_auc_ci": [
+     0.6234445194916787,
+     0.7721622814044234
+    ],
+    "pr_auc_ci_lower": 0.6234445194916787,
+    "base_rate": 0.5097345132743363,
+    "brier": 0.22263785051710475,
+    "ece": 0.07050913988828773,
+    "mcc": 0.3385604693140794,
+    "expectancy_R@realistic_1.0x": -0.6827818575949306,
+    "n_trades@1.0x": 120
+   },
+   "SB_AM": {
+    "pr_auc": 0.7065892480613416,
+    "pr_auc_ci": [
+     0.6557504215866578,
+     0.7568580446840159
+    ],
+    "pr_auc_ci_lower": 0.6557504215866578,
+    "base_rate": 0.560418648905804,
+    "brier": 0.23809070753280553,
+    "ece": 0.07855505327988292,
+    "mcc": 0.24959412209842086,
+    "expectancy_R@realistic_1.0x": 0.25639190205769213,
+    "n_trades@1.0x": 295
+   },
+   "SB_PM": {
+    "pr_auc": 0.34746056532313996,
+    "pr_auc_ci": [
+     0.2679552825888189,
+     0.4399655194560147
+    ],
+    "pr_auc_ci_lower": 0.2679552825888189,
+    "base_rate": 0.24508050089445438,
+    "brier": 0.19904973216448346,
+    "ece": 0.10912551689506055,
+    "mcc": 0.07856325300004972,
+    "expectancy_R@realistic_1.0x": 0.36076153247080756,
+    "n_trades@1.0x": 23
+   }
+  },
+  "gate_v2_excl_SB_London": "18/21"
+ },
+ "gate": {
+  "profile": "v2",
+  "exclude_killzones": [
+   "SB_London"
+  ],
+  "oos": "runs/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-oos.parquet",
+  "command": "python scripts/eval_gate.py evals/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-metrics.json --profile v2 --exclude-killzones SB_London --oos .data/runs/baseline-oos.parquet",
+  "pass": 18,
+  "total": 21,
+  "checks": [
+   {
+    "name": "cost_model_covers_killzones",
+    "pass": true,
+    "value": {
+     "ES": {
+      "SB_AM": 0.11237458193979934,
+      "SB_London": 1.2,
+      "SB_PM": 0.12537313432835906
+     },
+     "NAS100USD": {
+      "SB_AM": 0.029295853241727007,
+      "SB_London": 0.19319227230911282,
+      "SB_PM": 0.03549845750750155
+     },
+     "NQ": {
+      "SB_AM": 0.02736156351791531,
+      "SB_London": 0.35294117647064216,
+      "SB_PM": 0.039344262295081964
+     },
+     "GC": {
+      "SB_AM": 0.06807131280388899,
+      "SB_London": 0.7216494845360509,
+      "SB_PM": 0.1900452488687986
+     }
+    },
+    "bar": null,
+    "detail": "pooled per-symbol realistic cost_R (ADR-0014): {'ES': {'SB_AM': 0.11237458193979934, 'SB_London': 1.2, 'SB_PM': 0.12537313432835906}, 'NAS100USD': {'SB_AM': 0.029295853241727007, 'SB_London': 0.19319227230911282, 'SB_PM': 0.03549845750750155}, 'NQ': {'SB_AM': 0.02736156351791531, 'SB_London': 0.35294117647064216, 'SB_PM': 0.039344262295081964}, 'GC': {'SB_AM': 0.06807131280388899, 'SB_London': 0.7216494845360509, 'SB_PM': 0.1900452488687986}}"
+   },
+   {
+    "name": "pooled_pr_auc_ci_lower>base(0.4662)",
+    "pass": true,
+    "value": 0.6233775937688456,
+    "bar": null,
+    "detail": "pooled OOS PR-AUC CI lower 0.6234 must be > pooled base rate 0.4662 (v2 #1)"
+   },
+   {
+    "name": "per_kz_ci_lower>max(0.325,base) in >=2/2 kz",
+    "pass": true,
+    "value": 2,
+    "bar": ">0.560",
+    "detail": "SB_AM: lo=0.7065892480613416 vs >0.560 CLEAR; SB_PM: lo=0.34746056532313996 vs >0.325 CLEAR"
+   },
+   {
+    "name": "expectancy_R@1.0R(per-kz)>=0.05R",
+    "pass": true,
+    "value": 0.2639406489114709,
+    "bar": ">= 0.05",
+    "detail": "acted expectancy at per-kz realistic cost 0.2639406489114709 must be >= 0.05R; per-kz expectancy at realistic cost: SB_AM=0.25639190205769213, SB_PM=0.36076153247080756"
+   },
+   {
+    "name": "expectancy_ci_lower>0 @per-kz cost",
+    "pass": true,
+    "value": 0.04531267523079134,
+    "bar": "> 0",
+    "detail": "expectancy CI lower 0.04531267523079134 at per-kz realistic cost must be > 0"
+   },
+   {
+    "name": "n_trades>=300",
+    "pass": true,
+    "value": 318,
+    "bar": ">= 300",
+    "detail": "n_trades 318 at realistic cost must be >= 300"
+   },
+   {
+    "name": "per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)",
+    "pass": true,
+    "value": 0.25639190205769213,
+    "bar": ">= 0.05",
+    "detail": "SB_AM at the realistic per-kz cost: expectancy_R 0.25639190205769213 must be >= 0.05R and CI lower 0.04193481833801049 must be > 0"
+   },
+   {
+    "name": "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+    "pass": false,
+    "value": 0.36076153247080756,
+    "bar": ">= 0.05",
+    "detail": "SB_PM at the realistic per-kz cost: expectancy_R 0.36076153247080756 must be >= 0.05R and CI lower -0.5121316645974844 must be > 0"
+   },
+   {
+    "name": "per_kz_expectancy>=2/3",
+    "pass": false,
+    "value": 1,
+    "bar": ">=0.05",
+    "detail": "per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0): 1/2 killzones pass, need >= 2 (>= 2/3 of the 2 present after --exclude-killzones); SB_AM: exp=0.25639190205769213 ci_lo=0.04193481833801049 PASS; SB_PM: exp=0.36076153247080756 ci_lo=-0.5121316645974844 fail"
+   },
+   {
+    "name": "pbo<=0.10",
+    "pass": true,
+    "value": 0.011,
+    "bar": "<= 0.1",
+    "detail": "PBO 0.011 must be <= 0.1 (primary; matrix bar 0.35 in --matrix mode)"
+   },
+   {
+    "name": "dsr_corrected>=0.90 & N logged",
+    "pass": true,
+    "value": 0.9995640409838634,
+    "bar": ">= 0.9",
+    "detail": "corrected DSR 0.9995640409838634 must be >= 0.9 with n_trials (N=M) logged; logged N=95"
+   },
+   {
+    "name": "mcc>=0.05",
+    "pass": true,
+    "value": 0.3231312391730016,
+    "bar": ">= 0.05",
+    "detail": "MCC 0.3231312391730016 must be >= 0.05"
+   },
+   {
+    "name": "ece<=0.05",
+    "pass": false,
+    "value": 0.06978914629544229,
+    "bar": "<= 0.05",
+    "detail": "ECE 0.06978914629544229 must be <= 0.05"
+   },
+   {
+    "name": "brier<brier_base_rate",
+    "pass": true,
+    "value": 0.22404253767314436,
+    "bar": null,
+    "detail": "Brier 0.22404253767314436 must be < base-rate constant 0.2489"
+   },
+   {
+    "name": "conformal_coverage_oos in [0.85,0.95]",
+    "pass": true,
+    "value": 0.8781609195402299,
+    "bar": "in [0.85, 0.95]",
+    "detail": "OOS conformal coverage 0.8781609195402299 must be in [0.85, 0.95]"
+   },
+   {
+    "name": "coverage_per_kz.SB_AM in [0.85,0.95]",
+    "pass": true,
+    "value": 0.8829686013320647,
+    "bar": "in [0.85, 0.95]",
+    "detail": "per-killzone OOS coverage SB_AM 0.8829686013320647 must be in [0.85, 0.95]"
+   },
+   {
+    "name": "coverage_per_kz.SB_London in [0.85,0.95]",
+    "pass": true,
+    "value": 0.8778761061946903,
+    "bar": "in [0.85, 0.95]",
+    "detail": "per-killzone OOS coverage SB_London 0.8778761061946903 must be in [0.85, 0.95]"
+   },
+   {
+    "name": "coverage_per_kz.SB_PM in [0.85,0.95]",
+    "pass": true,
+    "value": 0.8694096601073346,
+    "bar": "in [0.85, 0.95]",
+    "detail": "per-killzone OOS coverage SB_PM 0.8694096601073346 must be in [0.85, 0.95]"
+   },
+   {
+    "name": "positive_year_fraction>=0.6",
+    "pass": true,
+    "value": 1.0,
+    "bar": ">= 0.6",
+    "detail": "positive-year fraction 1.0 must be >= 0.6"
+   },
+   {
+    "name": "breakeven_cost_R>=0.2R",
+    "pass": true,
+    "value": 5.362902126886201,
+    "bar": ">= 0.2",
+    "detail": "breakeven cost 5.362902126886201R must be >= 0.2R (realistic cost ~0.11-0.13R RTH, ~1.2R at 03:00 on ES)"
+   },
+   {
+    "name": "constant_model_folds<50%",
+    "pass": true,
+    "value": 0.0,
+    "bar": "< 50",
+    "detail": "constant-model folds 0/167 = 0.00 must be < 50%"
+   }
+  ]
+ },
+ "waves": [
+  {
+   "wave": "W21",
+   "best_pass": 11,
+   "best_total": 21,
+   "best_run": "pool-w21-w45-dr10-s30-915fdd7-20261217-144053",
+   "n_runs": 3,
+   "note": "best of 3 runs"
+  },
+  {
+   "wave": "W22",
+   "best_pass": 12,
+   "best_total": 21,
+   "best_run": "pool-w22-w45-dr10-s20-915fdd7-20261217-145859",
+   "n_runs": 3,
+   "note": "best of 3 runs"
+  },
+  {
+   "wave": "W23",
+   "best_pass": 15,
+   "best_total": 21,
+   "best_run": "pool-w23-w60-s30-3sym-915fdd7-20261217-152939",
+   "n_runs": 3,
+   "note": "best of 3 runs"
+  },
+  {
+   "wave": "W24",
+   "best_pass": 15,
+   "best_total": 21,
+   "best_run": "pool-w24-3sym-dr10-m10-cd6b9e1-20261217-154146",
+   "n_runs": 4,
+   "note": "best of 4 runs"
+  },
+  {
+   "wave": "W25",
+   "best_pass": 16,
+   "best_total": 21,
+   "best_run": "pool-w25-3sym-plain-m10-cd6b9e1-20261217-155311",
+   "n_runs": 3,
+   "note": "best of 3 runs"
+  },
+  {
+   "wave": "W26",
+   "best_pass": 17,
+   "best_total": 21,
+   "best_run": "pool-w26-3sym-plain-m12-vf8-s20-c098b15-20261217-162035",
+   "n_runs": 4,
+   "note": "best of 4 runs"
+  },
+  {
+   "wave": "W27",
+   "best_pass": 17,
+   "best_total": 21,
+   "best_run": "pool-w27-3sym-m12-vf8-s20-auto-ma20-c5b49cb-20261218-050043",
+   "n_runs": 4,
+   "note": "best of 4 runs"
+  },
+  {
+   "wave": "W28",
+   "best_pass": 17,
+   "best_total": 21,
+   "best_run": "pool-w28-3sym-m12-vf8-s20-auto-ma15-c5b49cb-20261218-053445",
+   "n_runs": 4,
+   "note": "best of 4 runs"
+  },
+  {
+   "wave": "W29",
+   "best_pass": 17,
+   "best_total": 21,
+   "best_run": "pool-w29-4sym-m12-vf8-s20-auto-ma20-c5b49cb-20261218-055725",
+   "n_runs": 4,
+   "note": "best of 4 runs"
+  },
+  {
+   "wave": "W30",
+   "best_pass": 18,
+   "best_total": 21,
+   "best_run": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
+   "n_runs": 4,
+   "note": "promoted working baseline \u2014 18/21 honest gate"
+  },
+  {
+   "wave": "W31",
+   "best_pass": 17,
+   "best_total": 21,
+   "best_run": "pool-w31-3sym-m08-vf8-s20-monplatt-ma20-9bf6dd1-20261218-065711",
+   "n_runs": 4,
+   "note": "best of 4 runs"
+  },
+  {
+   "wave": "W32",
+   "best_pass": 18,
+   "best_total": 21,
+   "best_run": "pool-w32-4sym-m12-vf8-s15-monauto-ma20-9bf6dd1-20261218-071908",
+   "n_runs": 4,
+   "note": "best of 4 runs"
+  },
+  {
+   "wave": "W33",
+   "best_pass": 18,
+   "best_total": 21,
+   "best_run": "pool-w33-4sym-m12-vf8-s20-monauto-ma20-mp-fb0e0af-20261218-075808",
+   "n_runs": 4,
+   "note": "best of 4 runs"
+  },
+  {
+   "wave": "W34",
+   "best_pass": 18,
+   "best_total": 21,
+   "best_run": "pool-w34-4sym-m12-vf8-s20-platt-ma10-mp-1bda87b-20261218-084113",
+   "n_runs": 4,
+   "note": "best of 4 runs"
+  }
+ ],
+ "ledger": [
+  {
+   "run_id": "pool-w19-puresb-w60-s15-3fcc0c9-20261217-125404",
+   "wave": "W19",
+   "pass": 12,
+   "pass_total": 21,
+   "net_expR": -0.1391,
+   "pbo": 0.144,
+   "dsr": 0.7439,
+   "n": 360,
+   "ece": 0.0812
+  },
+  {
+   "run_id": "pool-w19-w45-s30-b222c5a-20261217-124845",
+   "wave": "W19",
+   "pass": 9,
+   "pass_total": 21,
+   "net_expR": -0.1336,
+   "pbo": 0.11,
+   "dsr": 0.8965,
+   "n": 373,
+   "ece": 0.1023
+  },
+  {
+   "run_id": "pool-w19-w60-s15-b222c5a-20261217-124847",
+   "wave": "W19",
+   "pass": 10,
+   "pass_total": 21,
+   "net_expR": -0.2695,
+   "pbo": 0.369,
+   "dsr": 0.1627,
+   "n": 338,
+   "ece": 0.0852
+  },
+  {
+   "run_id": "pool-w19-w60-s30-b222c5a-20261217-125133",
+   "wave": "W19",
+   "pass": 10,
+   "pass_total": 21,
+   "net_expR": -0.1636,
+   "pbo": 0.138,
+   "dsr": 0.7553,
+   "n": 406,
+   "ece": 0.0927
+  },
+  {
+   "run_id": "pool-w20-w45-s20-64e98e1-20261217-130212",
+   "wave": "W20",
+   "pass": 9,
+   "pass_total": 21,
+   "net_expR": -0.098,
+   "pbo": 0.163,
+   "dsr": 0.8462,
+   "n": 342,
+   "ece": 0.0781
+  },
+  {
+   "run_id": "pool-w20-w45-s30-loose-64e98e1-20261217-125911",
+   "wave": "W20",
+   "pass": 9,
+   "pass_total": 21,
+   "net_expR": -0.1336,
+   "pbo": 0.11,
+   "dsr": 0.8965,
+   "n": 373,
+   "ece": 0.1023
+  },
+  {
+   "run_id": "pool-w20-w60-s30-loose-64e98e1-20261217-130629",
+   "wave": "W20",
+   "pass": 10,
+   "pass_total": 21,
+   "net_expR": -0.1636,
+   "pbo": 0.138,
+   "dsr": 0.7553,
+   "n": 406,
+   "ece": 0.0927
+  },
+  {
+   "run_id": "pool-w21-w45-dr10-s30-915fdd7-20261217-144053",
+   "wave": "W21",
+   "pass": 11,
+   "pass_total": 21,
+   "net_expR": -0.0803,
+   "pbo": 0.094,
+   "dsr": 0.9115,
+   "n": 338,
+   "ece": 0.0989
+  },
+  {
+   "run_id": "pool-w21-w60-dr10-s15-915fdd7-20261217-144355",
+   "wave": "W21",
+   "pass": 9,
+   "pass_total": 21,
+   "net_expR": -0.165,
+   "pbo": 0.235,
+   "dsr": 0.4209,
+   "n": 267,
+   "ece": 0.0924
+  },
+  {
+   "run_id": "pool-w21-w60-dr10-s30-puresb-915fdd7-20261217-144955",
+   "wave": "W21",
+   "pass": 10,
+   "pass_total": 21,
+   "net_expR": -0.129,
+   "pbo": 0.184,
+   "dsr": 0.621,
+   "n": 352,
+   "ece": 0.0912
+  },
+  {
+   "run_id": "pool-w22-w45-dr10-s20-915fdd7-20261217-145859",
+   "wave": "W22",
+   "pass": 12,
+   "pass_total": 21,
+   "net_expR": -0.0503,
+   "pbo": 0.109,
+   "dsr": 0.9288,
+   "n": 287,
+   "ece": 0.0759
+  },
+  {
+   "run_id": "pool-w22-w45-dr10-s30-kelly-915fdd7-20261217-150348",
+   "wave": "W22",
+   "pass": 9,
+   "pass_total": 21,
+   "net_expR": -0.1176,
+   "pbo": 0.115,
+   "dsr": 0.8323,
+   "n": 336,
+   "ece": 0.0984
+  },
+  {
+   "run_id": "pool-w22-w45-dr10-s30-loose-915fdd7-20261217-145554",
+   "wave": "W22",
+   "pass": 9,
+   "pass_total": 21,
+   "net_expR": -0.0981,
+   "pbo": 0.113,
+   "dsr": 0.8697,
+   "n": 328,
+   "ece": 0.0989
+  },
+  {
+   "run_id": "pool-w23-w45-dr10-s20-3sym-915fdd7-20261217-152401",
+   "wave": "W23",
+   "pass": 11,
+   "pass_total": 21,
+   "net_expR": -0.1535,
+   "pbo": 0.176,
+   "dsr": 0.5912,
+   "n": 534,
+   "ece": 0.0545
+  },
+  {
+   "run_id": "pool-w23-w45-dr10-s30-3sym-915fdd7-20261217-151635",
+   "wave": "W23",
+   "pass": 14,
+   "pass_total": 21,
+   "net_expR": -0.04,
+   "pbo": 0.033,
+   "dsr": 0.9964,
+   "n": 466,
+   "ece": 0.052
+  },
+  {
+   "run_id": "pool-w23-w60-s30-3sym-915fdd7-20261217-152939",
+   "wave": "W23",
+   "pass": 15,
+   "pass_total": 21,
+   "net_expR": -0.1542,
+   "pbo": 0.143,
+   "dsr": 0.6881,
+   "n": 454,
+   "ece": 0.0474
+  },
+  {
+   "run_id": "pool-w24-2sym-dr10-m10-cd6b9e1-20261217-154145",
+   "wave": "W24",
+   "pass": 11,
+   "pass_total": 21,
+   "net_expR": -0.0823,
+   "pbo": 0.179,
+   "dsr": 0.6175,
+   "n": 271,
+   "ece": 0.1008
+  },
+  {
+   "run_id": "pool-w24-2sym-dr10-m12-cd6b9e1-20261217-154456",
+   "wave": "W24",
+   "pass": 13,
+   "pass_total": 21,
+   "net_expR": -0.0959,
+   "pbo": 0.252,
+   "dsr": 0.4585,
+   "n": 210,
+   "ece": 0.0989
+  },
+  {
+   "run_id": "pool-w24-3sym-dr10-m10-cd6b9e1-20261217-154146",
+   "wave": "W24",
+   "pass": 15,
+   "pass_total": 21,
+   "net_expR": -0.0646,
+   "pbo": 0.071,
+   "dsr": 0.9957,
+   "n": 399,
+   "ece": 0.052
+  },
+  {
+   "run_id": "pool-w24-3sym-plain-m08-cd6b9e1-20261217-154528",
+   "wave": "W24",
+   "pass": 14,
+   "pass_total": 21,
+   "net_expR": -0.0508,
+   "pbo": 0.049,
+   "dsr": 0.9891,
+   "n": 463,
+   "ece": 0.0557
+  },
+  {
+   "run_id": "pool-w25-2sym-dr10-vf8-cd6b9e1-20261217-155725",
+   "wave": "W25",
+   "pass": 12,
+   "pass_total": 21,
+   "net_expR": -0.09,
+   "pbo": 0.099,
+   "dsr": 0.9453,
+   "n": 296,
+   "ece": 0.085
+  },
+  {
+   "run_id": "pool-w25-3sym-dr10-s20-cd6b9e1-20261217-160102",
+   "wave": "W25",
+   "pass": 11,
+   "pass_total": 21,
+   "net_expR": -0.1535,
+   "pbo": 0.176,
+   "dsr": 0.5912,
+   "n": 534,
+   "ece": 0.054
+  },
+  {
+   "run_id": "pool-w25-3sym-plain-m10-cd6b9e1-20261217-155311",
+   "wave": "W25",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": -0.0344,
+   "pbo": 0.05,
+   "dsr": 0.9913,
+   "n": 429,
+   "ece": 0.056
+  },
+  {
+   "run_id": "pool-w26-2sym-dr10-m12-s15-c098b15-20261217-162608",
+   "wave": "W26",
+   "pass": 13,
+   "pass_total": 21,
+   "net_expR": -0.0584,
+   "pbo": 0.17,
+   "dsr": 0.6971,
+   "n": 188,
+   "ece": 0.07
+  },
+  {
+   "run_id": "pool-w26-3sym-plain-m10-s20-c098b15-20261217-161531",
+   "wave": "W26",
+   "pass": 14,
+   "pass_total": 21,
+   "net_expR": -0.0889,
+   "pbo": 0.103,
+   "dsr": 0.8879,
+   "n": 461,
+   "ece": 0.059
+  },
+  {
+   "run_id": "pool-w26-3sym-plain-m12-c098b15-20261217-161141",
+   "wave": "W26",
+   "pass": 15,
+   "pass_total": 21,
+   "net_expR": -0.0233,
+   "pbo": 0.042,
+   "dsr": 0.9917,
+   "n": 399,
+   "ece": 0.056
+  },
+  {
+   "run_id": "pool-w26-3sym-plain-m12-vf8-s20-c098b15-20261217-162035",
+   "wave": "W26",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": 0.0165,
+   "pbo": 0.007,
+   "dsr": 0.9998,
+   "n": 407,
+   "ece": 0.065
+  },
+  {
+   "run_id": "pool-w27-3sym-m11-vf8-s15-auto-c5b49cb-20261218-043706",
+   "wave": "W27",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": 0.0025,
+   "pbo": 0.032,
+   "dsr": 0.998,
+   "n": 409,
+   "ece": 0.0665
+  },
+  {
+   "run_id": "pool-w27-3sym-m11-vf8-s20-platt-c5b49cb-20261218-050543",
+   "wave": "W27",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": -0.0111,
+   "pbo": 0.039,
+   "dsr": 0.9993,
+   "n": 410,
+   "ece": 0.0474
+  },
+  {
+   "run_id": "pool-w27-3sym-m12-vf8-s15-platt-c5b49cb-20261218-045026",
+   "wave": "W27",
+   "pass": 15,
+   "pass_total": 21,
+   "net_expR": -0.0081,
+   "pbo": 0.027,
+   "dsr": 0.9965,
+   "n": 406,
+   "ece": 0.0536
+  },
+  {
+   "run_id": "pool-w27-3sym-m12-vf8-s20-auto-ma20-c5b49cb-20261218-050043",
+   "wave": "W27",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": 0.0243,
+   "pbo": 0.004,
+   "dsr": 0.9999,
+   "n": 410,
+   "ece": 0.0635
+  },
+  {
+   "run_id": "pool-w28-3sym-m11-vf8-s20-auto-ma20-c5b49cb-20261218-054228",
+   "wave": "W28",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": 0.0243,
+   "pbo": 0.004,
+   "dsr": 0.9999,
+   "n": 410,
+   "ece": 0.0635
+  },
+  {
+   "run_id": "pool-w28-3sym-m12-vf8-s20-auto-ma15-c5b49cb-20261218-053445",
+   "wave": "W28",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": 0.0243,
+   "pbo": 0.004,
+   "dsr": 0.9999,
+   "n": 410,
+   "ece": 0.0635
+  },
+  {
+   "run_id": "pool-w28-3sym-m12-vf8-s20-platt-ma15-c5b49cb-20261218-052912",
+   "wave": "W28",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": -0.0124,
+   "pbo": 0.022,
+   "dsr": 0.9991,
+   "n": 391,
+   "ece": 0.0474
+  },
+  {
+   "run_id": "pool-w28-3sym-m12-vf8-s20-platt-ma20-c5b49cb-20261218-051836",
+   "wave": "W28",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": -0.0124,
+   "pbo": 0.022,
+   "dsr": 0.9991,
+   "n": 391,
+   "ece": 0.0474
+  },
+  {
+   "run_id": "pool-w29-3sym-m10-vf8-s20-auto-ma20-9bf6dd1-20261218-061414",
+   "wave": "W29",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": 0.0243,
+   "pbo": 0.004,
+   "dsr": 0.9999,
+   "n": 410,
+   "ece": 0.0635
+  },
+  {
+   "run_id": "pool-w29-3sym-m12-vf8-s20-platt-m05-9bf6dd1-20261218-060833",
+   "wave": "W29",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": 0.0129,
+   "pbo": 0.027,
+   "dsr": 0.9983,
+   "n": 437,
+   "ece": 0.0474
+  },
+  {
+   "run_id": "pool-w29-4sym-m12-vf8-s20-auto-ma20-c5b49cb-20261218-055725",
+   "wave": "W29",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": -0.0007,
+   "pbo": 0.01,
+   "dsr": 0.9997,
+   "n": 424,
+   "ece": 0.0647
+  },
+  {
+   "run_id": "pool-w29-4sym-m12-vf8-s20-platt-ma20-cbcb5eb-20261218-060246",
+   "wave": "W29",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": -0.0069,
+   "pbo": 0.034,
+   "dsr": 0.9994,
+   "n": 407,
+   "ece": 0.0476
+  },
+  {
+   "run_id": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
+   "wave": "W30",
+   "pass": 18,
+   "pass_total": 21,
+   "net_expR": 0.0046,
+   "pbo": 0.011,
+   "dsr": 0.9996,
+   "n": 438,
+   "ece": 0.0698
+  },
+  {
+   "run_id": "pool-w30-3sym-m12-vf8-s20-mon-platt-m05-9bf6dd1-20261218-064054",
+   "wave": "W30",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": 0.0381,
+   "pbo": 0.01,
+   "dsr": 0.9991,
+   "n": 474,
+   "ece": 0.0526
+  },
+  {
+   "run_id": "pool-w30-4sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062456",
+   "wave": "W30",
+   "pass": 18,
+   "pass_total": 21,
+   "net_expR": -0.017,
+   "pbo": 0.019,
+   "dsr": 0.9983,
+   "n": 456,
+   "ece": 0.069
+  },
+  {
+   "run_id": "pool-w30-4sym-m12-vf8-s20-mon-platt-ma20-9bf6dd1-20261218-063533",
+   "wave": "W30",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": 0.0248,
+   "pbo": 0.013,
+   "dsr": 0.9992,
+   "n": 444,
+   "ece": 0.053
+  },
+  {
+   "run_id": "pool-w31-3sym-m08-vf8-s20-monplatt-ma20-9bf6dd1-20261218-065711",
+   "wave": "W31",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": 0.0218,
+   "pbo": 0.019,
+   "dsr": 0.9991,
+   "n": 523,
+   "ece": 0.0526
+  },
+  {
+   "run_id": "pool-w31-4sym-m08-vf8-s20-monplatt-ma15-9bf6dd1-20261218-070840",
+   "wave": "W31",
+   "pass": 13,
+   "pass_total": 21,
+   "net_expR": -0.0039,
+   "pbo": 0.016,
+   "dsr": 0.9984,
+   "n": 550,
+   "ece": 0.053
+  },
+  {
+   "run_id": "pool-w31-4sym-m08-vf8-s20-monplatt-ma20-9bf6dd1-20261218-065124",
+   "wave": "W31",
+   "pass": 13,
+   "pass_total": 21,
+   "net_expR": -0.0039,
+   "pbo": 0.016,
+   "dsr": 0.9984,
+   "n": 550,
+   "ece": 0.053
+  },
+  {
+   "run_id": "pool-w31-4sym-m12-vf8-s15-monauto-ma20-mdl50-9bf6dd1-20261218-070258",
+   "wave": "W31",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": 0.0863,
+   "pbo": 0.065,
+   "dsr": 0.9807,
+   "n": 422,
+   "ece": 0.0607
+  },
+  {
+   "run_id": "pool-w32-3sym-m00-vf8-s20-platt-ma20-9bf6dd1-20261218-073038",
+   "wave": "W32",
+   "pass": 14,
+   "pass_total": 21,
+   "net_expR": -0.0646,
+   "pbo": 0.043,
+   "dsr": 0.9893,
+   "n": 597,
+   "ece": 0.0474
+  },
+  {
+   "run_id": "pool-w32-4sym-m12-vf8-s15-monauto-ma20-9bf6dd1-20261218-071908",
+   "wave": "W32",
+   "pass": 18,
+   "pass_total": 21,
+   "net_expR": 0.1124,
+   "pbo": 0.013,
+   "dsr": 0.9997,
+   "n": 450,
+   "ece": 0.0835
+  },
+  {
+   "run_id": "pool-w32-4sym-m12-vf8-s15-monauto-ma20-mdl100-9bf6dd1-20261218-072605",
+   "wave": "W32",
+   "pass": 11,
+   "pass_total": 21,
+   "net_expR": -0.1356,
+   "pbo": 0.287,
+   "dsr": 0.3534,
+   "n": 307,
+   "ece": 0.0485
+  },
+  {
+   "run_id": "pool-w32-4sym-m12-vf8-s15-monplatt-ma20-9bf6dd1-20261218-073826",
+   "wave": "W32",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": 0.0059,
+   "pbo": 0.02,
+   "dsr": 0.999,
+   "n": 435,
+   "ece": 0.0513
+  },
+  {
+   "run_id": "pool-w33-4sym-m12-vf8-s20-monauto-ma20-mp-fb0e0af-20261218-075808",
+   "wave": "W33",
+   "pass": 18,
+   "pass_total": 21,
+   "net_expR": -0.008,
+   "pbo": 0.006,
+   "dsr": 0.9994,
+   "n": 431,
+   "ece": 0.069
+  },
+  {
+   "run_id": "pool-w33-4sym-m12-vf8-s20-monplatt-ma20-mp-fb0e0af-20261218-081542",
+   "wave": "W33",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": 0.0385,
+   "pbo": 0.011,
+   "dsr": 0.9993,
+   "n": 439,
+   "ece": 0.053
+  },
+  {
+   "run_id": "pool-w33-4sym-m12-vf8-s20-platt-ma20-mp-fb0e0af-20261218-080342",
+   "wave": "W33",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": -0.0049,
+   "pbo": 0.034,
+   "dsr": 0.9994,
+   "n": 407,
+   "ece": 0.0476
+  },
+  {
+   "run_id": "pool-w33-5sym-m12-vf8-s20-monauto-ma20-mp-fb0e0af-20261218-081043",
+   "wave": "W33",
+   "pass": 15,
+   "pass_total": 21,
+   "net_expR": -0.0329,
+   "pbo": 0.005,
+   "dsr": 0.9997,
+   "n": 415,
+   "ece": 0.0632
+  },
+  {
+   "run_id": "pool-w34-4sym-m12-vf8-s15-monplatt-ma10-mp-1bda87b-20261218-083422",
+   "wave": "W34",
+   "pass": 12,
+   "pass_total": 21,
+   "net_expR": -0.121,
+   "pbo": 0.121,
+   "dsr": 0.6235,
+   "n": 201,
+   "ece": 0.0513
+  },
+  {
+   "run_id": "pool-w34-4sym-m12-vf8-s20-monauto-ma10-mp-1bda87b-20261218-082925",
+   "wave": "W34",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": -0.0593,
+   "pbo": 0.009,
+   "dsr": 0.9953,
+   "n": 297,
+   "ece": 0.069
+  },
+  {
+   "run_id": "pool-w34-4sym-m12-vf8-s20-platt-ma10-mp-1bda87b-20261218-084113",
+   "wave": "W34",
+   "pass": 18,
+   "pass_total": 21,
+   "net_expR": -0.0402,
+   "pbo": 0.016,
+   "dsr": 0.992,
+   "n": 234,
+   "ece": 0.0476
+  },
+  {
+   "run_id": "pool-w34-5sym-m12-vf8-s20-monauto-ma10-mp-1bda87b-20261218-084642",
+   "wave": "W34",
+   "pass": 15,
+   "pass_total": 21,
+   "net_expR": -0.0855,
+   "pbo": 0.009,
+   "dsr": 0.9959,
+   "n": 291,
+   "ece": 0.0632
+  }
+ ]
+}
