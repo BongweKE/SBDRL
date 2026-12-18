@@ -2,6 +2,29 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND26 council readout — W35: shrink-Mondrian verdict + pkz rejection + HF full bundle — 2026-12-18 — branch `fix/round26`
+Docs-only round: `docs/council/ROUND26_W35.md` (W35 pooled wave, 5 runs, PR #75
+`ShrinkCalibrator` val-only 5-fold CV w in 0.6..1.0 + `PerKillzoneGBMs`; PR #74 full advisor
+bundle in HF `model.pkl` re-pushed @ `b80baff`, `advise_bars` verified acting on 40 tier-A
+live yfinance ES 1m rows without reconstruction; PR #76 CI fixes; PR #77 dashboard docs).
+Gate v2 excl-London `--oos` re-run in this worktree (byte-identical to wave-time outputs):
+`pool-w35-3sym-shrink-mon` **17/21** (ECE 0.0513 miss, n=287, pooled CI **+0.021 PASS**, AM
++0.275 ci +0.034, PM +0.238 ci −0.535, PBO 0.008, DSR 0.9998); `pool-w35-4sym-shrink-mon`
+**17/21** (ECE **0.0464 PASS**, n=300 PASS, pooled CI −0.0015 FAIL, AM ci −0.005);
+`pool-w35-4sym-shrink` (global) 17/21 (pooled picks w=1.0, no-op, ECE 0.0501);
+`pool-w35-4sym-monauto-pkz` **10/21** (PM −0.205, PBO 0.105, DSR 0.884 — per-kz GBMs
+REJECTED); `pool-w35-4sym-shrink-mon-pkz` 12/21 (PM −0.113, rejected too). Verdicts: (1)
+ECE blocker SOLVED honestly by val-selected shrink+Mondrian (per-kz w AM 0.90 / PM 0.85 /
+London 1.0, pooled w=1.0 — OOS ECE 0.0698 → 0.0464); (2) the two remaining blockers now split
+across runs (3sym keeps CI>0 but ECE/n miss; 4sym passes ECE/n but CI flips negative — shrink
+flattens probas, same failure mode as global Platt); (3) PM per-kz ci>0 unsolved in every run
+ever (~150 PM trades, base 0.245) — documented hard blocker; (4) gate ceiling stays 18/21
+(promoted `pool-w30-3sym-m12-vf8-s20-mon-auto-ma20`); (5) HF model.pkl self-contained.
+5 W35 run rows appended to `docs/analysis/run-metrics.csv` (127 → 132), 5 metrics files
+copied to `evals/` (134 → 139), dashboard `metrics.json` ledger 59 → 64 + W35 wave
+(14 → 15, schema unchanged). W36 plan in flight: 3sym/4sym shrink-mon × ma15/ma20 ×
+s15/s20 to combine ECE pass + n≥300 + CI>0 in one run.
+
 ## ROUND25 council readout — FINAL wave + promotion — 2026-12-18 — branch `fix/round25`
 Docs-only round: `docs/council/ROUND25_W33-W34_FINAL.md` (W33+W34 pooled waves, 8 runs, all with
 PR #63 `--mondrian-pthresh`; W33 best `pool-w33-4sym-monauto-ma20-mp` 18/21, n=305, net
