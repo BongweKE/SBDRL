@@ -1,0 +1,702 @@
+{
+ "generated_at": "2026-12-18T11:39:33Z",
+ "note": "Zero-shot transfer test: promoted model pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000 (trained on the ES+NAS100USD+NQ pool only; US30USD and GC never seen in training) scored over each symbol's FULL 1m history with sbdrl.advisor.advise_bars, killzones=['SB_AM','SB_PM'] (London no-trade, W13). Acted = the run's act rule (Mondrian conformal singleton {win} AND p_cal >= tuned p_thresh=0.5); calibrator/conformal refit on the promoted run's pooled OOS events (pool symbols only). Simulation: $10,000 account, pnl per acted trade = equity * risk_frac * ret_R, compounded in time order. Gross of costs; *_net_01R variants subtract 0.1R per trade. Breakdown pnl fields are in R (sum of ret_R over acted trades); win_rate over acted trades. Seasonality tracks ALL SB events (acted or not). Model file: h0d4r1/sbdrl-models model.pkl (md5-verified identical to the sbdrl-models volume copy).",
+ "sim": {
+  "account_start": 10000.0,
+  "risks": [
+   0.01,
+   0.005
+  ],
+  "net_cost_R_variant": 0.1,
+  "killzones": [
+   "SB_AM",
+   "SB_PM"
+  ],
+  "model_run": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
+  "model_repo": "h0d4r1/sbdrl-models",
+  "model_md5": "6279e6cf6f779b0516f76440af429276",
+  "symbols": {
+   "US30USD": {
+    "n_events": 400,
+    "n_scored_bars": 110503,
+    "n_trades": 26,
+    "act_rate": 0.065,
+    "win_rate": 0.7308,
+    "total_R": -0.4905,
+    "expectancy_R": -0.0189,
+    "breakeven_cost_R": -0.0189,
+    "max_dd_R": -2.3698,
+    "max_dd_usd_1pct": -240.0823,
+    "sharpe_per_trade": -0.027,
+    "final_equity_1pct": 9944.9937,
+    "final_equity_05pct": 9973.9814,
+    "total_R_net_01R": -3.0905,
+    "final_equity_1pct_net_01R": 9689.5709,
+    "final_equity_05pct_net_01R": 9845.1133,
+    "per_year": [
+     {
+      "year": 2023,
+      "trades": 7,
+      "pnl": -0.1161,
+      "win_rate": 0.5714,
+      "expectancy_R": -0.0166
+     },
+     {
+      "year": 2024,
+      "trades": 10,
+      "pnl": 1.638,
+      "win_rate": 0.9,
+      "expectancy_R": 0.1638
+     },
+     {
+      "year": 2025,
+      "trades": 3,
+      "pnl": -0.6426,
+      "win_rate": 0.6667,
+      "expectancy_R": -0.2142
+     },
+     {
+      "year": 2026,
+      "trades": 6,
+      "pnl": -1.3698,
+      "win_rate": 0.6667,
+      "expectancy_R": -0.2283
+     }
+    ],
+    "per_month": [
+     {
+      "month": 2,
+      "trades": 1,
+      "pnl": -1.0,
+      "win_rate": 0.0
+     },
+     {
+      "month": 3,
+      "trades": 2,
+      "pnl": 0.4536,
+      "win_rate": 1.0
+     },
+     {
+      "month": 4,
+      "trades": 6,
+      "pnl": 1.5983,
+      "win_rate": 1.0
+     },
+     {
+      "month": 5,
+      "trades": 1,
+      "pnl": 0.2421,
+      "win_rate": 1.0
+     },
+     {
+      "month": 6,
+      "trades": 1,
+      "pnl": 0.2459,
+      "win_rate": 1.0
+     },
+     {
+      "month": 7,
+      "trades": 3,
+      "pnl": 0.8687,
+      "win_rate": 1.0
+     },
+     {
+      "month": 8,
+      "trades": 4,
+      "pnl": -1.0384,
+      "win_rate": 0.25
+     },
+     {
+      "month": 9,
+      "trades": 7,
+      "pnl": -0.8608,
+      "win_rate": 0.7143
+     },
+     {
+      "month": 11,
+      "trades": 1,
+      "pnl": -1.0,
+      "win_rate": 0.0
+     }
+    ],
+    "per_week": [
+     {
+      "iso_week": 9,
+      "trades": 1,
+      "pnl": -1.0,
+      "win_rate": 0.0
+     },
+     {
+      "iso_week": 10,
+      "trades": 2,
+      "pnl": 0.4536,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 15,
+      "trades": 1,
+      "pnl": 0.4105,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 16,
+      "trades": 2,
+      "pnl": 0.3521,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 17,
+      "trades": 1,
+      "pnl": 0.3575,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 18,
+      "trades": 2,
+      "pnl": 0.4783,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 22,
+      "trades": 1,
+      "pnl": 0.2421,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 26,
+      "trades": 1,
+      "pnl": 0.2459,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 29,
+      "trades": 1,
+      "pnl": 0.3842,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 30,
+      "trades": 2,
+      "pnl": 0.4845,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 31,
+      "trades": 1,
+      "pnl": -1.0,
+      "win_rate": 0.0
+     },
+     {
+      "iso_week": 35,
+      "trades": 3,
+      "pnl": -0.0384,
+      "win_rate": 0.3333
+     },
+     {
+      "iso_week": 37,
+      "trades": 1,
+      "pnl": 0.1061,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 38,
+      "trades": 3,
+      "pnl": -0.4745,
+      "win_rate": 0.6667
+     },
+     {
+      "iso_week": 39,
+      "trades": 2,
+      "pnl": -0.9024,
+      "win_rate": 0.5
+     },
+     {
+      "iso_week": 40,
+      "trades": 1,
+      "pnl": 0.4101,
+      "win_rate": 1.0
+     },
+     {
+      "iso_week": 45,
+      "trades": 1,
+      "pnl": -1.0,
+      "win_rate": 0.0
+     }
+    ],
+    "by_dow": [
+     {
+      "dow": "Mon",
+      "events": 78,
+      "acted": 6,
+      "win_rate": 1.0,
+      "pnl": 1.6371
+     },
+     {
+      "dow": "Tue",
+      "events": 61,
+      "acted": 3,
+      "win_rate": 1.0,
+      "pnl": 2.3806
+     },
+     {
+      "dow": "Wed",
+      "events": 99,
+      "acted": 7,
+      "win_rate": 0.5714,
+      "pnl": -2.0691
+     },
+     {
+      "dow": "Thu",
+      "events": 89,
+      "acted": 4,
+      "win_rate": 0.5,
+      "pnl": -1.2447
+     },
+     {
+      "dow": "Fri",
+      "events": 73,
+      "acted": 6,
+      "win_rate": 0.6667,
+      "pnl": -1.1944
+     },
+     {
+      "dow": "Sat",
+      "events": 0,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     },
+     {
+      "dow": "Sun",
+      "events": 0,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     }
+    ],
+    "by_week_of_month": [
+     {
+      "week_of_month": 1,
+      "events": 100,
+      "acted": 2,
+      "win_rate": 0.0,
+      "pnl": -2.0
+     },
+     {
+      "week_of_month": 2,
+      "events": 71,
+      "acted": 4,
+      "win_rate": 1.0,
+      "pnl": 0.9702
+     },
+     {
+      "week_of_month": 3,
+      "events": 98,
+      "acted": 6,
+      "win_rate": 0.8333,
+      "pnl": 0.2618
+     },
+     {
+      "week_of_month": 4,
+      "events": 92,
+      "acted": 8,
+      "win_rate": 0.75,
+      "pnl": -0.5724
+     },
+     {
+      "week_of_month": 5,
+      "events": 39,
+      "acted": 6,
+      "win_rate": 0.6667,
+      "pnl": 0.8499
+     }
+    ],
+    "by_killzone": [
+     {
+      "killzone": "SB_AM",
+      "events": 253,
+      "acted": 26,
+      "win_rate": 0.7308,
+      "expectancy_R": -0.0189,
+      "pnl": -0.4905
+     },
+     {
+      "killzone": "SB_PM",
+      "events": 120,
+      "acted": 0,
+      "win_rate": null,
+      "expectancy_R": null,
+      "pnl": 0.0
+     },
+     {
+      "killzone": "SB_London",
+      "events": 27,
+      "acted": 0,
+      "win_rate": null,
+      "expectancy_R": null,
+      "pnl": 0.0
+     }
+    ]
+   },
+   "GC": {
+    "n_events": 85,
+    "n_scored_bars": 31919,
+    "n_trades": 1,
+    "act_rate": 0.0118,
+    "win_rate": 1.0,
+    "total_R": 0.1903,
+    "expectancy_R": 0.1903,
+    "breakeven_cost_R": 0.1903,
+    "max_dd_R": 0.0,
+    "max_dd_usd_1pct": 0.0,
+    "sharpe_per_trade": null,
+    "final_equity_1pct": 10019.0265,
+    "final_equity_05pct": 10009.5133,
+    "total_R_net_01R": 0.0903,
+    "final_equity_1pct_net_01R": 10009.0265,
+    "final_equity_05pct_net_01R": 10004.5133,
+    "per_year": [
+     {
+      "year": 2026,
+      "trades": 1,
+      "pnl": 0.1903,
+      "win_rate": 1.0,
+      "expectancy_R": 0.1903
+     }
+    ],
+    "per_month": [
+     {
+      "month": 10,
+      "trades": 1,
+      "pnl": 0.1903,
+      "win_rate": 1.0
+     }
+    ],
+    "per_week": [
+     {
+      "iso_week": 40,
+      "trades": 1,
+      "pnl": 0.1903,
+      "win_rate": 1.0
+     }
+    ],
+    "by_dow": [
+     {
+      "dow": "Mon",
+      "events": 22,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     },
+     {
+      "dow": "Tue",
+      "events": 9,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     },
+     {
+      "dow": "Wed",
+      "events": 28,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     },
+     {
+      "dow": "Thu",
+      "events": 10,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     },
+     {
+      "dow": "Fri",
+      "events": 16,
+      "acted": 1,
+      "win_rate": 1.0,
+      "pnl": 0.1903
+     },
+     {
+      "dow": "Sat",
+      "events": 0,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     },
+     {
+      "dow": "Sun",
+      "events": 0,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     }
+    ],
+    "by_week_of_month": [
+     {
+      "week_of_month": 1,
+      "events": 23,
+      "acted": 1,
+      "win_rate": 1.0,
+      "pnl": 0.1903
+     },
+     {
+      "week_of_month": 2,
+      "events": 19,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     },
+     {
+      "week_of_month": 3,
+      "events": 23,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     },
+     {
+      "week_of_month": 4,
+      "events": 15,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     },
+     {
+      "week_of_month": 5,
+      "events": 5,
+      "acted": 0,
+      "win_rate": null,
+      "pnl": 0.0
+     }
+    ],
+    "by_killzone": [
+     {
+      "killzone": "SB_AM",
+      "events": 29,
+      "acted": 1,
+      "win_rate": 1.0,
+      "expectancy_R": 0.1903,
+      "pnl": 0.1903
+     },
+     {
+      "killzone": "SB_PM",
+      "events": 29,
+      "acted": 0,
+      "win_rate": null,
+      "expectancy_R": null,
+      "pnl": 0.0
+     },
+     {
+      "killzone": "SB_London",
+      "events": 27,
+      "acted": 0,
+      "win_rate": null,
+      "expectancy_R": null,
+      "pnl": 0.0
+     }
+    ]
+   }
+  }
+ },
+ "seasonality": {
+  "by_dow": [
+   {
+    "dow": "Mon",
+    "events": 100,
+    "acted": 6,
+    "win_rate": 1.0,
+    "pnl": 1.6371
+   },
+   {
+    "dow": "Tue",
+    "events": 70,
+    "acted": 3,
+    "win_rate": 1.0,
+    "pnl": 2.3806
+   },
+   {
+    "dow": "Wed",
+    "events": 127,
+    "acted": 7,
+    "win_rate": 0.5714,
+    "pnl": -2.0691
+   },
+   {
+    "dow": "Thu",
+    "events": 99,
+    "acted": 4,
+    "win_rate": 0.5,
+    "pnl": -1.2447
+   },
+   {
+    "dow": "Fri",
+    "events": 89,
+    "acted": 7,
+    "win_rate": 0.7143,
+    "pnl": -1.0041
+   },
+   {
+    "dow": "Sat",
+    "events": 0,
+    "acted": 0,
+    "win_rate": null,
+    "pnl": 0.0
+   },
+   {
+    "dow": "Sun",
+    "events": 0,
+    "acted": 0,
+    "win_rate": null,
+    "pnl": 0.0
+   }
+  ],
+  "by_week_of_month": [
+   {
+    "week_of_month": 1,
+    "events": 123,
+    "acted": 3,
+    "win_rate": 0.3333,
+    "pnl": -1.8097
+   },
+   {
+    "week_of_month": 2,
+    "events": 90,
+    "acted": 4,
+    "win_rate": 1.0,
+    "pnl": 0.9702
+   },
+   {
+    "week_of_month": 3,
+    "events": 121,
+    "acted": 6,
+    "win_rate": 0.8333,
+    "pnl": 0.2618
+   },
+   {
+    "week_of_month": 4,
+    "events": 107,
+    "acted": 8,
+    "win_rate": 0.75,
+    "pnl": -0.5724
+   },
+   {
+    "week_of_month": 5,
+    "events": 44,
+    "acted": 6,
+    "win_rate": 0.6667,
+    "pnl": 0.8499
+   }
+  ],
+  "by_killzone": [
+   {
+    "killzone": "SB_AM",
+    "events": 282,
+    "acted": 27,
+    "win_rate": 0.7407,
+    "expectancy_R": -0.0111,
+    "pnl": -0.3002
+   },
+   {
+    "killzone": "SB_PM",
+    "events": 149,
+    "acted": 0,
+    "win_rate": null,
+    "expectancy_R": null,
+    "pnl": 0.0
+   },
+   {
+    "killzone": "SB_London",
+    "events": 54,
+    "acted": 0,
+    "win_rate": null,
+    "expectancy_R": null,
+    "pnl": 0.0
+   }
+  ],
+  "by_month_of_year": [
+   {
+    "month": 1,
+    "events": 32,
+    "acted": 0,
+    "win_rate": null,
+    "pnl": 0.0
+   },
+   {
+    "month": 2,
+    "events": 42,
+    "acted": 1,
+    "win_rate": 0.0,
+    "pnl": -1.0
+   },
+   {
+    "month": 3,
+    "events": 54,
+    "acted": 2,
+    "win_rate": 1.0,
+    "pnl": 0.4536
+   },
+   {
+    "month": 4,
+    "events": 49,
+    "acted": 6,
+    "win_rate": 1.0,
+    "pnl": 1.5983
+   },
+   {
+    "month": 5,
+    "events": 37,
+    "acted": 1,
+    "win_rate": 1.0,
+    "pnl": 0.2421
+   },
+   {
+    "month": 6,
+    "events": 41,
+    "acted": 1,
+    "win_rate": 1.0,
+    "pnl": 0.2459
+   },
+   {
+    "month": 7,
+    "events": 32,
+    "acted": 3,
+    "win_rate": 1.0,
+    "pnl": 0.8687
+   },
+   {
+    "month": 8,
+    "events": 58,
+    "acted": 4,
+    "win_rate": 0.25,
+    "pnl": -1.0384
+   },
+   {
+    "month": 9,
+    "events": 43,
+    "acted": 7,
+    "win_rate": 0.7143,
+    "pnl": -0.8608
+   },
+   {
+    "month": 10,
+    "events": 40,
+    "acted": 1,
+    "win_rate": 1.0,
+    "pnl": 0.1903
+   },
+   {
+    "month": 11,
+    "events": 26,
+    "acted": 1,
+    "win_rate": 0.0,
+    "pnl": -1.0
+   },
+   {
+    "month": 12,
+    "events": 31,
+    "acted": 0,
+    "win_rate": null,
+    "pnl": 0.0
+   }
+  ]
+ }
+}
