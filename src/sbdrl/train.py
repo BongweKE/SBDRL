@@ -1510,8 +1510,26 @@ def train_advisor(
     save_run_artifact(run_dir, "oos_predictions.parquet", oos_df[mask])
     import joblib
 
+    # W35 (ADR-0010 follow-up): ship the FULL advisor bundle, not just the GBMs — the
+    # published model.pkl must be self-contained for advise_bars (previously only
+    # {models, feature_cols}, so the calibrator/conformal/act threshold had to be
+    # reconstructed from run artifacts, see transfer-zero-shot note). Calibrator =
+    # the LAST fold's expanding-tail calibrator (the largest held-out tail); conformal
+    # + (alpha, p_thresh) = the pooled val-tail tuning. Dict calibrators (cal_mondrian)
+    # are supported by advisor.py's apply_group_calibrators path.
+    bundle = {
+        "models": models,
+        "feature_cols": list(X.columns),
+        "calibrator": fold_cache[-1]["calibrator"] if fold_cache else None,
+        "conformal": pooled_tuning["conformal"] if pooled_tuning else None,
+        "p_thresh": float(pooled_tuning["p_thresh"]) if pooled_tuning else 0.5,
+        "p_thresh_per_group": (pooled_tuning.get("p_thresh_per_group") or {}) if pooled_tuning else {},
+        "alpha": float(pooled_tuning["alpha"]) if pooled_tuning else None,
+        "flat_mass": float(flat_mass),
+        "cal_mondrian": bool(cal_mondrian),
+        "run_id": run_id,
+        "exp": exp,
+    }
     (paths.models / exp).mkdir(parents=True, exist_ok=True)
-    joblib.dump(
-        {"models": models, "feature_cols": list(X.columns)}, paths.models / exp / "model.pkl"
-    )
+    joblib.dump(bundle, paths.models / exp / "model.pkl")
     return {"run_id": run_id, "metrics": metrics}

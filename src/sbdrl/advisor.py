@@ -505,10 +505,15 @@ def advise_bars(
     else:
         p_cal[scored] = p_raw[scored]
 
+    ptg = bundle.get("p_thresh_per_group") or {}  # W35: per-killzone thresholds from the bundle
     if conformal is not None:
         groups = kz if isinstance(conformal, MondrianConformalAdvisor) else None
         sets = conformal_predict_set(conformal, proba3(np.nan_to_num(p_cal), flat_mass), groups)
-        act = act_rule(sets, np.nan_to_num(p_cal), p_thresh) & scored
+        if ptg:
+            th_arr = np.array([ptg.get(str(k), p_thresh) for k in kz], dtype=float)
+            act = act_rule(sets, np.nan_to_num(p_cal), th_arr) & scored
+        else:
+            act = act_rule(sets, np.nan_to_num(p_cal), p_thresh) & scored
         set_labels = [
             [int(c) for c, m in zip(CONFORMAL_CLASSES, row, strict=True) if m] for row in sets
         ]
