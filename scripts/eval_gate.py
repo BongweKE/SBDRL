@@ -740,6 +740,11 @@ def _recompute_from_oos(
     rows = cost_sweep_with_ci(
         acted["ret_R"],
         acted["pos"],
+        dates=(
+            pd.DatetimeIndex(pd.to_datetime(acted["event_time"]))
+            if "event_time" in acted.columns
+            else None
+        ),
         grid=grid,
         dpos=acted["pos"].abs()
         if len(acted)
