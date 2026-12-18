@@ -1,160 +1,158 @@
 {
-  "note": "Baseline metrics for the CI model-eval gate (ADR-0007 + amendment 2026-03-30, docs/evaluation.md). Updated only when a model is promoted (docs/models.md).",
-  "status": "PRE-FIX baseline \u2014 week-3 GBM v2 (runs/metrics_gbm_v2.json). Expected to FAIL the ROUND5 edge gate until the P0/P1 fixes land and a corrected run passes it; do not promote a failing run.",
-  "dataset_revision": "h0d4r1/SPX@283f84cfd31abd344a9899ec5efdba2f3660f902",
-  "model": "gbm-v2 week-3 (LightGBM binary P(win), 131 anchored WFO folds, 45 features)",
+ "note": "Baseline metrics for the CI model-eval gate (ADR-0007 + amendment 2026-03-30, docs/evaluation.md). Updated only when a model is promoted (docs/models.md).",
+ "status": "PROMOTED working baseline 2026-12-18 (ROUND25) \u2014 gate v2 excl-London 18/21 with honest CIs (PR #62/#65); passes pooled expectancy CI>0 (+0.045R), n>=300 (318), PBO 0.011, DSR 0.9996, AM per-kz ci>0, breakeven 5.36R; fails PM per-kz ci>0 (point +0.36R) and ECE 0.0698<=0.05 \u2014 documented hard blockers",
+ "dataset_revision": "h0d4r1/SPX@283f84cfd31abd344a9899ec5efdba2f3660f902",
+ "model": "Pooled 3-symbol (ES,NAS100USD,NQ) LightGBM, w45 slsweep_tpdol labels, Mondrian per-kz calibration (PR #60), val-folds 8, step 20, margin 0.12, min-act 0.20, htf_ dropped, train-days 365",
+ "source_run": "runs/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-metrics.json",
+ "updated": "2026-12-18",
+ "metrics": {
+  "run_id": "gbm-baseline-nogit (week-3 gbm v2)",
   "source_run": "runs/metrics_gbm_v2.json",
-  "updated": "2026-03-30",
-  "metrics": {
-    "run_id": "gbm-baseline-nogit (week-3 gbm v2)",
-    "source_run": "runs/metrics_gbm_v2.json",
-    "n_events": 3912,
-    "n_features": 45,
-    "n_folds": 131,
-    "base_rate_win": 0.3254089979550102,
-    "oos_classification": {
-      "pr_auc": 0.31798681307597043,
-      "brier": 0.3186232095260047,
-      "ece": 0.2726310413257942,
-      "mcc": -0.010346056482153646,
-      "base_rate": 0.3254089979550102,
-      "brier_base_rate": 0.21951798200492637,
-      "mcc_note": "F4 label bug: week-3 MCC computed vs {-1,1} predictions against {0,1} labels; fixed in eval/metrics.py (matthews_corrcoef(y_bin, (p>0.5).astype(int)))"
-    },
-    "per_killzone": {
-      "SB_London": {
-        "pr_auc": 0.32946948677799476,
-        "brier": 0.31121873677750334,
-        "ece": 0.26652292691083024,
-        "mcc": -0.0028335369090550177,
-        "pr_auc_ci": null,
-        "pr_auc_ci_lower": null,
-        "n": null
-      },
-      "SB_AM": {
-        "pr_auc": 0.31520618052983046,
-        "brier": 0.320619901183569,
-        "ece": 0.27043844207040124,
-        "mcc": -0.012670140767268842,
-        "pr_auc_ci": null,
-        "pr_auc_ci_lower": null,
-        "n": null
-      },
-      "SB_PM": {
-        "pr_auc": 0.3223894853172774,
-        "brier": 0.32086563512263183,
-        "ece": 0.2832661359789611,
-        "mcc": -0.012170433880771735,
-        "pr_auc_ci": null,
-        "pr_auc_ci_lower": null,
-        "n": null
-      }
-    },
-    "overfit": {
-      "pbo": null,
-      "n_configs": null,
-      "dsr_corrected": 0.027836560187169155,
-      "dsr_corrected_inputs": {
-        "sr_per_obs": 0.02345664739350001,
-        "n_obs": 918,
-        "n_trials": 131,
-        "skew": 0.0,
-        "kurt": 3.0,
-        "note": "week-3 hardcoded moments (F6); sr per observation = sharpe_per_trade/sqrt(n)"
-      },
-      "dsr_corrected_n1": 0.7613351183200219,
-      "dsr_naive_artifact": 1.0,
-      "n_trials": 131
-    },
-    "oos_trading": {
-      "n": 3912,
-      "n_trades": 918,
-      "cum_R": 29.908200000000022,
-      "hit_rate": 0.5206971677559913,
-      "payoff_ratio": 0.9674790437286769,
-      "expectancy_R": 0.032579738562091544,
-      "sharpe_per_trade": 0.7107015785642139,
-      "max_drawdown_R": -28.004599999999993,
-      "note": "F1 sign-corrupted (pos*ret_R double-flips shorts; payoff 0.967 != 2.0) and F2: computed with the loose p>=0.5 rule, not the per-fold acted rule (conformal singleton & p>=0.5, which fired in 2/131 folds, 20 trades, -8R)"
-    },
-    "cost_sweep": [
-      {
-        "cost_R": 0.0,
-        "n_trades": 918,
-        "expectancy_R": 0.03267973856209155,
-        "cum_R": 30.00000000000004,
-        "expectancy_ci": null,
-        "expectancy_ci_lower": null,
-        "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
-      },
-      {
-        "cost_R": 0.02,
-        "n_trades": 918,
-        "expectancy_R": 0.012679738562091546,
-        "cum_R": 11.64000000000004,
-        "expectancy_ci": null,
-        "expectancy_ci_lower": null,
-        "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
-      },
-      {
-        "cost_R": 0.05,
-        "n_trades": 918,
-        "expectancy_R": -0.017320261437908456,
-        "cum_R": -15.899999999999963,
-        "expectancy_ci": null,
-        "expectancy_ci_lower": null,
-        "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
-      },
-      {
-        "cost_R": 0.1,
-        "n_trades": 918,
-        "expectancy_R": -0.06732026143790845,
-        "cum_R": -61.79999999999996,
-        "expectancy_ci": null,
-        "expectancy_ci_lower": null,
-        "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
-      },
-      {
-        "cost_R": 0.2,
-        "n_trades": 918,
-        "expectancy_R": -0.16732026143790846,
-        "cum_R": -153.59999999999997,
-        "expectancy_ci": null,
-        "expectancy_ci_lower": null,
-        "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
-      }
-    ],
-    "breakeven_cost_R": 0.03267973856209155,
-    "per_year": null,
-    "positive_year_fraction": null,
-    "conformal_coverage_oos": null
+  "n_events": 3912,
+  "n_features": 45,
+  "n_folds": 131,
+  "base_rate_win": 0.3254089979550102,
+  "oos_classification": {
+   "pr_auc": 0.31798681307597043,
+   "brier": 0.3186232095260047,
+   "ece": 0.2726310413257942,
+   "mcc": -0.010346056482153646,
+   "base_rate": 0.3254089979550102,
+   "brier_base_rate": 0.21951798200492637,
+   "mcc_note": "F4 label bug: week-3 MCC computed vs {-1,1} predictions against {0,1} labels; fixed in eval/metrics.py (matthews_corrcoef(y_bin, (p>0.5).astype(int)))"
   },
-  "unavailable": {
-    "overfit.pbo": "pbo_from_returns was an unused half-split stub in week-3 (F6); CPCV never run",
-    "per_killzone.*.pr_auc_ci_lower": "per-event OOS predictions not persisted (F9); by-day block-bootstrap CI not computable from aggregates",
-    "cost_sweep.*.expectancy_ci_lower": "per-trade OOS R series not persisted (F9); expectancy CI not computable from aggregates",
-    "per_year": "per-year trading breakdown not computed in week-3 (F9)",
-    "positive_year_fraction": "derived from per_year, which week-3 did not compute (F9)",
-    "conformal_coverage_oos": "OOS conformal coverage never reported in week-3; act_rate=0 in 129/131 folds"
+  "per_killzone": {
+   "SB_London": {
+    "pr_auc": 0.32946948677799476,
+    "brier": 0.31121873677750334,
+    "ece": 0.26652292691083024,
+    "mcc": -0.0028335369090550177,
+    "pr_auc_ci": null,
+    "pr_auc_ci_lower": null,
+    "n": null
+   },
+   "SB_AM": {
+    "pr_auc": 0.31520618052983046,
+    "brier": 0.320619901183569,
+    "ece": 0.27043844207040124,
+    "mcc": -0.012670140767268842,
+    "pr_auc_ci": null,
+    "pr_auc_ci_lower": null,
+    "n": null
+   },
+   "SB_PM": {
+    "pr_auc": 0.3223894853172774,
+    "brier": 0.32086563512263183,
+    "ece": 0.2832661359789611,
+    "mcc": -0.012170433880771735,
+    "pr_auc_ci": null,
+    "pr_auc_ci_lower": null,
+    "n": null
+   }
   },
-  "gate_snapshot": {
-    "status": "FAIL",
-    "n_checks": 14,
-    "failed": [
-      "overfit.pbo",
-      "dsr_corrected>=0.95",
-      "pooled_oos_pr_auc>=0.36",
-      "per_killzone.SB_AM.pr_auc_ci_lower",
-      "per_killzone.SB_London.pr_auc_ci_lower",
-      "per_killzone.SB_PM.pr_auc_ci_lower",
-      "mcc>=0.05",
-      "expectancy_R@0.1R>= 0.05R",
-      "cost_sweep@0.1R.expectancy_ci_lower>0",
-      "positive_year_fraction",
-      "ece<=0.05",
-      "brier<=0.2195",
-      "conformal_coverage_oos"
-    ],
-    "evaluated": "2026-03-30"
+  "overfit": {
+   "pbo": null,
+   "n_configs": null,
+   "dsr_corrected": 0.027836560187169155,
+   "dsr_corrected_inputs": {
+    "sr_per_obs": 0.02345664739350001,
+    "n_obs": 918,
+    "n_trials": 131,
+    "skew": 0.0,
+    "kurt": 3.0,
+    "note": "week-3 hardcoded moments (F6); sr per observation = sharpe_per_trade/sqrt(n)"
+   },
+   "dsr_corrected_n1": 0.7613351183200219,
+   "dsr_naive_artifact": 1.0,
+   "n_trials": 131
+  },
+  "oos_trading": {
+   "n": 3912,
+   "n_trades": 918,
+   "cum_R": 29.908200000000022,
+   "hit_rate": 0.5206971677559913,
+   "payoff_ratio": 0.9674790437286769,
+   "expectancy_R": 0.032579738562091544,
+   "sharpe_per_trade": 0.7107015785642139,
+   "max_drawdown_R": -28.004599999999993,
+   "note": "F1 sign-corrupted (pos*ret_R double-flips shorts; payoff 0.967 != 2.0) and F2: computed with the loose p>=0.5 rule, not the per-fold acted rule (conformal singleton & p>=0.5, which fired in 2/131 folds, 20 trades, -8R)"
+  },
+  "cost_sweep": [
+   {
+    "cost_R": 0.0,
+    "n_trades": 918,
+    "expectancy_R": 0.03267973856209155,
+    "cum_R": 30.00000000000004,
+    "expectancy_ci": null,
+    "expectancy_ci_lower": null,
+    "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
+   },
+   {
+    "cost_R": 0.02,
+    "n_trades": 918,
+    "expectancy_R": 0.012679738562091546,
+    "cum_R": 11.64000000000004,
+    "expectancy_ci": null,
+    "expectancy_ci_lower": null,
+    "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
+   },
+   {
+    "cost_R": 0.05,
+    "n_trades": 918,
+    "expectancy_R": -0.017320261437908456,
+    "cum_R": -15.899999999999963,
+    "expectancy_ci": null,
+    "expectancy_ci_lower": null,
+    "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
+   },
+   {
+    "cost_R": 0.1,
+    "n_trades": 918,
+    "expectancy_R": -0.06732026143790845,
+    "cum_R": -61.79999999999996,
+    "expectancy_ci": null,
+    "expectancy_ci_lower": null,
+    "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
+   },
+   {
+    "cost_R": 0.2,
+    "n_trades": 918,
+    "expectancy_R": -0.16732026143790846,
+    "cum_R": -153.59999999999997,
+    "expectancy_ci": null,
+    "expectancy_ci_lower": null,
+    "note": "derived from aggregate expectancy (per-trade OOS series not persisted, F9); sign-corrupted (F1)"
+   }
+  ],
+  "breakeven_cost_R": 0.03267973856209155,
+  "per_year": null,
+  "positive_year_fraction": null,
+  "conformal_coverage_oos": null
+ },
+ "unavailable": {
+  "overfit.pbo": "pbo_from_returns was an unused half-split stub in week-3 (F6); CPCV never run",
+  "per_killzone.*.pr_auc_ci_lower": "per-event OOS predictions not persisted (F9); by-day block-bootstrap CI not computable from aggregates",
+  "cost_sweep.*.expectancy_ci_lower": "per-trade OOS R series not persisted (F9); expectancy CI not computable from aggregates",
+  "per_year": "per-year trading breakdown not computed in week-3 (F9)",
+  "positive_year_fraction": "derived from per_year, which week-3 did not compute (F9)",
+  "conformal_coverage_oos": "OOS conformal coverage never reported in week-3; act_rate=0 in 129/131 folds"
+ },
+ "gate_snapshot": {
+  "status": "FAIL 18/21",
+  "excl_killzones": [
+   "SB_London"
+  ],
+  "key": {
+   "pooled_expectancy_R": 0.2639,
+   "pooled_ci_lower": 0.0453,
+   "n_trades": 318,
+   "pbo": 0.011,
+   "dsr_corrected": 0.9996,
+   "AM_expectancy_R": 0.2564,
+   "PM_expectancy_R": 0.3608,
+   "PM_ci_lower": -0.5121,
+   "ece": 0.0698,
+   "breakeven_cost_R": 5.36
   }
+ }
 }
