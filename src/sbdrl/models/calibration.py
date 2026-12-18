@@ -54,6 +54,21 @@ regime shifts between the pooled val tails and the test windows):
   on test labels would leak), the walk is over held-out val events only, which is
   the honest online-protocol analogue. The adaptation record (gamma, n_steps,
   per-group q0/q_final/n_err) is returned and stored in ``tuning.aci``.
+
+W35 (gate v2 ECE blocker — isotonic/auto leave ECE at 0.063-0.084 OOS because the
+raw GBM probas are overconfident at the extremes; global Platt passes ECE<=0.05 but
+flips PM expectancy negative):
+- :class:`ShrinkCalibrator` — **val-selected shrinkage toward the base rate**,
+  ``p' = w*p + (1-w)*base``. Offline feasibility on the baseline OOS showed this cut
+  ECE 0.0698 -> 0.041-0.044 at ``w in [0.7, 0.8]``; here ``w`` is chosen HONESTLY:
+  5-fold CV WITHIN the given held-out (val) tail only, minimizing CV Brier over
+  :data:`SHRINK_W_GRID`, with ``w=1.0`` (identity) in the grid so a well-calibrated
+  tail keeps the raw proba. Ties resolve toward the LARGER ``w`` (identity-leaning).
+  ``base`` is the fit slice's own base rate (refit on all of it after the CV), so the
+  whole procedure never touches OOS. ``method="shrink"`` is in :data:`CAL_METHODS`,
+  so ``cal_method="shrink"`` flows through ``fit_calibrator`` / the train.py
+  expanding-tail auto loop / ``fit_group_calibrators`` (Mondrian per-killzone shrink)
+  exactly like isotonic/platt.
 """
 
 from __future__ import annotations
@@ -63,9 +78,14 @@ from dataclasses import dataclass, field
 import numpy as np
 from sklearn.isotonic import IsotonicRegression
 
-# Calibrator methods supported by fit_calibrator. "auto" (isotonic vs platt,
-# chosen on val Brier only) is resolved in train.py, not here.
-CAL_METHODS: tuple = ("isotonic", "platt")
+# Calibrator methods supported by fit_calibrator. "auto" (isotonic vs platt vs
+# shrink, chosen on val Brier only) is resolved in train.py, not here.
+CAL_METHODS: tuple = ("isotonic", "platt", "shrink")
+
+# W35: shrinkage grid for ShrinkCalibrator — w=1.0 is the identity (kept in the grid
+# so a well-calibrated tail keeps the raw proba); CV picks the Brier-minimizing w.
+SHRINK_W_GRID: tuple = (0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 1.0)
+SHRINK_CV_FOLDS: int = 5
 
 # Class order used everywhere for the 3-class conformal sets: [-1, 0, +1]
 # (short/loss, flat, long/win). In train.py the binary model predicts P(win),
@@ -126,6 +146,86 @@ class PlattCalibrator:
         return self.lr.predict_proba(_logit(p).reshape(-1, 1))[:, 1]
 
 
+class ShrinkCalibrator:
+    """W35: val-selected shrinkage toward the base rate — ``p' = w*p + (1-w)*base``.
+
+    Motivation (gate v2 ECE blocker): the raw GBM probas are overconfident at the
+    extremes, so isotonic/auto leave OOS ECE at 0.063-0.084; shrinking toward the
+    base rate cut ECE 0.0698 -> 0.041-0.044 at ``w in [0.7, 0.8]`` on the baseline OOS
+    (offline feasibility). This class makes that HONEST: ``w`` is chosen by
+    ``cv_folds``-fold cross-validation WITHIN the given (held-out val) slice only,
+    minimizing CV Brier over ``w_grid`` — never touching OOS. ``w=1.0`` (identity) is
+    in the grid, so a well-calibrated slice keeps the raw proba; ties resolve toward
+    the LARGER ``w`` (identity-leaning, conservative against over-shrinking).
+
+    ``base`` is the mean of ``y_true`` on the WHOLE fit slice (refit after the CV) —
+    the same held-out data the CV used, so the entire procedure is val-only.
+    Degenerate slices (n < 2 or a single class) keep the identity ``w=1.0``: there is
+    no signal to calibrate against, so the raw proba is left alone.
+
+    Attributes after ``fit``: ``w_`` (selected weight), ``base_`` (base rate),
+    ``cv_brier_`` ({w: CV Brier}), ``cv_brier_best_``, ``n_``.
+    """
+
+    def __init__(
+        self,
+        w_grid: tuple = SHRINK_W_GRID,
+        cv_folds: int = SHRINK_CV_FOLDS,
+    ) -> None:
+        self.w_grid = tuple(float(w) for w in w_grid)
+        if not self.w_grid or any(not 0.0 <= w <= 1.0 for w in self.w_grid):
+            raise ValueError(f"w_grid must be weights in [0, 1], got {w_grid!r}")
+        self.cv_folds = int(cv_folds)
+        self.w_: float = 1.0
+        self.base_: float = 0.5
+        self.cv_brier_: dict[float, float] = {}
+        self.cv_brier_best_: float | None = None
+        self.n_: int = 0
+
+    def fit(self, y_true: np.ndarray, p: np.ndarray) -> ShrinkCalibrator:
+        from sklearn.model_selection import KFold
+
+        y = np.asarray(y_true, dtype=float)
+        p = np.clip(np.asarray(p, dtype=float), 0.0, 1.0)
+        if len(y) != len(p):
+            raise ValueError("y_true must align with p")
+        n = len(y)
+        self.n_ = int(n)
+        self.base_ = float(y.mean()) if n else 0.5
+        if n < 2 or np.unique(y).size < 2:
+            # degenerate slice: no signal to calibrate against -> identity
+            self.w_ = 1.0
+            self.cv_brier_ = {w: float("nan") for w in self.w_grid}
+            self.cv_brier_best_ = None
+            return self
+        k = max(2, min(self.cv_folds, n))
+        # time-ordered folds (shuffle=False): the CV stays conservative under
+        # regime drift inside the val tail; fully deterministic (no seed needed)
+        splitter = KFold(n_splits=k, shuffle=False)
+        sse = {w: 0.0 for w in self.w_grid}
+        for tr, te in splitter.split(p):
+            base_tr = float(y[tr].mean())
+            for w in self.w_grid:
+                p_te = w * p[te] + (1.0 - w) * base_tr
+                sse[w] += float(np.sum((p_te - y[te]) ** 2))
+        self.cv_brier_ = {w: sse[w] / n for w in self.w_grid}
+        # ties -> LARGER w (identity-leaning): iterate descending, replace only on a
+        # strict improvement
+        best_w, best_b = 1.0, float("inf")
+        for w in sorted(self.w_grid, reverse=True):
+            b = self.cv_brier_[w]
+            if b < best_b - 1e-12:
+                best_w, best_b = w, b
+        self.w_ = float(best_w)
+        self.cv_brier_best_ = float(best_b)
+        return self
+
+    def predict(self, p: np.ndarray) -> np.ndarray:
+        """Shrunk probability ``w*p + (1-w)*base``, clipped to [0, 1]."""
+        p = np.clip(np.asarray(p, dtype=float), 0.0, 1.0)
+        return np.clip(self.w_ * p + (1.0 - self.w_) * self.base_, 0.0, 1.0)
+
+
 def fit_calibrator(y_true: np.ndarray, proba: np.ndarray, method: str = "isotonic"):
     """Fit a probability calibrator on (y_true, proba) and return the fitted object.
 
@@ -134,8 +234,10 @@ def fit_calibrator(y_true: np.ndarray, proba: np.ndarray, method: str = "isotoni
     ``train.py`` the calibrator is fit on the EXPANDING val tail (all purged val
     events up to the fold), while ``cal_brier`` stays on the held-out tail.
 
-    ``method``: ``"isotonic"`` (default) or ``"platt"`` (logistic on logit(p)).
-    ``"auto"`` is resolved by the caller on val Brier only (see train.py).
+    ``method``: ``"isotonic"`` (default), ``"platt"`` (logistic on logit(p)), or
+    ``"shrink"`` (W35: CV-selected shrinkage toward the base rate, see
+    :class:`ShrinkCalibrator`). ``"auto"`` is resolved by the caller on val Brier
+    only (see train.py).
     """
     p = proba[:, -1] if proba.ndim == 2 else proba
     if method == "isotonic":
@@ -144,6 +246,8 @@ def fit_calibrator(y_true: np.ndarray, proba: np.ndarray, method: str = "isotoni
         return ir
     if method == "platt":
         return PlattCalibrator().fit(p, y_true)
+    if method == "shrink":
+        return ShrinkCalibrator().fit(y_true, p)
     raise ValueError(
         f"method must be one of {CAL_METHODS} (or 'auto' resolved by the caller), got {method!r}"
     )

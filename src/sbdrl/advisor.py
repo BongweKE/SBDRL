@@ -452,6 +452,9 @@ def advise_bars(
       required; ``calibrator``, ``conformal`` (pooled or Mondrian advisor), ``p_thresh`` and
       ``flat_mass`` are optional. Without a calibrator ``p_cal = p_raw``; without a
       conformal advisor no singleton can be certified, so every bar abstains (sound).
+      W35: a fold model may be a ``PerKillzoneGBMs`` ensemble (bundle
+      ``per_kz_models=True``) — then each bar is scored by its OWN killzone's GBM
+      (``predict_proba_with_groups``); plain GBMs ignore the groups.
     - ``direction`` per bar comes from ``labels_path`` (event direction) when given, else
       from the bar's own FVG flags (``fvg_bull``/``fvg_bear``), else 0 (flat).
     - Bars outside the killzones (or outside the ``killzone``/``killzones`` filter when
@@ -491,7 +494,15 @@ def advise_bars(
         direction_source = "fvg_flags"
 
     X = feats.reindex(columns=feature_cols).astype(float)
-    proba = np.mean([m.predict_proba(X)[:, 1] for m in models], axis=0)
+
+    def _fold_proba(m, X, kz):
+        # W35: per-killzone GBM ensembles score each bar with its killzone's model;
+        # plain fold GBMs ignore the groups (pooled proba)
+        if hasattr(m, "predict_proba_with_groups"):
+            return m.predict_proba_with_groups(X, kz)[:, 1]
+        return m.predict_proba(X)[:, 1]
+
+    proba = np.mean([_fold_proba(m, X, kz) for m in models], axis=0)
     p_raw = np.full(len(feats), np.nan)
     p_cal = np.full(len(feats), np.nan)
     p_raw[scored] = proba[scored]

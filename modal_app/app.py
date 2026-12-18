@@ -694,9 +694,10 @@ def train(
     extra_drop_cols: str = "",
     sizing: str = "none",  # W15-a3/ADR-0011: none|fixed|half_kelly (eval-side sizing)
     step_days: int = 30,  # W18: WFO step (fold density; smaller -> more folds, lower PBO variance)
-    cal_method: str = "isotonic",  # W27: isotonic|platt|auto (val-Brier selection) — ECE gate arm
+    cal_method: str = "isotonic",  # W27+W35: isotonic|platt|shrink|auto (val-Brier selection) — ECE gate arm
     cal_mondrian: bool = False,  # W30: per-killzone calibrators (ECE gate arm)
     mondrian_pthresh: bool = False,  # W33: per-killzone act threshold
+    per_kz_models: bool = False,  # W35: one GBM per killzone per fold (PM-ci gate arm)
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -807,9 +808,10 @@ def train(
         extra_drop_cols=tuple(p for p in extra_drop_cols.split(",") if p.strip()),
         sizing=sizing,
         step_days=step_days,
-        cal_method=cal_method,  # W27: ECE gate arm (isotonic|platt|auto)
+        cal_method=cal_method,  # W27+W35: ECE gate arm (isotonic|platt|shrink|auto)
         cal_mondrian=cal_mondrian,  # W30: per-killzone calibrators
         mondrian_pthresh=mondrian_pthresh,  # W33: per-killzone act threshold
+        per_kz_models=per_kz_models,  # W35: per-killzone GBMs (PM-ci gate arm)
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -1371,9 +1373,10 @@ def main(
     refit_sessions: int = 5,
     max_blocks: int = 500,
     extra_drop_cols: str = "",
-    cal_method: str = "isotonic",  # W27: --cal-method passthrough to train() (ECE gate arm)
+    cal_method: str = "isotonic",  # W27+W35: --cal-method passthrough (isotonic|platt|shrink|auto)
     cal_mondrian: bool = False,  # W30: --cal-mondrian passthrough (per-killzone calibrators)
     mondrian_pthresh: bool = False,  # W33: --mondrian-pthresh passthrough
+    per_kz_models: bool = False,  # W35: --per-kz-models passthrough (per-killzone GBMs)
     symbols: str = "ES,NAS100USD",  # W19 (ADR-0014): --job features-pool --symbols ES,NAS100USD[,NQ]
     label_suffix: str = "",  # W19: label-variant suffix for the pool (e.g. w45_slsweep_tpdol)
     gap_years: str = "",  # W20 (ADR-0015): --job gap930 --gap-years 2016,2017,... (default: dataset years)
@@ -1452,9 +1455,10 @@ def main(
                 extra_drop_cols=extra_drop_cols,  # W16 (ADR-0013): e.g. "htf_"
                 sizing=sizing,  # W15-a3/ADR-0011
                 step_days=step_days,  # W18
-                cal_method=cal_method,  # W27: --cal-method passthrough
+                cal_method=cal_method,  # W27+W35: --cal-method passthrough
                 cal_mondrian=cal_mondrian,  # W30: --cal-mondrian passthrough
                 mondrian_pthresh=mondrian_pthresh,  # W33: --mondrian-pthresh passthrough
+                per_kz_models=per_kz_models,  # W35: --per-kz-models passthrough
             )
         )
     elif job == "eval":
