@@ -2,6 +2,15 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND22 council readout — 2026-12-18 — branch `fix/round22`
+Docs-only round: `docs/council/ROUND22_W25-W27.md` (W25+W26 pooled waves; best
+`pool-w26-3sym-plain-m12-vf8-s20` 19/21 net +0.313R PBO 0.007 DSR 0.9998 — gate v2 now
+blocked only on n_trades>=300 and ece<=0.05; W27 in flight), 7 W25–W26 run rows appended
+to `docs/analysis/run-metrics.csv` (88 → 95), 7 metrics files copied to
+`evals/pool-w2[56]*-metrics.json` (94 → 101). PR #58 (`--cal-method {isotonic,platt,auto}`
+passthrough on the Modal entrypoint, ECE gate arm) is the only code change in main this
+round.
+
 ## ROUND21 council readout — 2026-12-17 — branch `fix/round21`
 Docs-only round: `docs/council/ROUND21_W22-W25.md` (W21–W24 pooled waves; W25 in flight),
 13 W21–W24 run rows appended to `docs/analysis/run-metrics.csv` (75 → 88), 13 metrics files
