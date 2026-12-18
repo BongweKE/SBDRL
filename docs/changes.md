@@ -280,3 +280,6 @@ default — default `labels_<symbol>.parquet`, cost sweeps and gate output are b
 - CI skeleton `pr.yml`, pre-commit, pre-push guard, ADRs 0001–0008, docs set, council ROUND1.
 - Tests: data schema/DST, killzone alignment, FVG/MSS known-answer, triple-barrier no-lookahead,
   backtest shift, eval splits. Owner decisions recorded in `docs/council/ROUND1_GROUNDWORK.md`.
+
+## 2026-12-18 — showcase dashboard live
+- Railway `sbdrl-dashboard-production.up.railway.app` (Next.js, PRs #69-#72, #74, #76); Modal live endpoint `ciforicraf-ai--live-signals.us-east.modal.run` (PR #68); zero-shot transfer page US30USD/GC $10k sim (PR #73, no transfer edge — honest negative); full advisor bundle in model.pkl (PR #74); docs/dashboard.md.
