@@ -2,6 +2,32 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND28 council readout — W37 FINAL: ceiling 18/21 confirmed (W21–W37, 67 pool runs); 6sym US30USD anti-predictive; dual-variant promotion — 2026-12-18 — branch `fix/round28` (#80)
+Docs-only round: `docs/council/ROUND28_W37_FINAL.md` (W37 final pooled wave, 3 runs). Gate v2
+excl-London `--oos` re-run in this worktree on read-only copies from the `sbdrl-runs` volume staging
+`/tmp/w37/runs` — byte-identical check values to the wave-time gates on all 3 runs:
+`pool-w37-5sym-shrink-mon-s15` **18/21** (ECE **0.0487 PASS**, pooled **+0.278R CI +0.012 PASS**, AM
++0.304R **ci +0.014 PASS**, PM +0.069 ci −0.612, n=277 FAIL, PBO 0.009, DSR 0.9998, breakeven 3.48R;
+HF model commit `e2472658`); `pool-w37-6sym-shrink-mon-s15` **15/21** (n=**302 PASS**, ECE **0.0392
+PASS**, but pooled +0.004 **ci −0.147 FAIL**, AM −0.002 FAIL, PM +0.080 ci −0.690, PBO 0.063, DSR
+**0.809 FAIL**, breakeven 1.03R — **US30USD acted trades anti-predictive out-of-pool: net −0.204R
+each excl-London (AM n=49: −0.216R each)** despite a cheap cost model, consistent with the PR #73
+transfer negative; 6sym REJECTED); `pool-w37-5sym-shrink-mon-s20` control **16/21** (n=297, pooled ci
+−0.052 FAIL, ECE 0.0454 PASS). Verdicts: (1) **gate ceiling 18/21 confirmed across W21–W37 (67 pool
+runs)**; (2) the trio n≥300 + ECE≤0.05 + pooled CI>0 never co-occurs — density lever moves n
+265→277→302 with pool size at s15, but 6sym poisons pooled CI via US30USD; s15 is the right fold
+density (ECE pass); (3) PM per-kz ci>0 unsolved in every run ever (30 acted PM trades, base 0.246) —
+hard blocker; (4) next levers if continued: symbol-filtered act rule (train 6sym, act only
+ES/NAS/NQ), label variants, or accept 18/21; (5) **dual-variant promotion record**: PRIMARY
+`pool-w30-3sym-m12-vf8-s20-mon-auto-ma20` stands (n=318, CI +0.045, PBO 0.011, DSR 0.9996, breakeven
+5.36R; ECE 0.0698 + PM ci documented fails) + NEW calibrated variant
+`pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115` (ECE pass + CI>0, n=277, HF `e2472658`) for
+live use when calibrated probabilities matter more than trade count — both recorded under the
+`variants` key in `evals/baseline.json` (existing fields intact). 3 W37 run rows appended to
+`docs/analysis/run-metrics.csv` (136 → 139), 3 metrics files copied to `evals/` (143 → 146),
+dashboard `metrics.json` ledger 68 → 71 + W37 wave (16 → 17, schema unchanged vs
+`dashboard/lib/metrics.ts`).
+
 ## ROUND27 council readout — W36: s15 is the only effective lever (ECE 0.0499 PASS + pooled CI +0.0267 co-occur, n 287→265); min-act no-op; calibrated-variant candidate; ceiling 18/21 — 2026-12-18 — branch `fix/round27` (#79)
 Docs-only round: `docs/council/ROUND27_W36.md` (W36 pooled wave, 4 runs). Gate v2 excl-London
 `--oos` re-run in this worktree on read-only copies from the `sbdrl-runs` volume staging
