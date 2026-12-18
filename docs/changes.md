@@ -2,6 +2,29 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND27 council readout — W36: s15 is the only effective lever (ECE 0.0499 PASS + pooled CI +0.0267 co-occur, n 287→265); min-act no-op; calibrated-variant candidate; ceiling 18/21 — 2026-12-18 — branch `fix/round27` (#79)
+Docs-only round: `docs/council/ROUND27_W36.md` (W36 pooled wave, 4 runs). Gate v2 excl-London
+`--oos` re-run in this worktree on read-only copies from the `sbdrl-runs` volume staging
+`/tmp/w36/runs` — byte-identical check values to the wave-time gates on all 4 runs:
+`pool-w36-3sym-shrink-mon-ma15-s20` **17/21** (bit-identical to W35 3sym-shrink-mon: ECE 0.0513,
+n=287, pooled CI +0.0213, PBO 0.008); `pool-w36-3sym-shrink-mon-ma20-s15` **18/21** (ECE
+**0.0499 PASS**, pooled CI **+0.0267**, AM +0.298 ci +0.039, PM +0.104 ci −0.682, n=265 FAIL,
+PBO 0.034, DSR 0.9971, breakeven 5.60R); `pool-w36-3sym-shrink-mon-ma15-s15` **18/21**
+bit-identical to ma20-s15 (min-act 0.15 floor non-binding — no-op lever); `pool-w36-4sym-shrink-mon-ma20-s15`
+**17/21** (pooled CI +0.0438, AM +0.360 ci +0.0695, PM **−0.151**, ECE 0.0584 FAIL, n=265 —
+worse than 3sym at s15). Verdicts: (1) step-days 20→15 is the only effective lever — ECE-pass +
+CI>0 co-occur for the first time, but n≥300 is still not simultaneous (s20: n=287/ECE miss;
+s15: n=265); (2) min-act 0.15 is a no-op in both directions; (3) PM per-kz ci>0 fails in every
+run ever (26 acted PM trades at base 0.245 in 3sym) — hard blocker; (4) gate ceiling stays
+18/21; (5) re-gate nuance documented honestly: promoted baseline `pool-w30-3sym-m12-vf8-s20-mon-auto-ma20`
+re-gates at **16/21** on the current `--oos` path vs ROUND25's 18/21 (same run id, recompute-path
+differences) — promotion stands; (6) calibrated-variant candidate
+`pool-w36-3sym-shrink-mon-ma20-s15` (ECE pass + CI>0, n=265) framed as an **owner decision**
+vs the promoted baseline (n=318, CIlo +0.045R, ECE 0.0698). 4 W36 run rows appended to
+`docs/analysis/run-metrics.csv` (132 → 136), 4 metrics files copied to `evals/` (139 → 143),
+dashboard `metrics.json` ledger 64 → 68 + W36 wave (15 → 16, schema unchanged vs
+`dashboard/lib/metrics.ts`). W37 plan: 5sym/6sym pools at s15/s20 shrink-mon for n≥300.
+
 ## ROUND26 council readout — W35: shrink-Mondrian verdict + pkz rejection + HF full bundle — 2026-12-18 — branch `fix/round26`
 Docs-only round: `docs/council/ROUND26_W35.md` (W35 pooled wave, 5 runs, PR #75
 `ShrinkCalibrator` val-only 5-fold CV w in 0.6..1.0 + `PerKillzoneGBMs`; PR #74 full advisor
