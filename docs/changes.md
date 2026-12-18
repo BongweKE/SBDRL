@@ -2,6 +2,26 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND25 council readout — FINAL wave + promotion — 2026-12-18 — branch `fix/round25`
+Docs-only round: `docs/council/ROUND25_W33-W34_FINAL.md` (W33+W34 pooled waves, 8 runs, all with
+PR #63 `--mondrian-pthresh`; W33 best `pool-w33-4sym-monauto-ma20-mp` 18/21, n=305, net
++0.269R CIlo +0.044, AM +0.261 (ci +0.027), PM +0.365 (ci −0.550), PBO 0.006, DSR 0.9994, ECE
+0.0690; W34 min-act 0.10: `pool-w34-4sym-platt-ma10-mp` 18/21 ECE 0.0476 PASS n=162,
+`pool-w34-4sym-monauto-ma10-mp` 17/21 PM point +1.65R ci −0.21 n=207, s15+ma10 collapsed 12/21,
+5sym SI cost trap 15/21) + final honest re-gate of the top-5 with PR #62+#65 (all **18/21**,
+AM ci>0 in all five, PM ci<0 in all) + Holm matrix over the 44-run W21–W32 ledger in `evals/`
+(no `--oos` → London included → conservative): **0/44 rejected at α=0.05**, best p=0.228
+(`pool-w32-4sym-s15-monauto`), matrix PBO note OK, N=M=95 consistent for the 31 runs that log
+it — matrix-mode caveat documented. **PROMOTION DECISION (owner-delegated):**
+`pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000` promoted as the working
+baseline (AM/PM-only ES advisor per ADR-0010) — highest pooled CIlo +0.045R, n=318, PBO 0.011,
+DSR 0.9996, breakeven 5.36R; honest caveats recorded: gate 18/21 (PM per-kz ci<0 at point
++0.361R, ECE 0.0698 vs 0.05 bar), Holm not rejected — `evals/baseline.json` stays PRE-FIX.
+Owner-facing brief `docs/PROGRESS_BRIEF_2026-12-18.md` (W21→W34 arc tables, model card, does/
+doesn't, remaining directions). 8 W33–W34 run rows appended to `docs/analysis/run-metrics.csv`
+(119 → 127), 8 metrics files copied to `evals/pool-w3[34]*-metrics.json` (126 → 134). PR #65
+(pooled cost-sweep CI aligned to event_time) is the code change in main this round.
+
 ## ROUND24 council readout — 2026-12-18 — branch `fix/round24`
 Docs-only round: `docs/council/ROUND24_W31-W33.md` (W31+W32 pooled waves, 8 runs; W31 m08
 mon-platt boundary ECE 0.0526–0.0530 still fail, mdl50 PM point +1.58R but ci_lo −1.04,
