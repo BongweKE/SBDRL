@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-18T21:16:06Z",
+ "generated_at": "2026-12-18T21:44:42Z",
  "baseline": {
   "run_id": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
   "metrics_source": "evals/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-metrics.json",
@@ -405,6 +405,14 @@
    "best_run": "pool-w36-3sym-shrink-mon-ma20-s15-2424192-20261218-205929",
    "n_runs": 4,
    "note": "s15 (step-days 20->15) is the only effective lever: ECE 0.0513->0.0499 PASS and pooled CI +0.0213->+0.0267, but n 287->265; min-act 0.15 is a no-op (ma15-s15 bit-identical to ma20-s15); ECE-pass + CI>0 now co-occur but n>=300 not simultaneous; PM ci>0 fails everywhere; 4sym s15 worse (PM -0.151); gate ceiling 18/21"
+  },
+  {
+   "wave": "W37",
+   "best_pass": 18,
+   "best_total": 21,
+   "best_run": "pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115",
+   "n_runs": 3,
+   "note": "5sym-s15 18/21 (ECE 0.0487 PASS + pooled CI +0.012 + AM ci +0.014; n=277, PM ci fail); 6sym-s15 15/21 (n=302 PASS, ECE 0.0392 PASS, but pooled CI -0.147 FAIL, AM negative, DSR 0.809 FAIL - US30USD acted trades anti-predictive net ~-0.22R each, consistent with PR #73 transfer finding); 5sym-s20 control 16/21 (n=297, ci -0.052); trio n>=300+ECE<=0.05+pooled CI>0 never co-occurs; gate ceiling 18/21 confirmed across W21-W37 (67 pool runs); dual-variant promotion: primary pool-w30-3sym-m12-vf8-s20-mon-auto-ma20 + calibrated variant pool-w37-5sym-shrink-mon-s15 (HF e2472658)"
   }
  ],
  "ledger": [
@@ -1155,6 +1163,39 @@
    "dsr": 0.9996,
    "n": 381,
    "ece": 0.0584
+  },
+  {
+   "run_id": "pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115",
+   "wave": "W37",
+   "pass": 18,
+   "pass_total": 21,
+   "net_expR": -0.0461,
+   "pbo": 0.009,
+   "dsr": 0.9998,
+   "n": 408,
+   "ece": 0.0487
+  },
+  {
+   "run_id": "pool-w37-6sym-shrink-mon-s15-375a56f-20261218-212113",
+   "wave": "W37",
+   "pass": 15,
+   "pass_total": 21,
+   "net_expR": -0.4792,
+   "pbo": 0.063,
+   "dsr": 0.809,
+   "n": 448,
+   "ece": 0.0392
+  },
+  {
+   "run_id": "pool-w37-5sym-shrink-mon-s20-375a56f-20261218-212115",
+   "wave": "W37",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": -0.1512,
+   "pbo": 0.012,
+   "dsr": 0.9996,
+   "n": 409,
+   "ece": 0.0454
   }
  ]
 }

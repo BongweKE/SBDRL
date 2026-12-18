@@ -154,5 +154,38 @@
    "ece": 0.0698,
    "breakeven_cost_R": 5.36
   }
+ },
+ "variants": {
+  "note": "Dual-variant promotion record (ROUND28, W37 FINAL, 2026-12-18, docs/council/ROUND28_W37_FINAL.md). PRIMARY baseline unchanged: pool-w30-3sym-m12-vf8-s20-mon-auto-ma20 (n=318, pooled CI +0.045, PBO 0.011, DSR 0.9996, breakeven 5.36R; ECE 0.0698 fail, PM ci fail). NEW CALIBRATED VARIANT: pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115 (gate v2 excl-London 18/21; ECE 0.0487 PASS, pooled +0.278R CI +0.012 PASS, AM +0.304R CI +0.014 PASS, n=277, PBO 0.009, DSR 0.9998, breakeven 3.48R; HF model commit e24726581eea8c11ad58e0cd489bfd4b93fa2d0c) \u2014 recommended for live use when calibrated probabilities matter more than trade count. 6sym variant REJECTED: US30USD anti-predictive out-of-pool (acted AM trades net -0.216R each), pooled CI -0.147 FAIL, DSR 0.809 FAIL.",
+  "primary": {
+   "run_id": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
+   "role": "PRIMARY working baseline (ROUND25 promotion, stands)",
+   "gate_v2_excl_London": "18/21 at ROUND25 re-gate; 16/21 on the current --oos recompute path (documented ROUND27)",
+   "key": {
+    "n_trades": 318,
+    "pooled_ci_lower": 0.045,
+    "pbo": 0.011,
+    "dsr_corrected": 0.9996,
+    "breakeven_cost_R": 5.36,
+    "ece": 0.0698
+   }
+  },
+  "calibrated_variant": {
+   "run_id": "pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115",
+   "role": "NEW calibrated variant (ROUND28) \u2014 use when ECE<=0.05 matters more than n>=300",
+   "source_run": "runs/pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115-metrics.json",
+   "hf_model_commit": "e24726581eea8c11ad58e0cd489bfd4b93fa2d0c",
+   "gate_v2_excl_London": "18/21 (re-run in ROUND28 worktree, byte-identical to wave-time gate)",
+   "key": {
+    "n_trades": 277,
+    "pooled_expectancy_R": 0.278,
+    "pooled_ci_lower": 0.012,
+    "AM_ci_lower": 0.014,
+    "ece": 0.0487,
+    "pbo": 0.009,
+    "dsr_corrected": 0.9998,
+    "breakeven_cost_R": 3.48
+   }
+  }
  }
 }
