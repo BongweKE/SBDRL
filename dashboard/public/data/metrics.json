@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-18T10:39:51Z",
+ "generated_at": "2026-12-18T20:51:57Z",
  "baseline": {
   "run_id": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
   "metrics_source": "evals/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-metrics.json",
@@ -389,6 +389,14 @@
    "best_run": "pool-w34-4sym-m12-vf8-s20-platt-ma10-mp-1bda87b-20261218-084113",
    "n_runs": 4,
    "note": "best of 4 runs"
+  },
+  {
+   "wave": "W35",
+   "best_pass": 17,
+   "best_total": 21,
+   "best_run": "pool-w35-3sym-shrink-mon-39ffcc4-20261218-194016",
+   "n_runs": 5,
+   "note": "shrink+Mondrian solves ECE (4sym 0.0464 PASS) and 3sym keeps pooled CI>0; per-kz GBMs rejected (10/21, 12/21); gate ceiling stays 18/21"
   }
  ],
  "ledger": [
@@ -1040,6 +1048,61 @@
    "dsr": 0.9959,
    "n": 291,
    "ece": 0.0632
+  },
+  {
+   "run_id": "pool-w35-3sym-shrink-mon-39ffcc4-20261218-194016",
+   "wave": "W35",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": 0.0429,
+   "pbo": 0.008,
+   "dsr": 0.9998,
+   "n": 401,
+   "ece": 0.0513
+  },
+  {
+   "run_id": "pool-w35-4sym-shrink-mon-39ffcc4-20261218-194547",
+   "wave": "W35",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": -0.0045,
+   "pbo": 0.02,
+   "dsr": 0.9989,
+   "n": 424,
+   "ece": 0.0464
+  },
+  {
+   "run_id": "pool-w35-4sym-shrink-39ffcc4-20261218-195138",
+   "wave": "W35",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": -0.0078,
+   "pbo": 0.019,
+   "dsr": 0.9988,
+   "n": 426,
+   "ece": 0.0501
+  },
+  {
+   "run_id": "pool-w35-4sym-monauto-pkz-39ffcc4-20261218-200201",
+   "wave": "W35",
+   "pass": 10,
+   "pass_total": 21,
+   "net_expR": -0.0577,
+   "pbo": 0.105,
+   "dsr": 0.8839,
+   "n": 467,
+   "ece": 0.0839
+  },
+  {
+   "run_id": "pool-w35-4sym-shrink-mon-pkz-39ffcc4-20261218-202036",
+   "wave": "W35",
+   "pass": 12,
+   "pass_total": 21,
+   "net_expR": -0.0796,
+   "pbo": 0.106,
+   "dsr": 0.8823,
+   "n": 405,
+   "ece": 0.056
   }
  ]
 }
