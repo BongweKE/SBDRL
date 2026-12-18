@@ -2,6 +2,20 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND23 council readout — 2026-12-18 — branch `fix/round23`
+Docs-only round: `docs/council/ROUND23_W27-W30.md` (W27–W30 pooled waves, 16 runs; best
+`pool-w30-3sym-m12-vf8-s20-mon-auto-ma20` 20/21, n=318 PASS, net +0.264R, AM +0.256 / PM
++0.361 both PASS, PBO 0.011, DSR 0.9996 — gate v2 now blocked on ece<=0.05 alone;
+ECE-vs-PM tradeoff precisely mapped [platt ECE 0.047–0.053 but PM<0 at margin≥0.08, auto
+ECE 0.063–0.070 with PM>0, Mondrian did not fix ECE, mon-platt-m05 closest 0.0526];
+reliability-curve diagnosis [low bins under-confident, top bin conf 0.952 vs acc 0.782,
+per-kz base rates AM 0.56 / London 0.51 / PM 0.245]; n≥300 solved via 4sym pool 330–332 and
+3sym platt-m05 318/359; W31 in flight), 16 W27–W30 run rows appended to
+`docs/analysis/run-metrics.csv` (95 → 111), 16 metrics files copied to
+`evals/pool-w2[789|30]*-metrics.json` (102 → 118). PR #60 (Mondrian per-killzone
+calibration + `--cal-mondrian`, `fit_group_calibrators` + unit test
+`test_group_calibrators_roundtrip`) is the only code change in main this round.
+
 ## ROUND22 council readout — 2026-12-18 — branch `fix/round22`
 Docs-only round: `docs/council/ROUND22_W25-W27.md` (W25+W26 pooled waves; best
 `pool-w26-3sym-plain-m12-vf8-s20` 19/21 net +0.313R PBO 0.007 DSR 0.9998 — gate v2 now
