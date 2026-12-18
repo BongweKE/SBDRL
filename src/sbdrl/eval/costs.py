@@ -369,10 +369,14 @@ def cost_sweep_with_ci(
     symbol: pd.Series | None = None,
     cost_R_by_symbol_killzone: Mapping[str, Mapping[str, float]] | None = None,
     p_fill: float | pd.Series | None = None,
+    dates: pd.DatetimeIndex | Sequence | None = None,
 ) -> list[dict]:
     """cost_sweep + block-bootstrap (by day, fixed seed) CI on per-trade net expectancy.
 
-    ``ret_R`` must be indexed by event timestamps (used as the bootstrap day blocks).
+    ``ret_R`` must be indexed by event timestamps (used as the bootstrap day blocks),
+    or pass ``dates`` explicitly (W33: pooled OOS frames use a unique RangeIndex with
+    the event time in a column — without ``dates`` the ints would collapse into one
+    1970 'day' and the CI degenerates to the point estimate).
     Adds ``expectancy_ci`` / ``expectancy_ci_lower`` / ``expectancy_ci_upper`` to each
     row — the ROUND5 edge gate requires the 0.1R entry to have expectancy >= 0.05R
     with CI lower bound > 0. Per-killzone costs pass through to :func:`cost_sweep`,
@@ -383,7 +387,11 @@ def cost_sweep_with_ci(
     from sbdrl.eval.metrics import expectancy_ci_by_day
 
     ret = pd.Series(ret_R).astype(float)
-    idx = pd.DatetimeIndex(pd.to_datetime(pd.Series(ret.index), utc=True))
+    if dates is not None:
+        idx = pd.DatetimeIndex(pd.to_datetime(pd.Series(list(dates)), utc=True))
+        assert len(idx) == len(ret), "dates must align with ret_R"
+    else:
+        idx = pd.DatetimeIndex(pd.to_datetime(pd.Series(ret.index), utc=True))
     rows = cost_sweep(
         ret,
         pos,
