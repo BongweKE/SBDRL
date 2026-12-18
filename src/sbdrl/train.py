@@ -284,7 +284,7 @@ def _proba3(p: np.ndarray, flat_mass: float = 0.0) -> np.ndarray:
     return proba3(p, flat_mass=flat_mass)
 
 
-def act_rule(sets: np.ndarray, p_cal: np.ndarray, p_thresh: float) -> np.ndarray:
+def act_rule(sets: np.ndarray, p_cal: np.ndarray, p_thresh: float | np.ndarray) -> np.ndarray:
     """THE one act rule, used identically per fold, for pooled tuning, and in the
     aggregate: act iff the conformal set is the singleton {win} AND p_cal >= p_thresh.
 
@@ -1207,7 +1207,11 @@ def train_advisor(
         kz_te = np.asarray(fc["kz_te"]) if mondrian else None
         sets_te = conformal_predict_set(conformal, proba3(p_cal_te, flat_mass), kz_te)
         # W33: per-killzone act threshold (tuned on the pooled val tail) when enabled
-        ptg = (pooled_tuning.get("p_thresh_per_group") or {}) if tune_mode == "pooled" else (t.get("p_thresh_per_group") or {})
+        ptg = (
+            (pooled_tuning or {}).get("p_thresh_per_group") or {}
+            if tune_mode == "pooled"
+            else (t.get("p_thresh_per_group") or {})
+        )
         if ptg and kz_te is not None:
             th_arr = np.array([ptg.get(str(k), float(p_th_c)) for k in kz_te], dtype=float)
             act = act_rule(sets_te, p_cal_te, th_arr)

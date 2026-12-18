@@ -1516,6 +1516,7 @@ def test_select_feature_cols_extra_drop_prefix_w16():
 def test_group_calibrators_roundtrip():
     # W30: Mondrian calibration — per-group calibrators + global fallback dispatch
     import numpy as np
+
     from sbdrl.models.calibration import (
         GROUP_CAL_DEFAULT_KEY,
         apply_group_calibrators,
@@ -1546,6 +1547,7 @@ def test_mondrian_pthresh_per_group():
     # W33: per-killzone act threshold refinement — group with a different base rate
     # gets its own threshold, all tuned on the val tail only
     import numpy as np
+
     from sbdrl.train import tune_act_rule
 
     rng = np.random.default_rng(1)
