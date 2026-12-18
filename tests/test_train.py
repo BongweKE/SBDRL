@@ -1540,3 +1540,32 @@ def test_group_calibrators_roundtrip():
     # tiny group (< min_group_n) must NOT get its own calibrator
     cals2 = fit_group_calibrators(y, p, np.where(groups == "SB_AM", "SB_AM", "SB_PM"), min_group_n=10**9)
     assert set(cals2) == {GROUP_CAL_DEFAULT_KEY}
+
+
+def test_mondrian_pthresh_per_group():
+    # W33: per-killzone act threshold refinement — group with a different base rate
+    # gets its own threshold, all tuned on the val tail only
+    import numpy as np
+    from sbdrl.train import tune_act_rule
+
+    rng = np.random.default_rng(1)
+    n = 600
+    groups = np.array(["SB_AM"] * 400 + ["SB_PM"] * 200)
+    p = rng.uniform(0.3, 0.9, n)
+    y = np.where(groups == "SB_AM", rng.random(n) < 0.65, rng.random(n) < 0.35).astype(int)
+    ret = np.where(y == 1, 1.0, -1.0)
+    t = tune_act_rule(
+        p, y, ret, cost=0.0, alpha_grid=(0.1,), p_thresh_grid=(0.5, 0.6, 0.7, 0.8),
+        flat_mass=0.0, min_act_rate=0.05, coverage_band=(0.5, 1.0),
+        groups=groups, min_group_cal=10, mondrian_pthresh=True,
+    )
+    assert "p_thresh_per_group" in t
+    assert set(t["p_thresh_per_group"]) <= {"SB_AM", "SB_PM"}
+    assert all(0.5 <= v <= 0.8 for v in t["p_thresh_per_group"].values())
+    # without the flag: no per-group thresholds
+    t2 = tune_act_rule(
+        p, y, ret, cost=0.0, alpha_grid=(0.1,), p_thresh_grid=(0.5, 0.6),
+        flat_mass=0.0, min_act_rate=0.05, coverage_band=(0.5, 1.0),
+        groups=groups, min_group_cal=10, mondrian_pthresh=False,
+    )
+    assert t2["p_thresh_per_group"] == {}

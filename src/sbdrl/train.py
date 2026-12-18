@@ -491,6 +491,7 @@ def tune_act_rule(
     alpha_margin: float | dict = 0.0,  # W11: per-killzone alpha_eff = max(alpha - margin, 0.02)
     adaptive_conformal: bool = False,  # W11: ACI refinement over the pooled val tail (off by default)
     aci_gamma: float = 0.02,  # W11: ACI step size
+    mondrian_pthresh: bool = False,  # W33: per-killzone p_thresh refinement on the pooled val tail
 ) -> dict:
     """Grid-search (alpha, p_thresh) for the ONE act rule on a purged/embargoed val tail.
 
@@ -628,9 +629,33 @@ def tune_act_rule(
             aci_record = conformal_best.adapt_aci(
                 p3_best, y3, gamma=aci_gamma, alpha_eff=conformal_best.alpha
             )
+    # W33 (mondrian_pthresh): refine p_thresh PER KILLZONE on the same pooled val tail —
+    # PM's val base rate (~0.25) differs from AM's (~0.56), so one global threshold
+    # under-trades PM (wide OOS CI). Each group's threshold maximizes that group's val
+    # net R over the grid, keeping at least min_act_rate/2 of the group's events acted;
+    # groups below min_group_cal keep the pooled threshold. Val only, never OOS.
+    p_thresh_per_group: dict[str, float] = {}
+    if mondrian_pthresh and groups is not None:
+        sets_best = conformal_predict_set(conformal_best, proba3(p_cal, flat_mass), groups)
+        for g in np.unique(groups):
+            m = groups == g
+            if int(m.sum()) < min_group_cal:
+                continue
+            best_g, best_net = float(best["p_thresh"]), -np.inf
+            for p_th in p_thresh_grid:
+                act_g = act_rule(sets_best[m], p_cal[m], float(p_th))
+                if act_g.sum() == 0 or act_g.mean() < min_act_rate * 0.5:
+                    continue
+                net_g = float(
+                    np.sum(strategy_pnl_R(np.where(act_g, 1.0, 0.0), ret_R[m], cost))
+                )
+                if net_g > best_net:
+                    best_net, best_g = net_g, float(p_th)
+            p_thresh_per_group[str(g)] = best_g
     return {
         "alpha": best["alpha"],
         "p_thresh": best["p_thresh"],
+        "p_thresh_per_group": p_thresh_per_group,
         "conformal": conformal_best,
         "n_val": int(n),
         "act_rate": best["act_rate"],
@@ -683,6 +708,7 @@ def train_advisor(
     flat_mass: float = 0.0,  # ROUND6 item 4: explicit flat-class mass (was silent 1e-6)
     cal_method: str = "isotonic",  # "isotonic" (default) | "platt" | "auto" (val Brier only)
     cal_mondrian: bool = False,  # W30: per-killzone calibrators on the expanding val tail
+    mondrian_pthresh: bool = False,  # W33: per-killzone act threshold on the pooled val tail
     mondrian: bool = True,  # ROUND8 week-7: per-killzone conformal quantiles (pooled val)
     min_group_cal: int = 10,  # groups with >= this many pooled val events gate feasibility
     alpha_margin: float
@@ -781,6 +807,7 @@ def train_advisor(
             "flat_mass": flat_mass,
             "cal_method": cal_method,
             "cal_mondrian": cal_mondrian,  # W30: per-killzone calibrators (ECE gate arm)
+            "mondrian_pthresh": mondrian_pthresh,  # W33: per-killzone act threshold
             # week-7 (ROUND8): Mondrian per-killzone quantiles + expanding-tail calibration
             "mondrian": mondrian,
             "min_group_cal": min_group_cal,
@@ -1072,6 +1099,7 @@ def train_advisor(
             alpha_margin=alpha_margin,  # W11
             adaptive_conformal=adaptive_conformal,  # W11
             aci_gamma=aci_gamma,  # W11
+            mondrian_pthresh=mondrian_pthresh,  # W33
         )
         # record the chosen (alpha, p_thresh) in config.json (ROUND6: one pair, recorded)
         _update_config_json(
@@ -1125,6 +1153,7 @@ def train_advisor(
                 alpha_margin=alpha_margin,  # W11
                 adaptive_conformal=adaptive_conformal,  # W11
                 aci_gamma=aci_gamma,  # W11
+                mondrian_pthresh=mondrian_pthresh,  # W33
             )
             conformal = t["conformal"]
             alpha_c = t["alpha"]
@@ -1133,7 +1162,13 @@ def train_advisor(
         # week-7: Mondrian — each OOS event's set uses its KILLZONE's quantile
         kz_te = np.asarray(fc["kz_te"]) if mondrian else None
         sets_te = conformal_predict_set(conformal, proba3(p_cal_te, flat_mass), kz_te)
-        act = act_rule(sets_te, p_cal_te, p_th_c)  # THE act rule (per fold) — UNCHANGED
+        # W33: per-killzone act threshold (tuned on the pooled val tail) when enabled
+        ptg = (pooled_tuning.get("p_thresh_per_group") or {}) if tune_mode == "pooled" else (t.get("p_thresh_per_group") or {})
+        if ptg and kz_te is not None:
+            th_arr = np.array([ptg.get(str(k), float(p_th_c)) for k in kz_te], dtype=float)
+            act = act_rule(sets_te, p_cal_te, th_arr)
+        else:
+            act = act_rule(sets_te, p_cal_te, p_th_c)  # THE act rule (per fold) — UNCHANGED
         # OOS conformal coverage: is the true class inside the predicted set?
         yte_arr = fc["yte"]
         y3_te = np.where(yte_arr == 1, 1, -1)
