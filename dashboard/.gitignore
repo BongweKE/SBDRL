@@ -1,0 +1,10 @@
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+
+# root .gitignore has a Python-era `lib/` pattern; re-include this app's lib/
+!lib/
+!lib/**
