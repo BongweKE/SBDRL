@@ -218,7 +218,12 @@ export function baselineKey(m: Metrics = getMetrics()): BaselineKey {
 }
 
 export function gateChecks(m: Metrics = getMetrics()): GateCheck[] {
-  return m.gate?.checks ?? [];
+  // coerce non-string values (e.g. the cost_model dict) so they render as text, not React children
+  return (m.gate?.checks ?? []).map((c) => ({
+    ...c,
+    value: typeof c.value === 'object' && c.value !== null ? JSON.stringify(c.value) : c.value,
+    bar: typeof c.bar === 'object' && c.bar !== null ? JSON.stringify(c.bar) : c.bar,
+  }));
 }
 
 export function gateScore(m: Metrics = getMetrics()): { pass: number; total: number } {
