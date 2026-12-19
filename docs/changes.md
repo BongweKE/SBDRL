@@ -2,6 +2,33 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND32 council readout — W41: news_/ote_/sess_ ablation on the 5sym pool v2 parquet (239 cols, 0 NaN in new groups) — full 62-col set 17/21 (WORSE than 108-feat base 18/21; pooled ci flips +0.012→−0.039 while n 277→311 PASSES), ote_+sess_ alone worst 16/21, news-only 18/21 with best AM ci_lo +0.038 but pooled ci +0.004; A4 control reproduces W40 base; A5 cap / A6 min-act-0.30 non-binding; nothing promoted, `evals/baseline.json` untouched; ceiling 18/21 spans W21–W41 (86 pool runs); PM ci_lo blocker unchanged in all arms (−0.339…−0.674) — 2026-12-19 — branch `docs/round32-w41` (#94)
+Docs-only round: `docs/council/ROUND32-w41.md` (W41 feature-ablation pooled wave, 6 arms, PR #93 `0594a72` on the rebuilt pool
+`features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet`, 8,575,692×239, news_=19/ote_=12/sess_=31, 0 NaN; base cell = W37/W40
+champion config, vf8 s15 shrink-mon ma0.12 min-act 0.20, matrix 95, dataset @eff0dac). Gate v2 excl-London `--oos` as run by the wave
+agent (`/home/pro-g/w41-logs/gate-<arm>-{v2,v3}.txt`); v1/v2/v2excl row-based re-run in this worktree on read-only copies staged from
+`/home/pro-g/w41-wt/runs` (`/tmp/gate-w41/<run>-{v1,v2,v2excl}.txt`) for the CSV. Arms: A1 full 170 feats **17/21** (pooled +0.086 ci −0.039,
+AM +0.076 ci −0.048, PM +0.210 ci −0.440, n=311 PASS, ECE 0.0455, PBO 0.032, DSR 0.938, breakeven 1.92R, PR-AUC 0.701); A2 drop news_
+151 feats **16/21** (pooled +0.032 ci −0.069, also exp<0.05R fail, n=308); A3 news-only 127 feats **18/21** (pooled +0.275 ci **+0.004**,
+AM +0.316 ci **+0.038** best-in-wave, PM −0.047 ci −0.674, n=287, ECE 0.0440, DSR 0.9997, breakeven 3.50R — same 3 fails as champion);
+A4 drop-all control **18/21** = W40 base (PM/PR-AUC CI byte-identical; pooled/AM differ 3rd decimal from the f427791 features rebuild);
+A5 full+tc1230-1600 **17/21** (pooled ci −0.046; best PM point +0.237 ci **−0.339**, n=313); A6 full+min-act-0.30 **byte-identical to A1**
+(floor non-binding). v3 trading_ext 4/4 PASS on all 6 arms (v3 20–22/25, fails only carried over). Verdicts: (1) neither new group pays —
+adding 62 cols buys n (311) but dilutes expectancy; ote_/sess_ actively hurts; news_ AM-positive but not pooled-promotable;
+(2) caps still rejected, min-act floor non-binding; (3) **nothing promoted, `evals/baseline.json` NOT touched** (PRIMARY
+`pool-w30-3sym-...-mon-auto-ma20` + CALIBRATED `pool-w37-5sym-shrink-mon-s15` HF `e2472658`); (4) ceiling 18/21 W21–W41 (86 pool runs),
+root causes per PR #92 critique (`69953f2`): n_trades 277<300 and the PM power wall (n_PM=30, ci_lo −0.612; MinTRL — Bailey & López
+de Prado — small-n block-bootstrap undercoverage; PM ci read as "insufficient evidence", not fail; gate v4 three-valued
+PASS/FAIL/INSUFFICIENT per-kz verdict at pre-registered n_min=50 on the W42 ADR agenda, v1/v2/v3 untouched); also documented: acted-vs-all-events
+ECE (selection on p preserves calibration — gate stays all-events, acted-only ECE = diagnostic), pure-SB audit (volume enters via features
+not the event; strict-SB-only arm = falsification control), HTF ARIMA/GARCH bias filter falsified W16–W18 (meta-labeler v2 with
+`bias_conf`+ensemble-std+`dist_dol_R` recommended), exits: hard caps falsified W40, VWAP-reclaim advisory variant, Kelly rejected until
+per-event b. W42 hooks: gate v4 ADR, min-act sweep on the news-only cell, symbol subsets (4sym drop SI — SI realistic cost 3.6–27.8R —
+and 3sym), strict-SB control + free frozen-OOS diagnostics. 6 W41 run rows appended to `docs/analysis/run-metrics.csv`
+(152 → 158 data rows, CRLF preserved, generator validated byte-for-byte against the W37 row first; `exit_cap=tcam1230pm1600` flag token
+on A5), 6 metrics files copied to `evals/` (159 → 165). Dashboard `metrics.json` ledger intentionally not updated on this docs-only
+branch (would be ledger 84 → 90, waves 20 → 21).
+
 ## ROUND31 council readout — W40: exit-time caps REJECTED (default AM 12:30/PM 15:30 caps flip PM negative — PM winners materialize after 15:30 NY), kelly_p/conf_kelly sizing shrinks (b≈0.557<1 → sized +9.3R/+4.9R vs unit +77.1R), base reproduces W37 champion byte-identically (18/21), promoted pair unchanged, `evals/baseline.json` untouched — 2026-12-19 — branch `docs/round31-w40` (#91)
 Docs-only round: `docs/council/ROUND31-w40.md` (W40 exit-sizing pooled wave, 6 runs, PR #87 levers). Gate v2
 excl-London `--oos` re-run in this worktree on read-only copies from the exit-sizing agent worktree
