@@ -13,8 +13,8 @@ Deploy target: **Railway** (Nixpacks), monorepo subdirectory `dashboard/`.
 | -------------- | ----------------------------------------------------------------------------- |
 | `/`            | Story: headline KPIs, HTML/CSS pipeline, what won / what didn't, gate charts   |
 | `/eda`         | Recent-data EDA: sources, Yahoo limits, sessions, SB windows (guarded `eda-*`)   |
-| `/model`       | Promoted baseline model card: config, Gate v2 checks, metric explainers      |
-| `/evaluations` | Sortable ledger of all runs, waves table, PBO/DSR/scatter charts                |
+| `/model`       | Promoted baseline model card: config, Gate v2 checks, metric explainers, W40 trading-metrics (R-space) KPI grid with tooltips |
+| `/evaluations` | Sortable ledger of all runs, waves table, PBO/DSR/scatter charts, W40 exit-cap/sizing sweep chart + causal news-features panel |
 | `/xai`         | Feature importance + SHAP charts, plain-language table, volume callout         |
 | `/live`        | Client page: symbol picker (ES/NQ/GC/SI) → `/api/live`, SVG candles + signals  |
 | `/transfer`    | Zero-shot transfer sim on out-of-pool instruments (graceful fallback)          |
@@ -30,7 +30,16 @@ Deploy target: **Railway** (Nixpacks), monorepo subdirectory `dashboard/`.
   waves: [{wave, best_pass, best_run, note}], ledger: [{run_id, wave, pass,
   net_expR, pbo, dsr, n, ece}] }`.
   `lib/metrics.ts` tries `metrics.json`, then `metrics.stub.json`, then an embedded
-  stub — the build never fails if the real file is absent.
+  stub — the build never fails if the real file is absent. W41 additions:
+  `trading_metrics_ext` / `trading_metrics_ext_calibrated` (`TradingMetricsExt`,
+  `number | null` — NaN/Inf serialized as null) feed the R-space KPI grid on `/model`.
+- `dashboard/public/data/w40.json` — W40 sweep + news data, read at request time by
+  `/evaluations` via `getW40()` (`lib/metrics.ts`); absent file → W40 sections hidden,
+  page still renders. Shape: `{ generated_at, source, pool, variants: [{ variant,
+  run_id, desc, gate_pass, gate_total, pooled_expectancy_R, pooled_ci_lower,
+  pooled_ci_upper, n_trades, unit_cum_R_net, sized_cum_R_net, ece, pbo, dsr,
+  failed_checks[] }], verdict, news_features: [{ column, meaning }],
+  news_leakage_contract: string[] }`. Rendered by `components/SweepChart.tsx`.
 - `dashboard/public/data/transfer.json` — read at request time by `/transfer`
   (`lib/transfer.ts`), same fallback chain (`transfer.json` → `transfer.stub.json` →
   embedded "analysis in progress" stub). Shape:
