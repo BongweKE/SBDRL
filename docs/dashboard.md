@@ -13,8 +13,8 @@ project: data story, EDA, promoted model card + gate, full evaluation ledger, XA
 |---|---|
 | `/` | Headline KPIs, raw-data → advisor pipeline, what won / what didn't |
 | `/eda` | Data sources + Yahoo limits, recent-1m EDA charts (SB windows shaded) |
-| `/model` | Promoted baseline model card, 21 gate checks (18/21), metric explainers, reliability/cost-sweep/equity/per-kz charts |
-| `/evaluations` | Sortable 59-run ledger, gate-pass-per-wave, PBO/DSR, WFO/Holm explainer |
+| `/model` | Promoted baseline model card, 21 gate checks (18/21), **trading-metrics (R-space) KPI grid with plain-language tooltips** (W41), metric explainers, reliability/cost-sweep/equity/per-kz charts |
+| `/evaluations` | Sortable run ledger, gate-pass-per-wave, PBO/DSR, WFO/Holm explainer, **W40 exit-cap/sizing sweep chart + causal news-features panel** (W41) |
 | `/xai` | Feature importance + SHAP beeswarm, "why volume matters" callout |
 | `/live` | Symbol picker → `/api/live` → Modal endpoint; SVG candles + tier-A markers + signals table |
 | `/transfer` | Zero-shot US30USD/GC: $10k sim at 1%/0.5% risk, per-year/month/week, dow/month/week-of-month seasonality |
@@ -56,23 +56,41 @@ Spec: `docs/research/trading-metrics-spec-2026-12-19.md` (formulas, annualizatio
 pitfalls). Source of truth for the keys: `metrics.json → trading_metrics_ext`
 (emitted by `scripts/eval_gate.py --oos …` and by the eval job; a gate report embeds the
 same dict as `gate.trading_ext`). The **`/model`** page reads `metrics.json →
-`trading_metrics_ext` if present and renders the KPI grid below (missing key → section
-hidden, never zero-filled; `NaN`/`Infinity` coerced to `"—"` in `lib/metrics.ts`).
+`trading_metrics_ext` if present and renders the **"Trading metrics (R-space)"** KPI grid
+(W41, PR: feat/w41-dash-metrics): missing key → section hidden, never zero-filled; in the
+dashboard JSON `NaN`/`±Infinity` are serialized as `null` and render as `"—"`
+(`lib/metrics.ts` types them as `number | null`, `TradingMetricsExt`). A second block
+`trading_metrics_ext_calibrated` carries the same recompute for the CALIBRATED variant
+(pool-w37-5sym-shrink-mon-s15) and is shown as a one-line comparison under the grid.
 
-| KPI (JSON key) | Where it renders on `/model` | Meaning |
-|---|---|---|
-| `sharpe_per_trade` / `sharpe_annualized` | KPI grid + equity tooltip | per-trade Sharpe and event-based annualized (×√(trades_per_year)) — report BOTH |
-| `sortino_per_trade` / `sortino_annualized` | KPI grid | downside-only deviation version |
-| `calmar` / `mar` | KPI grid | annualized return / maxDD (linear-R vs compounded CAGR) |
-| `profit_factor` | KPI grid (v3 gate ≥ 1.5) | gross win / gross loss |
-| `payoff_ratio` | KPI grid | avg win / \|avg loss\| |
-| `kelly_f` / `half_kelly` | KPI grid (v3 gate > 0) | raw Kelly f\* = p − (1−p)/b and half |
-| `expectancy_R` / `win_rate` / `avg_win` / `avg_loss` | KPI grid | per-trade expectancy, hit rate, avg win/loss |
-| `cpc` | equity chart tooltip | compounded payoff Π(1+R) |
-| `max_drawdown_R` / `max_drawdown_pct_equity` | drawdown chart | peak-to-trough in R and % of compounded equity |
-| `ulcer_index` | drawdown chart | √(mean(dd_pct²)) — depth×duration of drawdowns |
-| `longest_win_streak` / `longest_loss_streak` | KPI grid | consecutive trade runs |
-| `n_trades` / `trades_per_year` / `time_in_market_frac` | KPI grid | count, annualized frequency, event-to-event exposure |
+KPIs rendered on `/model` (each with a plain-language hover tooltip — what it means for a
+trader): `expectancy_R`, `profit_factor`, `payoff_ratio`, `sharpe_annualized`,
+`sortino_annualized`, `calmar`, `kelly_f`, `max_drawdown_R`, `ulcer_index`, `win_rate`,
+`time_in_market_frac` (sub-line: JSON key + `n_trades`). The full key list stays in the
+spec; `sharpe_per_trade`/`sortino_per_trade`/`mar`/`cpc`/`max_drawdown_pct_equity`/streaks/
+`trades_per_year` remain available in the JSON (per-trade and annualized Sharpe are quoted
+together in the "Reading the grid" card).
+
+Regeneration (W41): `trading_metrics_ext` in `dashboard/public/data/metrics.json` was
+recomputed locally from the promoted runs' OOS parquets via the merged
+`scripts/eval_gate.py --oos` path (PR #86): `apply_killzone_filter(metrics,
+["SB_London"], oos_path=…)` on `runs/pool-w30-…-9bf6dd1-20261218-062000` (PRIMARY) and the
+`sbdrl-runs` volume copy of `pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115`
+(CALIBRATED), then `NaN`/`Inf → null` before writing JSON.
+
+## W40 data file — `public/data/w40.json` (W41)
+
+Written once by the W41 regeneration and read at request time by `/evaluations`
+(`getW40()` in `lib/metrics.ts`; absent file → both W40 sections hidden, page still 200).
+Contents: `variants[]` — the six PR #87 sweep runs (base, tc1230-1530, tc1100-1500,
+tc1230-1600, kelly_p, conf_kelly) with `gate_pass`/`gate_total` (gate v2 excl-SB_London,
+`--oos` recompute from the `sbdrl-runs` volume run dirs), `pooled_expectancy_R` +
+`pooled_ci_lower/upper` at the realistic-cost row, `n_trades`, `unit_cum_R_net`,
+`sized_cum_R_net`, `ece`, `pbo`, `dsr`, `failed_checks[]`; plus `verdict`,
+`news_features[]` (the 19 `news_` columns + meanings, PR #88) and
+`news_leakage_contract[]`. Rendered as a pure-CSS bar chart (`components/SweepChart.tsx`:
+gate-score bars + pooled-CI whiskers) plus a table on `/evaluations`, and the news group
+as an info panel (leakage contract + column table) on the same page.
 
 Gate profile `v3` (= v2 + these four trading checks, additive; v1/v2 unchanged) is
 rendered in the gate panel: `trading_ext.profit_factor>=1.5`, `trading_ext.calmar>=0.3`,

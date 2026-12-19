@@ -1,0 +1,232 @@
+{
+ "generated_at": "2026-12-19T14:00:00Z",
+ "title": "W40 \u2014 exit-time caps + Kelly/confidence sizing sweep (PR #87) and causal news features (PR #88)",
+ "source": "docs/research/exit-sizing-2026-12-19.md \u00a7C + docs/research/news-features-2026-12-19.md; gate v2 excl-SB_London --oos recompute from sbdrl-runs volume run dirs",
+ "pool": "5sym (ES, NAS100USD, NQ, GC, SI), shrink-mon-s15 base, label w45_slsweep_tpdol, dataset syncster-data/historical-market-data@eff0dac",
+ "variants": [
+  {
+   "variant": "base",
+   "run_id": "pool-w40-5sym-s15-base-04c2e5f-20261219-125345",
+   "desc": "No time cap (w45_slsweep_tpdol labels) \u2014 W37 champion config, byte-reproduced",
+   "gate_pass": 18,
+   "gate_total": 21,
+   "pooled_expectancy_R": 0.27815887340452133,
+   "pooled_ci_lower": 0.011861723487968013,
+   "pooled_ci_upper": 0.6819593690133409,
+   "n_trades": 277,
+   "unit_cum_R_net": 77.05000793305248,
+   "ece": 0.048667660941400015,
+   "pbo": 0.009,
+   "dsr": 0.9997937720574566,
+   "sized_cum_R_net": null,
+   "failed_checks": [
+    "n_trades>=300",
+    "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+    "per_kz_expectancy>=2/3"
+   ]
+  },
+  {
+   "variant": "tc1230-1530",
+   "run_id": "pool-w40-5sym-s15-tc1230-1530-04c2e5f-20261219-125344",
+   "desc": "Owner-rule default cap: AM exits by 12:30 NY, PM by 15:30 NY",
+   "gate_pass": 13,
+   "gate_total": 21,
+   "pooled_expectancy_R": -0.0007570889185244533,
+   "pooled_ci_lower": -0.13923379972915445,
+   "pooled_ci_upper": 0.14715730623120446,
+   "n_trades": 268,
+   "unit_cum_R_net": -0.2028998301645531,
+   "ece": 0.05877289980067015,
+   "pbo": 0.062,
+   "dsr": 0.698999853250995,
+   "sized_cum_R_net": null,
+   "failed_checks": [
+    "expectancy_R@1.0R(per-kz)>=0.05R",
+    "expectancy_ci_lower>0 @per-kz cost",
+    "n_trades>=300",
+    "per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)",
+    "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+    "per_kz_expectancy>=2/3",
+    "dsr_corrected>=0.90 & N logged",
+    "ece<=0.05"
+   ]
+  },
+  {
+   "variant": "tc1100-1500",
+   "run_id": "pool-w40-5sym-s15-tc1100-1500-04c2e5f-20261219-120204",
+   "desc": "Tight cap: AM 11:00 / PM 15:00 NY",
+   "gate_pass": 13,
+   "gate_total": 21,
+   "pooled_expectancy_R": 0.028979603482104325,
+   "pooled_ci_lower": -0.1415145239714541,
+   "pooled_ci_upper": 0.24524016163008772,
+   "n_trades": 291,
+   "unit_cum_R_net": 8.433064613292359,
+   "ece": 0.04721518412440268,
+   "pbo": 0.14,
+   "dsr": 0.8093864031118234,
+   "sized_cum_R_net": null,
+   "failed_checks": [
+    "expectancy_R@1.0R(per-kz)>=0.05R",
+    "expectancy_ci_lower>0 @per-kz cost",
+    "n_trades>=300",
+    "per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)",
+    "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+    "per_kz_expectancy>=2/3",
+    "pbo<=0.10",
+    "dsr_corrected>=0.90 & N logged"
+   ]
+  },
+  {
+   "variant": "tc1230-1600",
+   "run_id": "pool-w40-5sym-s15-tc1230-1600-04c2e5f-20261219-120202",
+   "desc": "AM 12:30 / PM 16:00 NY \u2014 only capped variant that lifts the PM point",
+   "gate_pass": 16,
+   "gate_total": 21,
+   "pooled_expectancy_R": 0.2536761164743825,
+   "pooled_ci_lower": -0.024290392946378386,
+   "pooled_ci_upper": 0.6793333449729027,
+   "n_trades": 244,
+   "unit_cum_R_net": 61.89697241974933,
+   "ece": 0.039999642369840965,
+   "pbo": 0.011,
+   "dsr": 0.9998105331957476,
+   "sized_cum_R_net": null,
+   "failed_checks": [
+    "expectancy_ci_lower>0 @per-kz cost",
+    "n_trades>=300",
+    "per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)",
+    "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+    "per_kz_expectancy>=2/3"
+   ]
+  },
+  {
+   "variant": "kelly_p",
+   "run_id": "pool-w40-5sym-s15-kelly-p-04c2e5f-20261219-130643",
+   "desc": "Half-Kelly sizing from calibrated p (base labels); gate stays unit-size",
+   "gate_pass": 18,
+   "gate_total": 21,
+   "pooled_expectancy_R": 0.27815887340452133,
+   "pooled_ci_lower": 0.011861723487968013,
+   "pooled_ci_upper": 0.6819593690133409,
+   "n_trades": 277,
+   "unit_cum_R_net": 77.05000793305248,
+   "ece": 0.048667660941400015,
+   "pbo": 0.009,
+   "dsr": 0.9997937720574566,
+   "sized_cum_R_net": 9.253024627242615,
+   "failed_checks": [
+    "n_trades>=300",
+    "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+    "per_kz_expectancy>=2/3"
+   ]
+  },
+  {
+   "variant": "conf_kelly",
+   "run_id": "pool-w40-5sym-s15-conf-kelly-04c2e5f-20261219-130645",
+   "desc": "Confidence-scaled half-Kelly size = f*/2 \u00b7 2(p\u22120.5) (base labels)",
+   "gate_pass": 18,
+   "gate_total": 21,
+   "pooled_expectancy_R": 0.27815887340452133,
+   "pooled_ci_lower": 0.011861723487968013,
+   "pooled_ci_upper": 0.6819593690133409,
+   "n_trades": 277,
+   "unit_cum_R_net": 77.05000793305248,
+   "ece": 0.048667660941400015,
+   "pbo": 0.009,
+   "dsr": 0.9997937720574566,
+   "sized_cum_R_net": 4.9482053919429,
+   "failed_checks": [
+    "n_trades>=300",
+    "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+    "per_kz_expectancy>=2/3"
+   ]
+  }
+ ],
+ "verdict": "The uncapped base remains the promoted config (18/21, pooled +0.278R CI +0.012). The owner-rule cap 12:30/15:30 HURTS (13/21, pooled \u2248 0, PM \u22120.218R, ECE 0.0588 FAIL, DSR 0.699 FAIL) \u2014 truncating PM trades at 15:30 cuts winners that materialize 15:00\u201315:30+ and realizes losses at the cap. PM cap 16:00 is the only capped variant that helps the PM point (+0.391R) but the pooled CI flips negative (16/21). kelly_p/conf_kelly shrink rather than add (val payoff b\u22480.557 < 1): sized cum_R +9.3R / +4.9R vs unit +77.1R at realistic cost; revisit only with per-event b from distance-to-TP/DoL.",
+ "news_features": [
+  {
+   "column": "news_minutes_to_next_event",
+   "meaning": "minutes to next scheduled event (public schedule only; capped at 10080 = 7 d)"
+  },
+  {
+   "column": "news_minutes_since_last_event",
+   "meaning": "minutes since last visible event (5-min embargo after event time; capped at 10080)"
+  },
+  {
+   "column": "news_event_in_killzone",
+   "meaning": "next scheduled event falls inside a Silver Bullet killzone (NY)"
+  },
+  {
+   "column": "news_ev_fomc",
+   "meaning": "visible FOMC event within last 24 h"
+  },
+  {
+   "column": "news_ev_cpi",
+   "meaning": "visible CPI event within last 24 h"
+  },
+  {
+   "column": "news_ev_ppi",
+   "meaning": "visible PPI event within last 24 h"
+  },
+  {
+   "column": "news_ev_nfp",
+   "meaning": "visible NFP event within last 24 h"
+  },
+  {
+   "column": "news_ev_gdp",
+   "meaning": "visible GDP event within last 24 h"
+  },
+  {
+   "column": "news_ev_pce",
+   "meaning": "visible PCE event within last 24 h"
+  },
+  {
+   "column": "news_ev_retail_sales",
+   "meaning": "visible retail-sales event within last 24 h"
+  },
+  {
+   "column": "news_ev_ism",
+   "meaning": "visible ISM event within last 24 h"
+  },
+  {
+   "column": "news_ev_other",
+   "meaning": "visible other event within last 24 h"
+  },
+  {
+   "column": "news_n_events_last_4h",
+   "meaning": "count of visible events in (t\u22124h, t]"
+  },
+  {
+   "column": "news_high_impact_within_2h",
+   "meaning": "visible high-impact event with t \u2212 event \u2264 120 min"
+  },
+  {
+   "column": "news_headline_count_last_1h",
+   "meaning": "market-relevant headlines (ashraq) with effective_time in (t\u22121h, t]"
+  },
+  {
+   "column": "news_headline_count_last_4h",
+   "meaning": "same over (t\u22124h, t]"
+  },
+  {
+   "column": "news_headline_sentiment_last_1h",
+   "meaning": "lexicon mean sentiment of those headlines, 0 if empty"
+  },
+  {
+   "column": "news_headline_sentiment_last_4h",
+   "meaning": "same over (t\u22124h, t]"
+  },
+  {
+   "column": "news_fomc_day",
+   "meaning": "bar's NY date is a FOMC statement day (static 2021\u20132023 calendar) or visible FOMC event in last 24 h"
+  }
+ ],
+ "news_leakage_contract": [
+  "Occurrence features: an event is visible at bar t only if event_time + 5 min embargo \u2264 t \u2014 an event at 10:00 never flags the 09:59 bar (tested).",
+  "Headline flow: ashraq timestamps are day-granular, so effective_time = date + 24 h \u2014 a headline dated D is only usable from D+1 00:00 UTC. No intraday publication-time leakage is possible.",
+  "Schedule features (minutes-to-next-event, event-in-killzone) use only the public event schedule \u2014 times known ex-ante; schedule knowledge is not outcome leakage.",
+  "All outputs are finite (caps/zeros, no NaN): no next event within 7 d \u2192 capped horizon; empty headline window \u2192 sentiment 0, count 0.",
+  "Ablation: --extra-drop-cols news_ drops the whole 19-column group."
+ ]
+}

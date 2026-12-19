@@ -1,7 +1,8 @@
 import Chart from '@/components/Chart';
 import LedgerTable from '@/components/LedgerTable';
-import { getMetrics, ledger, waves, gateScore } from '@/lib/metrics';
-import { fmtDate } from '@/lib/format';
+import SweepChart from '@/components/SweepChart';
+import { getMetrics, getW40, ledger, waves, gateScore } from '@/lib/metrics';
+import { fmtDate, fmtNum, fmtR, fmtSigned } from '@/lib/format';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -11,6 +12,7 @@ export default function EvaluationsPage() {
   const rows = ledger(m);
   const w = waves(m);
   const gate = gateScore(m);
+  const w40 = getW40();
 
   return (
     <div className="page">
@@ -85,6 +87,109 @@ export default function EvaluationsPage() {
           </div>
         </section>
 
+        {w40 && w40.variants && w40.variants.length > 0 && (
+          <section className="section">
+            <h2>W40 — exit-time caps &amp; sizing sweep</h2>
+            <p className="lede" style={{ marginBottom: '1rem' }}>
+              Six variants of the W37 champion 5-symbol pool (gate v2, excl. London, OOS recompute). The owner-rule
+              PM cap (15:30 NY) was tested as a label variant — it does <em>not</em> beat the uncapped base.
+            </p>
+            <SweepChart variants={w40.variants} />
+            <div className="table-wrap" style={{ marginTop: '1rem' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Variant</th>
+                    <th>Run</th>
+                    <th>Gate</th>
+                    <th>Pooled exp (CI)</th>
+                    <th>n</th>
+                    <th>ECE</th>
+                    <th>PBO</th>
+                    <th>DSR</th>
+                    <th>cum_R net (unit → sized)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {w40.variants.map((v) => (
+                    <tr key={v.variant}>
+                      <td>
+                        <code>{v.variant}</code>
+                        <div className="muted small">{v.desc}</div>
+                      </td>
+                      <td>
+                        <code className="small">{v.run_id ?? '—'}</code>
+                      </td>
+                      <td>
+                        <span className={`chip ${v.gate_pass === v.gate_total ? 'chip-pass' : (v.gate_pass ?? 0) >= 16 ? 'chip-neutral' : 'chip-fail'}`}>
+                          {v.gate_pass}/{v.gate_total}
+                        </span>
+                      </td>
+                      <td className="num">
+                        {fmtSigned(v.pooled_expectancy_R, 3)} [{fmtSigned(v.pooled_ci_lower, 3)},{' '}
+                        {fmtSigned(v.pooled_ci_upper, 3)}]
+                      </td>
+                      <td className="num">{v.n_trades ?? '—'}</td>
+                      <td className="num">{fmtNum(v.ece, 4)}</td>
+                      <td className="num">{fmtNum(v.pbo, 3)}</td>
+                      <td className="num">{fmtNum(v.dsr, 4)}</td>
+                      <td className="num">
+                        {fmtR(v.unit_cum_R_net ?? undefined)}
+                        {v.sized_cum_R_net != null && <> → {fmtR(v.sized_cum_R_net)}</>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {w40.verdict && <p className="muted small" style={{ marginTop: '0.75rem' }}>{w40.verdict}</p>}
+            <p className="muted small">
+              Source: <code>public/data/w40.json</code> — {w40.source}. Failed checks per variant are in the JSON
+              (<code>failed_checks</code>).
+            </p>
+          </section>
+        )}
+
+        {w40 && w40.news_features && w40.news_features.length > 0 && (
+          <section className="section">
+            <h2>W40 — causal news features (19 columns)</h2>
+            <p className="lede" style={{ marginBottom: '1rem' }}>
+              New <code>news_</code> feature group (PR #88, spec{' '}
+              <code>docs/research/news-features-2026-12-19.md</code>): calendar events from <code>h0d4r1/SPX</code>{' '}
+              news.csv + a static FOMC calendar, and market-relevant headline flow from ashraq/financial-news with a
+              deterministic lexicon sentiment. Ablate the whole group with <code>--extra-drop-cols news_</code>.
+            </p>
+            <div className="card">
+              <h3>Leakage contract</h3>
+              <ul className="tight">
+                {(w40.news_leakage_contract ?? []).map((c, i) => (
+                  <li key={i}>{c}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="table-wrap" style={{ marginTop: '1rem' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Column</th>
+                    <th>Meaning</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {w40.news_features.map((f) => (
+                    <tr key={f.column}>
+                      <td>
+                        <code>{f.column}</code>
+                      </td>
+                      <td className="muted">{f.meaning ?? ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
         <section className="section">
           <h2>Across the search</h2>
           <div className="chart-grid">
@@ -96,7 +201,10 @@ export default function EvaluationsPage() {
           </div>
         </section>
 
-        <p className="provenance">Metrics generated {fmtDate(m.generated_at)} · {rows.length} ledger rows.</p>
+        <p className="provenance">
+          Metrics generated {fmtDate(m.generated_at)} · {rows.length} ledger rows
+          {w40 && <> · W40 sweep/news data {fmtDate(w40.generated_at)} from <code>public/data/w40.json</code></>}
+        </p>
       </div>
     </div>
   );

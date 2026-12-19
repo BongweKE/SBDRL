@@ -72,6 +72,45 @@ export interface XaiFeature {
   [k: string]: unknown;
 }
 
+/**
+ * W40 extended trading metrics — `trading_metrics_ext` in metrics.json, emitted
+ * by `scripts/eval_gate.py --oos` (PR #86, `sbdrl.eval.metrics.trading_metrics_ext`).
+ * All values are on the per-trade R series of acted OOS events (excl. SB_London);
+ * NaN/±Infinity are serialized as null and render as '—'.
+ */
+export interface TradingMetricsExt {
+  n?: number | null;
+  n_trades?: number | null;
+  cum_R?: number | null;
+  expectancy_R?: number | null;
+  win_rate?: number | null;
+  avg_win?: number | null;
+  avg_loss?: number | null;
+  payoff_ratio?: number | null;
+  profit_factor?: number | null;
+  sharpe_per_trade?: number | null;
+  sharpe_annualized?: number | null;
+  sortino_per_trade?: number | null;
+  sortino_annualized?: number | null;
+  kelly_f?: number | null;
+  half_kelly?: number | null;
+  max_drawdown_R?: number | null;
+  max_drawdown_pct_equity?: number | null;
+  ulcer_index?: number | null;
+  calmar?: number | null;
+  mar?: number | null;
+  cpc?: number | null;
+  longest_win_streak?: number | null;
+  longest_loss_streak?: number | null;
+  n_days?: number | null;
+  years_span?: number | null;
+  events_per_day?: number | null;
+  trades_per_day?: number | null;
+  trades_per_year?: number | null;
+  time_in_market_frac?: number | null;
+  [k: string]: unknown;
+}
+
 export interface Metrics {
   generated_at?: string;
   baseline?: Baseline;
@@ -79,6 +118,48 @@ export interface Metrics {
   waves?: WaveRow[];
   ledger?: LedgerRow[];
   xai?: { top_features?: XaiFeature[]; [k: string]: unknown };
+  /** W40 (PR #86): extended trading metrics of the promoted PRIMARY run. */
+  trading_metrics_ext?: TradingMetricsExt;
+  /** W40: same recompute for the CALIBRATED variant (pool-w37-5sym-shrink-mon-s15). */
+  trading_metrics_ext_calibrated?: TradingMetricsExt;
+  [k: string]: unknown;
+}
+
+/** One W40 exit-cap / sizing variant row (dashboard/public/data/w40.json). */
+export interface W40Variant {
+  variant: string;
+  run_id?: string;
+  desc?: string;
+  gate_pass?: number;
+  gate_total?: number;
+  pooled_expectancy_R?: number | null;
+  pooled_ci_lower?: number | null;
+  pooled_ci_upper?: number | null;
+  n_trades?: number | null;
+  unit_cum_R_net?: number | null;
+  sized_cum_R_net?: number | null;
+  ece?: number | null;
+  pbo?: number | null;
+  dsr?: number | null;
+  failed_checks?: string[];
+  [k: string]: unknown;
+}
+
+export interface W40NewsFeature {
+  column: string;
+  meaning?: string;
+  [k: string]: unknown;
+}
+
+export interface W40 {
+  generated_at?: string;
+  title?: string;
+  source?: string;
+  pool?: string;
+  variants?: W40Variant[];
+  verdict?: string;
+  news_features?: W40NewsFeature[];
+  news_leakage_contract?: string[];
   [k: string]: unknown;
 }
 
@@ -178,11 +259,11 @@ export const STUB: Metrics = {
   },
 };
 
-function readJsonIfExists(file: string): Metrics | null {
+function readJsonIfExists<T>(file: string): T | null {
   try {
     const p = path.join(process.cwd(), 'public', 'data', file);
     if (!fs.existsSync(p)) return null;
-    return JSON.parse(fs.readFileSync(p, 'utf8')) as Metrics;
+    return JSON.parse(fs.readFileSync(p, 'utf8')) as T;
   } catch {
     return null;
   }
@@ -193,7 +274,16 @@ function readJsonIfExists(file: string): Metrics | null {
  * committed stub public/data/metrics.stub.json, then the embedded STUB.
  */
 export function getMetrics(): Metrics {
-  return readJsonIfExists('metrics.json') ?? readJsonIfExists('metrics.stub.json') ?? STUB;
+  return readJsonIfExists<Metrics>('metrics.json') ?? readJsonIfExists<Metrics>('metrics.stub.json') ?? STUB;
+}
+
+/**
+ * W40 data (public/data/w40.json — exit-cap/sizing sweep + news features).
+ * Returns null when the file is absent so pages can hide the section instead
+ * of failing the build (same guard pattern as metrics.json).
+ */
+export function getW40(): W40 | null {
+  return readJsonIfExists<W40>('w40.json');
 }
 
 /** Baseline key metrics with safe fallbacks. */
@@ -247,4 +337,14 @@ export function topFeatures(m: Metrics = getMetrics()): XaiFeature[] {
 
 export function baselineConfig(m: Metrics = getMetrics()): Record<string, string> {
   return m.baseline?.config ?? STUB.baseline?.config ?? {};
+}
+
+/** W40 extended trading metrics of the promoted PRIMARY run (null if absent). */
+export function tradingExt(m: Metrics = getMetrics()): TradingMetricsExt | null {
+  return m.trading_metrics_ext ?? null;
+}
+
+/** W40 extended trading metrics of the CALIBRATED variant (null if absent). */
+export function tradingExtCalibrated(m: Metrics = getMetrics()): TradingMetricsExt | null {
+  return m.trading_metrics_ext_calibrated ?? null;
 }
