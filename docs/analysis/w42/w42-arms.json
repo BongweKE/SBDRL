@@ -1,0 +1,134 @@
+{
+  "wave": "W42",
+  "date_utc": "2026-12-19",
+  "branch": "feat/w42-runs",
+  "main_sha": "0594a72",
+  "question": "Attack the two root causes of the 18/21 ceiling on the NEWS-ONLY feature set (drop ote_/sess_): (a) n_trades 277<300, (b) PM ci_lo<0 (power wall, n_PM=30). Gate every arm with BOTH v2 and v3 profiles (excl-London --oos N=95).",
+  "setup": {
+    "feature_set": "news-only: --extra-drop-cols htf_,ote_,sess_ (127 of 239 pool cols on the 5sym pool; W41 A3 cell)",
+    "features_5sym": "features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet (239 cols: news_=19, ote_=12, sess_=31, 0 NaN in new groups) + labels_pool_..._v2.parquet (2531 events) on sbdrl-data/processed",
+    "pool_4sym": "modal run modal_app/app.py --job features-pool --dataset syncster-data/historical-market-data --symbols ES,NAS100USD,NQ,GC --label-suffix w45_slsweep_tpdol_v2 -> features_pool_ES-NAS100USD-NQ-GC_w45_slsweep_tpdol_v2.parquet",
+    "pool_3sym": "same with --symbols ES,NQ,NAS100USD -> features_pool_ES-NQ-NAS100USD_w45_slsweep_tpdol_v2.parquet",
+    "pool_summary_note": "features-pool rewrites /runs/features_label_summary_POOL.json with its own symbol set; arms run 5sym->4sym->3sym with eval immediately after each pool build; 5sym pool rebuilt at the end to restore the canonical 5sym POOL summary (verified)",
+    "base_config": "--symbol POOL --dataset syncster-data/historical-market-data --gpu L40S --train-days 365 --step-days 15 --val-folds 8 --min-train-events 30 --alpha-margin 0.12 --cal-method shrink --cal-mondrian --extra-drop-cols htf_,ote_,sess_ (eval: --job eval --run-id <id> --matrix-size 95 --symbol POOL); 223 WFO folds/arm; ~6-10 min/arm L40S; copied from runs/pool-w41-5sym-s15-a4dropall-f427791-20261219-144258-config.json",
+    "sha_note": "B1/B2/B3/B5 at 0594a72; B4 run_id carries 2eeff2f (concurrent feat/gate-v4 commit landed in the shared worktree mid-wave; touches only scripts/eval_gate.py+tests+docs, v1/v2/v3 byte-identical, no src//modal_app changes -> all runs on identical pipeline code; gates run at 0594a72 as W41)"
+  },
+  "arms": {
+    "b1_ma15": {
+      "run_id": "pool-w42-5sym-b1ma15-0594a72-20261219-151708",
+      "lever": "news-only 5sym, min-act-rate 0.15 (density attempt)",
+      "extra_drop_cols": ["htf_", "ote_", "sess_"], "n_features": 127, "min_act_rate": 0.15, "val_folds": 8,
+      "gate_v2": "18/21", "gate_v3": "22/25",
+      "pooled_exp_R": 0.27466322072124083, "pooled_ci_lo": 0.003887433025840353,
+      "AM_exp": 0.3164425855476318, "AM_ci_lo": 0.038473676509736654,
+      "PM_exp": -0.046911284306132575, "PM_ci_lo": -0.6744895877458603,
+      "n_excl_london": 287, "n_AM": 254, "n_PM": 33,
+      "ece": 0.04395321401476644, "pbo": 0.008, "dsr_corrected": 0.9997346751930688, "breakeven_R": 3.5046312997858045,
+      "pooled_pr_auc": 0.6603588219267608, "pr_auc_ci": [0.6194909826909369, 0.6997868159002266],
+      "trading_ext": {"profit_factor": 2.750815518489035, "calmar": 27.6866138332017, "sortino_annualized": 16.004205970046794, "kelly_f": 0.49066162039440686, "all_4_pass": true},
+      "fails_v2": ["n_trades>=300", "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)", "per_kz_expectancy>=2/3"],
+      "tuning": {"alpha": 0.2, "p_thresh": 0.5, "constraints_met": false, "alpha_eff_per_kz": 0.08},
+      "note": "byte-identical to W41 A3 (news-only, min-act 0.20) on every gate line — the min-act floor is non-binding downward as well: acted density is set by the margin-shifted coverage band [0.97,1.0], not the act floor"
+    },
+    "b2_ma10": {
+      "run_id": "pool-w42-5sym-b2ma10-0594a72-20261219-151712",
+      "lever": "news-only 5sym, min-act-rate 0.10",
+      "extra_drop_cols": ["htf_", "ote_", "sess_"], "n_features": 127, "min_act_rate": 0.1, "val_folds": 8,
+      "gate_v2": "18/21", "gate_v3": "22/25",
+      "pooled_exp_R": 0.27466322072124083, "pooled_ci_lo": 0.003887433025840353,
+      "AM_exp": 0.3164425855476318, "AM_ci_lo": 0.038473676509736654,
+      "PM_exp": -0.046911284306132575, "PM_ci_lo": -0.6744895877458603,
+      "n_excl_london": 287, "n_AM": 254, "n_PM": 33,
+      "ece": 0.04395321401476644, "pbo": 0.008, "dsr_corrected": 0.9997346751930688, "breakeven_R": 3.5046312997858045,
+      "pooled_pr_auc": 0.6603588219267608, "pr_auc_ci": [0.6194909826909369, 0.6997868159002266],
+      "trading_ext": {"profit_factor": 2.750815518489035, "calmar": 27.6866138332017, "sortino_annualized": 16.004205970046794, "kelly_f": 0.49066162039440686, "all_4_pass": true},
+      "fails_v2": ["n_trades>=300", "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)", "per_kz_expectancy>=2/3"],
+      "tuning": {"alpha": 0.2, "p_thresh": 0.5, "constraints_met": false, "alpha_eff_per_kz": 0.08},
+      "note": "byte-identical to B1 and W41 A3 — min-act 0.10 also non-binding"
+    },
+    "b3_4sym_drop_si": {
+      "run_id": "pool-w42-4sym-b3ma20-0594a72-20261219-154305",
+      "lever": "news-only on the 4sym pool (drop SI, the 3.6-5R/kz highest-cost symbol)",
+      "features_file": "features_pool_ES-NAS100USD-NQ-GC_w45_slsweep_tpdol_v2.parquet",
+      "extra_drop_cols": ["htf_", "ote_", "sess_"], "n_features": 126, "min_act_rate": 0.2, "val_folds": 8,
+      "gate_v2": "18/21", "gate_v3": "22/25",
+      "pooled_exp_R": 0.3038, "pooled_ci_lo": 0.0131,
+      "AM_exp": 0.3596959371992895, "AM_ci_lo": 0.06238481784980725,
+      "PM_exp": -0.41632910408898716, "PM_ci_lo": -0.9798703762447174,
+      "n_excl_london": 250, "n_AM": 232, "n_PM": 18,
+      "ece": 0.0463, "pbo": 0.035, "dsr_corrected": 0.9942, "breakeven_R": 5.885,
+      "pooled_pr_auc": 0.6550, "pr_auc_ci": [0.6182, 0.6931],
+      "trading_ext": {"profit_factor": 2.5000830835138124, "calmar": 29.912273193482278, "sortino_annualized": 14.26448316323858, "kelly_f": 0.44687182485288063, "all_4_pass": true},
+      "fails_v2": ["n_trades>=300", "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)", "per_kz_expectancy>=2/3"],
+      "tuning": {"alpha": 0.2, "p_thresh": 0.5, "constraints_met": false, "alpha_eff_per_kz": 0.08},
+      "per_symbol_acted": {"ES": 96, "GC": 2, "NAS100USD": 70, "NQ": 82},
+      "note": "dropping SI raises pooled/AM ci_lo and breakeven but n falls 287->250 and PM n collapses 33->18 with a MORE negative PM point: the PM blocker is event-count power, not SI cost"
+    },
+    "b4_3sym_es_nq_nas": {
+      "run_id": "pool-w42-3sym-b4ma20-2eeff2f-20261219-155327",
+      "lever": "news-only on the 3sym pool ES,NQ,NAS100USD (the PRIMARY promoted pool)",
+      "features_file": "features_pool_ES-NQ-NAS100USD_w45_slsweep_tpdol_v2.parquet",
+      "extra_drop_cols": ["htf_", "ote_", "sess_"], "n_features": 125, "min_act_rate": 0.2, "val_folds": 8,
+      "gate_v2": "18/21", "gate_v3": "22/25",
+      "pooled_exp_R": 0.3189690083793837, "pooled_ci_lo": 0.022556880259333736,
+      "AM_exp": 0.3695791079235106, "AM_ci_lo": 0.06077082284750374,
+      "PM_exp": -0.3657558678058644, "PM_ci_lo": -0.9761867834718583,
+      "n_excl_london": 247, "n_AM": 230, "n_PM": 17,
+      "ece": 0.04994901999901082, "pbo": 0.051, "dsr_corrected": 0.9903372482104505, "breakeven_R": 6.220656431265539,
+      "pooled_pr_auc": 0.6544, "pr_auc_ci": [0.6146, 0.6938],
+      "trading_ext": {"profit_factor": 2.5911258525770733, "calmar": 30.139174118017557, "sortino_annualized": 14.968427134084996, "kelly_f": 0.4611982822225098, "all_4_pass": true},
+      "fails_v2": ["n_trades>=300", "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)", "per_kz_expectancy>=2/3"],
+      "tuning": {"alpha": 0.2, "p_thresh": 0.5, "constraints_met": false, "alpha_eff_per_kz": 0.08},
+      "per_symbol_acted": {"ES": 94, "NAS100USD": 69, "NQ": 84},
+      "note": "strongest 18/21 arm of the wave on pooled ci_lo (+0.0226), AM ci_lo (+0.0608), breakeven 6.22R, calmar 30.1 — but n 247<277 and PM ci_lo -0.976 (n_PM=17), so not promotable under current v2; best candidate if the n>=300 gate is ever relaxed"
+    },
+    "b5_vf12": {
+      "run_id": "pool-w42-5sym-b5vf12-0594a72-20261219-151711",
+      "lever": "news-only 5sym, val-folds 8->12 (density; s15->s20 rejected a priori: fewer folds = fewer trades)",
+      "extra_drop_cols": ["htf_", "ote_", "sess_"], "n_features": 127, "min_act_rate": 0.2, "val_folds": 12,
+      "gate_v2": "15/21", "gate_v3": "19/25",
+      "pooled_exp_R": 0.12490683507035967, "pooled_ci_lo": -0.11749744899093803,
+      "AM_exp": 0.17082897911484055, "AM_ci_lo": -0.09529910019799384,
+      "PM_exp": -0.25108071929382775, "PM_ci_lo": -0.7100174226311629,
+      "n_excl_london": 294, "n_AM": 262, "n_PM": 32,
+      "ece": 0.051004224289376364, "pbo": 0.038, "dsr_corrected": 0.9962258138120338, "breakeven_R": 2.048444527447881,
+      "pooled_pr_auc": 0.6663, "pr_auc_ci": [0.6274, 0.7044],
+      "trading_ext": {"profit_factor": 1.9828549402371065, "calmar": 10.833121591019884, "sortino_annualized": 9.645715355653664, "kelly_f": 0.366446683409703, "all_4_pass": true},
+      "fails_v2": ["expectancy_ci_lower>0 @per-kz cost", "n_trades>=300", "per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)", "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)", "per_kz_expectancy>=2/3", "ece<=0.05"],
+      "tuning": {"alpha": 0.2, "p_thresh": 0.5, "constraints_met": false, "alpha_eff_per_kz": 0.08},
+      "note": "closest n to 300 (294) but pooled ci_lo flips negative and ECE breaks: REJECTED"
+    },
+    "b6_pm_conformal_alpha_0.15": {
+      "status": "SKIPPED — not expressible via the Modal CLI",
+      "detail": "entrypoint exposes only --alpha-margin (float), --cal-mondrian/--mondrian-pthresh/--per-kz-models (bools), --adaptive-conformal (bool); no --conformal-alpha/--alpha-grid and alpha_margin rejects a per-kz dict. A per-kz PM alpha override would need a src//modal_app change (out of scope for a runs-only wave). Recorded as the top diagnostic gap for the next code wave."
+    }
+  },
+  "references": {
+    "champion_w37_s15": {
+      "run_id": "pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115",
+      "gate_v2": "18/21", "gate_v3": "22/25",
+      "pooled_exp_R": 0.278, "pooled_ci_lo": 0.012, "AM_exp": 0.304, "AM_ci_lo": 0.014,
+      "PM_exp": 0.069, "PM_ci_lo": -0.612, "n_excl_london": 277, "n_AM": 247, "n_PM": 30,
+      "ece": 0.0487, "pbo": 0.009, "dsr_corrected": 0.9998, "breakeven_R": 3.48
+    },
+    "w41_a3_news_only_ma020": {
+      "run_id": "pool-w41-5sym-s15-a3dropotesess-f427791-20261219-144257",
+      "gate_v2": "18/21", "gate_v3": "22/25",
+      "pooled_exp_R": 0.27466322072124083, "pooled_ci_lo": 0.003887433025840353,
+      "AM_exp": 0.3164425855476318, "AM_ci_lo": 0.038473676509736654,
+      "PM_exp": -0.046911284306132575, "PM_ci_lo": -0.6744895877458603,
+      "n_excl_london": 287, "n_AM": 254, "n_PM": 33,
+      "ece": 0.04395321401476644, "pbo": 0.008, "dsr_corrected": 0.9997346751930688, "breakeven_R": 3.5046312997858045
+    }
+  },
+  "gate_command": "python scripts/eval_gate.py runs/<run_id>-metrics.json --profile {v2|v3} --exclude-killzones SB_London --oos runs/<run_id>-oos.parquet",
+  "verdicts": {
+    "root_cause_a_n_trades": "NOT SOLVED. No arm reached n>=300 with pooled ci_lo>0. Best n = B5 vf12 at 294 (still FAIL, and it breaks pooled ci_lo -0.118 + ECE 0.0510, 15/21). B1/B2 (min-act 0.15/0.10) are byte-identical to W41 A3 at n=287: the min-act floor is non-binding in both directions on news-only (selected rule alpha=0.2/p_thresh=0.5, constraints_met=False); density is set by the margin-shifted coverage band [0.97,1.0]. Symbol subsets reduce n (B3 250, B4 247).",
+    "root_cause_b_pm_ci_lo": "NOT SOLVED. No arm got PM ci_lo above -0.3 (target): B1/B2 -0.674 (n_PM=33), B5 -0.710 (32), B3 -0.980 (n_PM=18), B4 -0.976 (n_PM=17). Dropping SI removed the high-cost symbol but collapsed PM n 33->18 and made the PM point more negative: the PM blocker is event-count power, not per-symbol cost. B4 has the least-negative PM point (-0.366) but ci_lo -0.976 at n_PM=17. Real levers: more PM events (longer history / more symbols / denser PM acting via per-kz alpha = the B6 code change), not cost trimming.",
+    "symbol_subsets": "B3/B4 raise per-trade quality (pooled ci_lo +0.013/+0.023 vs champion +0.012; AM ci_lo +0.062/+0.061 vs +0.014; breakeven 5.89R/6.22R vs 3.48R) but shrink n (250/247) and worsen PM ci_lo. SI/GC contribute only 2-5 acted trades each on the 5sym arms.",
+    "b5_vf12": "REJECTED (15/21): n=294 closest to 300 but pooled ci_lo -0.118 FAIL, AM ci_lo -0.095 FAIL, ECE 0.0510 FAIL.",
+    "v3_trading_ext": "All 4 additive checks PASS on all 5 arms (PF 1.98-2.75, calmar 10.8-30.1, sortino 9.6-16.0, kelly_f 0.37-0.49); v3 scores 22/25 (B5 19/25); every v3 fail is a carried-over v2 fail.",
+    "promotion": "NOTHING PROMOTED: no arm keeps 18/21 v2 AND improves on the failing checks (n>=300 / PM ci / >=2/3 all still fail everywhere). evals/baseline.json untouched; champion remains pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115. Best candidate if the n>=300 gate is ever relaxed: B4 (3sym ES,NQ,NAS100USD) — strongest 18/21 arm on pooled ci_lo +0.0226, AM ci_lo +0.0608, breakeven 6.22R — but it worsens n (247) and PM ci_lo, so under current v2 policy it stays behind the champion.",
+    "b6_gap": "Per-kz (PM) conformal alpha is a CODE change, not a flag: no --conformal-alpha/--alpha-grid in the Modal entrypoint and alpha_margin is float-only. Top diagnostic candidate for the next code wave (wider PM sets -> more PM acts -> more PM power)."
+  }
+}
