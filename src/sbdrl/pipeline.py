@@ -37,14 +37,19 @@ gone: both default to `Config().confluence.window` (ROUND5 P0-5).
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pandas as pd
 
 from sbdrl.config import Config, Paths, apply_env_overrides
 from sbdrl.data.loaders import ingest_symbol, load_cached
-from sbdrl.data.news import add_news_flags, load_news_events
+from sbdrl.data.news import (
+    add_news_flags,
+    load_cached_news_events,
+    load_cached_news_headlines,
+    load_news_events,
+)
 from sbdrl.data.sessions import add_killzone_flags, add_session_flags, add_time_features
 from sbdrl.eval.costs import cost_model_per_killzone
 from sbdrl.features.htf import add_htf_ref_features
@@ -59,6 +64,7 @@ from sbdrl.features.ict import (
 )
 from sbdrl.features.ict_ext import add_dol_map, add_week5_layer
 from sbdrl.features.microstructure import add_microstructure_features
+from sbdrl.features.news import add_news_features
 from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context, add_overnight_features
 from sbdrl.labels import (
     VariantSpec,
@@ -83,10 +89,13 @@ def build_features(
 ) -> pd.DataFrame:
     """Full feature matrix on closed bars only (no lookahead — see ADR-0009 / tests).
 
-    ``news_events=None`` loads news.csv from HF; pass an empty frame to skip (tests,
-    offline runs). News flags are currently constant-0 on all confluence events (all
-    events stamped 08:30 NY, never overlapping a killzone) — documented in docs/features.md,
-    scheduling fix is a later task (ROUND5 P0-6).
+    ``news_events=None`` loads the calendar events: first the processed parquet written by
+    ``--job ingest-news`` (``load_cached_news_events``), else news.csv straight from HF; pass an
+    empty frame to skip (tests, offline runs). Headline flow (``news_headlines.parquet``) is
+    read from the processed cache when present, else the headline features are well-defined
+    zeros. The W40 ``news_`` group (features/news.py, FEATURE_GROUPS["news_"]) is strictly
+    causal except the two schedule features (public event schedule only) — ablate the whole
+    group train-side with ``--extra-drop-cols news_``.
     """
     df = add_time_features(add_session_flags(add_killzone_flags(df)))
     df = add_microstructure_features(
@@ -94,10 +103,18 @@ def build_features(
     )
     if news_events is None:
         try:
-            news_events = load_news_events(cfg.data, cfg.paths)
+            news_events = load_cached_news_events(cfg.paths)
+            if news_events is None:
+                news_events = load_news_events(cfg.data, cfg.paths)
         except Exception:
             news_events = pd.DataFrame(columns=["news"])
     df = add_news_flags(df, news_events, cfg.features.news_before_min, cfg.features.news_after_min)
+    # W40: killzone-aware causal news feature group ('news_' prefix — see features/news.py)
+    try:
+        headlines = load_cached_news_headlines(cfg.paths)
+    except Exception:
+        headlines = None
+    df = add_news_features(df, news_events, headlines=headlines)
     df = pd.concat([df, detect_fvg(df)], axis=1)
     swings = detect_swings(df, cfg.features.swing_n)  # causal: pivots shifted by swing_n
     df = pd.concat(
@@ -256,6 +273,10 @@ def run_features_and_labels(
     """
     paths.ensure()
     cfg = apply_env_overrides(cfg)
+    # W40: make cfg.paths the actual run paths (Modal: /data/...) so build_features reads the
+    # ingest-news processed parquets (news_events.parquet / news_headlines.parquet) from the
+    # same volume the ingest job wrote.
+    cfg = replace(cfg, paths=paths)
     df = load_ohlcv(cfg, paths)
     feats = build_features(df, cfg)
     feats.to_parquet(out_features)
