@@ -28,6 +28,7 @@ from sbdrl.eval.metrics import (
     pbo_from_returns,
     sharpe_per_obs,
     trading_metrics,
+    trading_metrics_ext,
     trading_metrics_R,
     trading_metrics_returns,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "block_bootstrap_stat_ci",
     "expectancy_ci_by_day",
     "trading_metrics",
+    "trading_metrics_ext",
     "trading_metrics_R",
     "trading_metrics_returns",
     "deflated_sharpe",

@@ -34,6 +34,16 @@ docs/council/ROUND5_COUNCIL.md P1; ADR-0007 amendment 2026-03-30). Checks
   - positive_year_fraction >= 0.60 (was 0.70); breakeven_cost_R >= 0.20R;
   - constant_model_folds < 50% of folds; PBO <= 0.10 primary (matrix bar 0.35 in matrix mode).
 
+``--profile v3`` (W40, docs/research/trading-metrics-spec-2026-12-19.md) = **v2 + ADDITIVE
+gating on the extended trading metrics** read from ``metrics["trading_metrics_ext"]``
+(emitted by the ``--oos`` recompute path below and by the eval job; in v2 the same block
+is reported, non-gating). v1 and v2 checks are UNCHANGED — v3 only appends:
+  - trading_ext.profit_factor >= 1.5        (gross win / gross loss)
+  - trading_ext.calmar >= 0.3                 (annualized R return / |maxDD_R|)
+  - trading_ext.sortino_annualized > 0      (strictly; event-based annualization)
+  - trading_ext.kelly_f > 0                  (strictly; raw f* = p - (1-p)/b)
+  Missing key / NaN = explicit FAIL, like every gate check.
+
 ``--matrix FILE`` (several metrics.json paths — a JSON list, or ``{"runs": [...],
 "alpha": 0.05, "n_trials": M}``) prints per-run verdicts, a Holm step-down
 (:func:`holm_adjust`) family-wise verdict across the matrix, a matrix PBO note
@@ -45,7 +55,8 @@ advisor gate, ROUND13): the cost sweep / expectancy / n_trades / positive-year
 checks are computed on the FILTERED event set (killzones not in the exclude
 list). With ``--oos`` the gate recomputes them from the parquet itself
 (cost_sweep rows at the same grid + per-killzone CI at the realistic-cost row,
-per_killzone classification, per_year/positive_year_fraction, acted_rule — this
+per_killzone classification, per_year/positive_year_fraction, acted_rule, and the W40
+``trading_metrics_ext`` block — this
 path lazily imports pandas/numpy and the repo's ``src/``, the default path stays
 pure stdlib); without ``--oos`` it filters the ``per_killzone`` dict and each
 ``cost_sweep`` row's ``per_killzone`` breakdown, re-aggregating the pooled
@@ -116,6 +127,13 @@ V2_BREAKEVEN_MIN_R = 0.20
 V2_POSITIVE_YEARS_MIN = 0.60  # was 0.70 in v1
 V2_CONSTANT_FOLD_MAX = 0.50  # constant_model_folds < 50% of folds
 V2_PER_KZ_PASS_FRACTION = 2.0 / 3.0  # W13: per-kz expectancy summary 'per_kz_expectancy>=2/3'
+# ---- gate v3 thresholds (W40 trading metrics — ADDITIVE on v2; v1/v2 unchanged) ----
+# Spec: docs/research/trading-metrics-spec-2026-12-19.md §5. Read from
+# metrics["trading_metrics_ext"] (emitted by the --oos recompute path / eval job).
+V3_PROFIT_FACTOR_MIN = 1.5
+V3_CALMAR_MIN = 0.3
+V3_SORTINO_ANN_MIN = 0.0  # check is STRICTLY greater than 0
+V3_KELLY_MIN = 0.0  # check is STRICTLY greater than 0
 # stdlib mirror of sbdrl.eval.costs.DEFAULT_COST_GRID_R (the gate stays pure stdlib;
 # only the --oos recompute path imports the ML stack, lazily)
 DEFAULT_SWEEP_GRID_R = (0.0, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0)
@@ -419,14 +437,19 @@ def evaluate(metrics: dict, profile: str = "v1", cost_model: dict | None = None)
 
     ``profile="v1"`` (default) = ROUND5 gate, unchanged. ``profile="v2"`` =
     ROUND11_next-phase §5 Tier-1 (per-killzone realistic costs, >=2/3 killzones,
-    DSR >= 0.90 with N=M logged); ``cost_model`` is the per-killzone ``{kz: cost_R}``
+    DSR >= 0.90 with N=M logged); ``profile="v3"`` = v2 PLUS the additive W40
+    trading-metric checks on ``metrics["trading_metrics_ext"]``
+    (:func:`_evaluate_v3_trading_ext`) — v1/v2 checks are not modified.
+    ``cost_model`` is the per-killzone ``{kz: cost_R}``
     map (see :func:`cost_model_from_metrics`) used to interpret the cost_sweep
     multiplier row cost_R == 1.0 as the realistic per-killzone cost.
     """
     if profile == "v2":
         return _evaluate_v2(metrics, cost_model)
+    if profile == "v3":
+        return _evaluate_v2(metrics, cost_model) + _evaluate_v3_trading_ext(metrics)
     if profile != "v1":
-        raise ValueError(f"unknown profile {profile!r} (expected 'v1' or 'v2')")
+        raise ValueError(f"unknown profile {profile!r} (expected 'v1', 'v2' or 'v3')")
     return _evaluate_v1(metrics)
 
 
@@ -648,6 +671,10 @@ def _recompute_from_oos(
     W20 (ADR-0015, spec B-7) ``fill_prob``: limit-fill probability EV haircut on the
     acted retrace/limit entries (``p_fill`` passthrough to the cost sweep / per-kz CI;
     ``1.0`` = off = byte-identical). Also scales ``oos_trading``/``per_year`` gross series.
+
+    W40: also emits ``m["trading_metrics_ext"]`` — the extended trading metrics
+    (``sbdrl.eval.metrics.trading_metrics_ext``) on the acted gross series with the event
+    timestamps (trades/year annualization). Reported in v2 (non-gating), gated in v3.
     """
     import copy
 
@@ -668,6 +695,7 @@ def _recompute_from_oos(
         from sbdrl.eval.metrics import (
             classification_metrics_with_ci,
             expectancy_ci_by_day,
+            trading_metrics_ext,
             trading_metrics_R,
         )
     except ImportError as e:  # pragma: no cover - environment dependent
@@ -891,6 +919,17 @@ def _recompute_from_oos(
         m["positive_year_fraction"] = float((per_year > 0).mean()) if len(per_year) else None
         strat0 = pd.Series(ret_gross, index=acted.index)
         m["oos_trading"] = trading_metrics_R(strat0)
+        # W40: extended trading metrics (Sharpe/Sortino per-trade + annualized, Calmar/MAR,
+        # profit factor, Kelly, CPC, ulcer, streaks, time-in-market) on the same acted gross
+        # series, with the event timestamps for the trades/year annualization. Reported in
+        # v2 (non-gating); GATED in profile v3 (see _evaluate_v3_trading_ext).
+        if "event_time" in acted.columns:
+            ev_times = pd.DatetimeIndex(pd.to_datetime(acted["event_time"]))
+        else:
+            ev_times = pd.DatetimeIndex(pd.to_datetime(acted.index))
+        m["trading_metrics_ext"] = trading_metrics_ext(
+            pd.Series(ret_gross, index=ev_times), event_times=ev_times
+        )
         m["acted_rule"] = {
             "n_trades": int(len(acted)),
             "act_rate": float(len(acted) / len(kept)),
@@ -911,7 +950,8 @@ def _recompute_from_oos(
     notes.append(
         "recomputed on the filtered event set: cost_sweep (same grid, per-kz multiplier costs + "
         "per-kz bootstrap CI at the cost_R==1.0 row), per_killzone classification, per_year / "
-        "positive_year_fraction, acted_rule / oos_trading"
+        "positive_year_fraction, acted_rule / oos_trading, trading_metrics_ext (W40: reported in "
+        "v2, gated in v3 — spec docs/research/trading-metrics-spec-2026-12-19.md)"
     )
     return m, notes
 
@@ -998,7 +1038,7 @@ def run_p_value(metrics: dict, profile: str = "v2") -> tuple[float, str]:
 
     Priority: explicit ``holm_p_value`` / ``overfit.holm_p_value`` / ``p_value`` in
     metrics.json; else derived from the gated cost_sweep row's bootstrap CI
-    (normal approx: SE = (hi-lo)/(2*z_0.975), p = 1 - Phi(exp/SE)). v2 gates at the
+    (normal approx: SE = (hi-lo)/(2*z_0.975), p = 1 - Phi(exp/SE)). v2/v3 gate at the
     per-killzone realistic-cost row (cost_R == 1.0 multiplier), v1 at the 0.1R row.
     No CI -> p = 1.0 (never a pass).
     """
@@ -1006,7 +1046,7 @@ def run_p_value(metrics: dict, profile: str = "v2") -> tuple[float, str]:
         v, found = _get(metrics, path)
         if found and _is_num(v):
             return float(v), path
-    want = V2_GATE_COST_MULT if profile == "v2" else GATE_COST_R
+    want = V2_GATE_COST_MULT if profile in ("v2", "v3") else GATE_COST_R
     sweep, found = _get(metrics, "cost_sweep")
     if found and isinstance(sweep, list):
         for e in sweep:
@@ -1506,6 +1546,86 @@ def _evaluate_v2(metrics: dict, cost_model: dict | None = None) -> list[Check]:
     return checks
 
 
+def _evaluate_v3_trading_ext(metrics: dict) -> list[Check]:
+    """Gate v3 — W40 ADDITIVE trading-metric checks on ``metrics["trading_metrics_ext"]``.
+
+    v3 = v2 + these four gating checks (spec
+    docs/research/trading-metrics-spec-2026-12-19.md §5). The ext block is emitted by
+    the ``--oos`` recompute path (:func:`_recompute_from_oos`) and by the eval job; in
+    profile v2 the same block is reported but NOT gated. Missing key / NaN = FAIL.
+    """
+    checks: list[Check] = []
+    ext, found = _get(metrics, "trading_metrics_ext")
+    if not found or not isinstance(ext, dict) or not ext:
+        reason = _unavailable_reason(metrics, "trading_metrics_ext")
+        detail = (
+            "missing key 'trading_metrics_ext' — v3 gates the extended trading metrics "
+            "(emitted by the --oos recompute path / the eval job; "
+            "docs/research/trading-metrics-spec-2026-12-19.md)"
+        )
+        if reason:
+            detail += f" — {reason}"
+        checks.append(Check("trading_metrics_ext", False, ext if found else None, detail))
+        return checks
+
+    def need(key: str) -> float | None:
+        v = ext.get(key)
+        if not _is_num(v):
+            checks.append(
+                Check(
+                    f"trading_metrics_ext.{key}",
+                    False,
+                    v,
+                    f"missing/non-numeric key 'trading_metrics_ext.{key}'",
+                )
+            )
+            return None
+        return float(v)
+
+    pf = need("profit_factor")
+    if pf is not None:
+        checks.append(
+            Check(
+                f"trading_ext.profit_factor>={V3_PROFIT_FACTOR_MIN}",
+                pf >= V3_PROFIT_FACTOR_MIN,
+                pf,
+                f"profit factor {pf} must be >= {V3_PROFIT_FACTOR_MIN} (gross win / gross loss)",
+            )
+        )
+    cm = need("calmar")
+    if cm is not None:
+        checks.append(
+            Check(
+                f"trading_ext.calmar>={V3_CALMAR_MIN}",
+                cm >= V3_CALMAR_MIN,
+                cm,
+                f"Calmar {cm} must be >= {V3_CALMAR_MIN} (annualized R return / |max_drawdown_R|)",
+            )
+        )
+    so = need("sortino_annualized")
+    if so is not None:
+        checks.append(
+            Check(
+                "trading_ext.sortino_annualized>0",
+                so > V3_SORTINO_ANN_MIN,
+                so,
+                f"annualized Sortino {so} must be > {V3_SORTINO_ANN_MIN} (event-based "
+                "annualization: per-trade Sortino * sqrt(trades_per_year))",
+            )
+        )
+    kf = need("kelly_f")
+    if kf is not None:
+        checks.append(
+            Check(
+                "trading_ext.kelly_f>0",
+                kf > V3_KELLY_MIN,
+                kf,
+                f"Kelly f* {kf} must be > {V3_KELLY_MIN} (raw p - (1-p)/b, unclipped)",
+            )
+        )
+    return checks
+
+
 def _load_metrics_file(path: pathlib.Path) -> dict:
     """Load a metrics JSON file, unwrapping the evals/baseline.json form
     (metrics under "metrics" + "unavailable" reasons)."""
@@ -1667,9 +1787,9 @@ def evaluate_matrix(
     else:
         pbo_note_ok = False
         lines.append("MATRIX PBO NOTE: no run logged overfit.pbo — cannot assess; FAIL")
-    # DSR N=M check (v2 only)
+    # DSR N=M check (v2/v3 only)
     n_ok = True
-    if profile == "v2":
+    if profile in ("v2", "v3"):
         bad = [(name, n) for name, _, _, _, _, n, _ in run_rows if n != m_matrix]
         n_ok = not bad
         lines.append(
@@ -1681,9 +1801,9 @@ def evaluate_matrix(
         lines.append(
             "DSR N note (v1): logged n_trials per run "
             + str([(name, n) for name, _, _, _, _, n, _ in run_rows])
-            + "; N=M enforced only in profile v2"
+            + "; N=M enforced only in profile v2/v3"
         )
-    verdict = fw_pass and pbo_note_ok and (n_ok if profile == "v2" else True)
+    verdict = fw_pass and pbo_note_ok and (n_ok if profile in ("v2", "v3") else True)
     lines.append(
         f"RESULT: {'PASS' if verdict else 'FAIL'} (family-wise Holm {'PASS' if fw_pass else 'FAIL'}, "
         f"matrix PBO note {'OK' if pbo_note_ok else 'FAIL'}"
@@ -1696,11 +1816,12 @@ def evaluate_matrix(
 def render(
     checks: list[Check], source: str, profile: str = "v1", notes: list[str] | None = None
 ) -> str:
-    title = (
-        "EVAL GATE (ROUND5 edge gate)"
-        if profile == "v1"
-        else "EVAL GATE v2 (ROUND11_next-phase §5 Tier-1)"
-    )
+    titles = {
+        "v1": "EVAL GATE (ROUND5 edge gate)",
+        "v2": "EVAL GATE v2 (ROUND11_next-phase §5 Tier-1)",
+        "v3": "EVAL GATE v3 (v2 + W40 trading metrics — additive, v1/v2 unchanged)",
+    }
+    title = titles.get(profile, f"EVAL GATE ({profile})")
     lines = [f"{title}, profile {profile} — {source}"]
     for note in notes or []:
         lines.append(f"[note] {note}")
@@ -1727,10 +1848,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--profile",
-        choices=["v1", "v2"],
+        choices=["v1", "v2", "v3"],
         default="v1",
         help="v1 = ROUND5 gate (default, unchanged, for comparability); v2 = ROUND11_next-phase §5 "
-        "(per-killzone realistic costs, >=2/3 killzones, DSR>=0.90 with N=M logged)",
+        "(per-killzone realistic costs, >=2/3 killzones, DSR>=0.90 with N=M logged); v3 = v2 + "
+        "ADDITIVE W40 trading-metric gates on metrics['trading_metrics_ext'] "
+        "(profit_factor>=1.5, calmar>=0.3, sortino_annualized>0, kelly_f>0) — v1/v2 unchanged",
     )
     ap.add_argument(
         "--costs",
