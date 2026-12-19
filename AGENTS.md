@@ -102,5 +102,6 @@ data/  runs/  models/   gitignored — rebuilt from HF / written by runs; never 
 - Legacy env `info` lacked keys the eval read (Sharpe ≡ 0) → new `eval/metrics.py` computes from the
   strategy return series directly, not from env `info`.
 - Legacy stored models in ephemeral Colab dirs → now `runs/<run_id>` + Modal Volume + HF Hub.
+- **RAM/disk hygiene (2026-12-18):** heavy local artifacts are npm `_cacache` (~16G), uv/pip caches, `dashboard/.next`+`node_modules`, modal-downloaded `runs/*.parquet` (gitignored, re-pull from `sbdrl-runs` volume with `--force` when needed), and stale `/tmp` worktrees. Clean with: `npm cache clean --force`, `uv cache clean`, `pip cache purge`, `git worktree remove --force <path>`, kill stray `next-server` from local smoke tests. Runs/artifacts live on Modal volumes — never commit them.
 - Legacy MBD/FDDR was O(N²·T) numpy → dropped from the v2 critical path (kept in `requirements-ml.txt`
   only if needed).
