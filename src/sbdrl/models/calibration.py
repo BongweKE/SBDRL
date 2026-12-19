@@ -81,6 +81,19 @@ W39 (lit-review PR #81 top item B — Kull & Nielsen 2019 beta calibration):
   identity). ``method="beta"`` is in :data:`CAL_METHODS`, so it flows through
   ``fit_calibrator`` / the train.py expanding-tail ``auto`` loop /
   ``fit_group_calibrators`` (Mondrian per-killzone beta) exactly like the others.
+
+W43 (per-killzone conformal alpha, e.g. ``--alpha-kz SB_PM=0.15``):
+- :func:`parse_alpha_kz` — parses/validates the CLI string into
+  ``{killzone: alpha}`` (unknown killzone or alpha outside ``(0, 0.5)`` ->
+  ``ValueError``; empty -> ``{}`` = pre-W43 behavior).
+- :class:`MondrianConformalAdvisor` ``alpha_kz`` field — a per-group BASE alpha
+  override applied before the W11 margin: ``alpha_eff_g = max(alpha_kz[g] -
+  margin_g, ALPHA_EFF_MIN)``. Mondrian validity is per class (Barber et al.
+  2021, "Conformal prediction beyond exchangeability": the finite-sample
+  guarantee holds within each group regardless of what the other groups use),
+  so a per-killzone alpha changes only the per-group coverage TARGET, never
+  the validity of the procedure. Larger alpha -> narrower sets -> more
+  singleton acts in that killzone (the PM power-wall lever).
 """
 
 from __future__ import annotations
@@ -109,6 +122,65 @@ CONFORMAL_CLASSES: tuple = (-1, 0, 1)
 # coverage buffer against val->OOS regime drift, but the quantile must never
 # degenerate to alpha=0 (q_hat=1 covers everything and nothing ever acts).
 ALPHA_EFF_MIN: float = 0.02
+
+# W43 (per-kz alpha): bound for a per-killzone conformal miscoverage alpha —
+# must lie in the open interval (0, ALPHA_KZ_MAX). 0 would degenerate the
+# quantile (q_hat = max score -> empty sets -> act on everything); >= 0.5 is
+# not a "confidence" set anymore (below coin-flip coverage target).
+ALPHA_KZ_MAX: float = 0.5
+
+
+def parse_alpha_kz(raw: str | dict | None) -> dict[str, float]:
+    """W43: parse ``--alpha-kz "SB_PM=0.15,SB_AM=0.10"`` into ``{"SB_PM": 0.15, ...}``.
+
+    Empty/None -> ``{}`` (the default: byte-identical pre-W43 behavior — every
+    group uses the global ``alpha``). Validation: each key must be a known
+    killzone (``sbdrl.labels.KILLZONE_COLS``) and each value a float in the
+    OPEN interval ``(0, ALPHA_KZ_MAX)``; anything else raises ``ValueError``
+    (unknown killzone -> error, never silently ignored). A dict input is
+    validated the same way and returned as ``{str(k): float(v)}``.
+    """
+    from sbdrl.labels import KILLZONE_COLS
+
+    if raw is None:
+        return {}
+    if isinstance(raw, str):
+        if not raw.strip():
+            return {}
+        items: list[tuple[str, str]] = []
+        for part in raw.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if "=" not in part:
+                raise ValueError(
+                    f"bad --alpha-kz item {part!r}: expected '<KILLZONE>=<alpha>' "
+                    f"(e.g. 'SB_PM=0.15,SB_AM=0.10')"
+                )
+            kz, _, val = part.partition("=")
+            items.append((kz.strip(), val.strip()))
+        raw_dict: dict[str, str] = dict(items)
+    elif isinstance(raw, dict):
+        raw_dict = {str(k): v for k, v in raw.items()}
+    else:
+        raise ValueError(f"--alpha-kz must be a string or dict, got {type(raw).__name__}")
+    out: dict[str, float] = {}
+    for kz, val in raw_dict.items():
+        if kz not in KILLZONE_COLS:
+            raise ValueError(
+                f"unknown killzone {kz!r} in --alpha-kz (known: {list(KILLZONE_COLS)})"
+            )
+        try:
+            a = float(val)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"bad alpha {val!r} for killzone {kz!r} in --alpha-kz: {e}") from e
+        if not 0.0 < a < ALPHA_KZ_MAX:
+            raise ValueError(
+                f"--alpha-kz alpha for {kz!r} must be in the open interval "
+                f"(0, {ALPHA_KZ_MAX}), got {a}"
+            )
+        out[kz] = a
+    return out
 
 
 def proba3(p_long: np.ndarray, flat_mass: float = 0.0) -> np.ndarray:
@@ -536,6 +608,19 @@ class MondrianConformalAdvisor:
     value actually used (including the pooled fallback under ``"default"``).
     ``adapt_aci`` then optionally refines each group's quantile online (ACI)
     over the pooled val tail in time order.
+
+    W43 (per-kz alpha, e.g. ``--alpha-kz SB_PM=0.15``): ``alpha_kz`` is a
+    ``{killzone: alpha}`` dict that REPLACES the global ``alpha`` as the base
+    miscoverage for that group only — ``alpha_eff_g = max(alpha_kz[g] -
+    margin_g, ALPHA_EFF_MIN)`` — before the margin is applied (parse/validate
+    via :func:`parse_alpha_kz`). Mondrian validity is per class (Barber et
+    al. 2021), so a different alpha per group keeps the finite-sample
+    per-group guarantee ``coverage_g >= 1 - alpha_kz[g]``; only the TARGET
+    changes, not the validity. Semantics: LARGER alpha -> smaller q_hat ->
+    NARROWER sets (lower coverage target) -> MORE singleton acts in that
+    killzone. Default ``{}`` = every group uses ``alpha`` — byte-identical
+    to the pre-W43 behavior. ``alpha_eff`` still records the effective
+    (post-margin) alpha actually used per group.
     """
 
     alpha: float = 0.10
@@ -544,10 +629,24 @@ class MondrianConformalAdvisor:
     alpha_margin: float | dict = (
         0.0  # W11: scalar or {group: margin}; alpha_eff = max(alpha - margin, ALPHA_EFF_MIN)
     )
+    alpha_kz: dict = field(default_factory=dict)  # W43: {killzone: base alpha} override
     advisors: dict = field(default_factory=dict)  # group str -> ConformalAdvisor
     default: ConformalAdvisor | None = None  # pooled fallback for unseen groups
     n_cal: dict = field(default_factory=dict)  # group str -> n calibration points
     alpha_eff: dict = field(default_factory=dict)  # group str -> effective alpha used
+
+    def __post_init__(self) -> None:
+        # W43: validate the per-kz alpha dict at construction (unknown group
+        # keys and out-of-range alphas fail loudly here, not at fit time).
+        if self.alpha_kz is None:
+            self.alpha_kz = {}
+        ak = {str(k): float(v) for k, v in dict(self.alpha_kz).items()}
+        for k, a in ak.items():
+            if not 0.0 < a < ALPHA_KZ_MAX:
+                raise ValueError(
+                    f"alpha_kz[{k!r}] must be in the open interval (0, {ALPHA_KZ_MAX}), got {a}"
+                )
+        self.alpha_kz = ak
 
     def _alpha_eff(self, alpha: float, group: str | None = None) -> float:
         """W11: effective miscoverage with the safety margin, floored at ALPHA_EFF_MIN.
@@ -571,7 +670,9 @@ class MondrianConformalAdvisor:
             raise ValueError("groups must align with y_true")
         # pooled default — also the fallback for groups unseen at predict time
         # (W11: also margined, so unseen OOS groups get the conservative quantile)
-        a_def = self._alpha_eff(self.alpha, "default")
+        # W43: the per-kz base alpha overrides the global alpha for that group
+        # (parse_alpha_kz); "default" may be overridden with the key "default"
+        a_def = self._alpha_eff(float(self.alpha_kz.get("default", self.alpha)), "default")
         self.default = ConformalAdvisor(alpha=a_def, flat_mass=self.flat_mass).fit(
             proba_cal, y_true
         )
@@ -580,7 +681,7 @@ class MondrianConformalAdvisor:
         self.n_cal = {}
         for g in np.unique(groups):
             m = groups == g
-            a_g = self._alpha_eff(self.alpha, str(g))
+            a_g = self._alpha_eff(float(self.alpha_kz.get(str(g), self.alpha)), str(g))
             adv = ConformalAdvisor(alpha=a_g, flat_mass=self.flat_mass).fit(proba_cal[m], y_true[m])
             self.advisors[str(g)] = adv
             self.n_cal[str(g)] = int(m.sum())
