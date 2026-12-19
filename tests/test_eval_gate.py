@@ -826,3 +826,288 @@ def test_cli_exclude_killzones_with_and_without_oos(tmp_path, capsys):
     )
     capsys.readouterr()
     assert rc3 == 2
+
+
+# ---------------------------------------------------------------------------
+# Gate v4 (W42, ADR-0016): THREE-VALUED per-killzone expectancy verdict —
+# PASS / FAIL / INSUFFICIENT when n_kz < V4_MIN_N_KZ (40); INSUFFICIENT is
+# reported but NOT gating; summary per_kz_expectancy>=2/3 counts
+# #PASS/(#PASS+#FAIL) with #PASS>=1. v1/v2/v3 stay byte-identical (golden below).
+# ---------------------------------------------------------------------------
+
+
+def _v4_fixture(**pm_overrides) -> dict:
+    """passing_metrics_v2 with the PM per-kz cell shaped like the W37/W40 champion
+    (n=30 acted, exp +0.069R, ci_lo -0.612 at the realistic PM cost) unless overridden."""
+    m = passing_metrics_v2()
+    pm = m["cost_sweep"][2]["per_killzone"]["SB_PM"]
+    pm.update(
+        {
+            "n_trades": 30,
+            "expectancy_R": 0.069,
+            "expectancy_ci_lower": -0.612,
+            "expectancy_ci": [-0.612, 0.75],
+        }
+    )
+    pm.update(pm_overrides)
+    return m
+
+
+def test_v4_pm_low_n_is_insufficient_and_gate_can_pass(tmp_path, capsys):
+    """Champion shape: PM n=30 < MIN_N_KZ=40 with ci_lo=-0.612 -> per-kz verdict
+    INSUFFICIENT (reported, not gating); the summary counts only PASS/FAIL
+    (2/2 gating pass) and the whole v4 gate reaches a full pass — unlike v2,
+    where the same fixture FAILs the PM cell."""
+    m = _v4_fixture()
+    checks = eval_gate.evaluate(m, profile="v4", cost_model=ES_COSTS)
+    by = {c.name: c for c in checks}
+    pm = by["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"]
+    assert pm.verdict == "INSUFFICIENT" and pm.ok  # not gating
+    assert f"MIN_N_KZ={eval_gate.V4_MIN_N_KZ}" in pm.detail
+    assert by["per_kz_expectancy>=2/3"].ok  # 2 PASS / 0 FAIL / 1 INSUFFICIENT -> 2/2
+    assert "INSUFFICIENT excluded from the ratio: 2/2" in by["per_kz_expectancy>=2/3"].detail
+    assert all(c.ok for c in checks)
+    # v2 on the SAME fixture fails the PM cell (binary verdict); on the 2-kz
+    # (London-excluded) view the v2 summary also FAILs at 1/2 < 2/3
+    checks2 = eval_gate.evaluate(m, profile="v2", cost_model=ES_COSTS)
+    by2 = {c.name: c for c in checks2}
+    assert not by2["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"].ok
+    assert by2["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"].verdict is None
+    m2, _ = eval_gate.apply_killzone_filter(m, "SB_London")
+    by2f = {c.name: c for c in eval_gate.evaluate(m2, profile="v2", cost_model=ES_COSTS)}
+    assert not by2f["per_kz_expectancy>=2/3"].ok  # 1/2 in v2
+    # CLI: exit 0, three-valued verdict printed, RESULT counts only PASS/FAIL
+    p = write(tmp_path, m)
+    costs = tmp_path / "costs.json"
+    costs.write_text(json.dumps(ES_COSTS))
+    rc = eval_gate.main([str(p), "--profile", "v4", "--costs", str(costs)])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "[INSUFFICIENT] per_kz_expectancy.SB_PM@1.0R" in out
+    assert "RESULT: PASS (21/21 checks passed); 1 INSUFFICIENT reported separately" in out
+    assert "EVAL GATE v4" in out
+
+
+def test_v4_pm_high_n_negative_ci_is_a_real_fail(tmp_path, capsys):
+    """PM n=100 (>= MIN_N_KZ) with ci_lo<0 -> binary FAIL in v4 (not INSUFFICIENT);
+    with London excluded (2 kz) the summary 1/2 < 2/3 also FAILs -> exit 1."""
+    m = _v4_fixture(n_trades=100)
+    m2, _ = eval_gate.apply_killzone_filter(m, "SB_London")  # row-based: AM+PM only
+    checks = eval_gate.evaluate(m2, profile="v4", cost_model=ES_COSTS)
+    by = {c.name: c for c in checks}
+    pm = by["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"]
+    assert not pm.ok and pm.verdict is None  # real FAIL, three-valued does not rescue it
+    assert not by["per_kz_expectancy>=2/3"].ok  # AM PASS, PM FAIL -> 1/2 < 2/3
+    assert "1/2 = 0.500" in by["per_kz_expectancy>=2/3"].detail
+    assert not all(c.ok for c in checks)
+    p = write(tmp_path, m)
+    costs = tmp_path / "costs.json"
+    costs.write_text(json.dumps(ES_COSTS))
+    rc = eval_gate.main(
+        [str(p), "--profile", "v4", "--costs", str(costs), "--exclude-killzones", "SB_London"]
+    )
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "[FAIL] per_kz_expectancy.SB_PM@1.0R" in out
+    assert "[INSUFFICIENT]" not in out
+    assert "RESULT: FAIL" in out
+
+
+def test_v4_summary_excludes_insufficient_two_kz(tmp_path, capsys):
+    """2 killzones (London excluded), PM n=30 -> INSUFFICIENT, AM PASS -> summary
+    1/1 = 100% >= 2/3 AND >=1 PASS -> PASS: a low-n killzone is 'not gating',
+    not 'passing'. Gate reaches full pass (21/21-equivalent)."""
+    m = _v4_fixture()
+    m["cost_sweep"][2]["per_killzone"]["SB_AM"]["n_trades"] = 400  # pooled excl-London >= 300
+    m2, _ = eval_gate.apply_killzone_filter(m, "SB_London")
+    checks = eval_gate.evaluate(m2, profile="v4", cost_model=ES_COSTS)
+    by = {c.name: c for c in checks}
+    assert by["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"].verdict == "INSUFFICIENT"
+    assert by["per_kz_expectancy>=2/3"].ok
+    assert "1/1 = 1.000" in by["per_kz_expectancy>=2/3"].detail
+    assert "INSUFFICIENT (not gating): SB_PM" in by["per_kz_expectancy>=2/3"].detail
+    assert all(c.ok for c in checks)
+    p = write(tmp_path, m)
+    costs = tmp_path / "costs.json"
+    costs.write_text(json.dumps(ES_COSTS))
+    rc = eval_gate.main(
+        [str(p), "--profile", "v4", "--costs", str(costs), "--exclude-killzones", "SB_London"]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "RESULT: PASS (19/19 checks passed); 1 INSUFFICIENT reported separately" in out
+
+
+def test_v4_all_killzones_insufficient_summary_fails():
+    """Every per-kz cell below MIN_N_KZ -> all INSUFFICIENT, #PASS=0 -> the summary
+    FAILs (>=1 PASS required): INSUFFICIENT is not a pass."""
+    m = _v4_fixture()
+    pk = m["cost_sweep"][2]["per_killzone"]
+    for kz in ("SB_AM", "SB_London"):
+        pk[kz].update(
+            n_trades=30, expectancy_R=0.06, expectancy_ci_lower=-0.5, expectancy_ci=[-0.5, 0.6]
+        )
+    checks = eval_gate.evaluate(m, profile="v4", cost_model=ES_COSTS)
+    by = {c.name: c for c in checks}
+    assert all(
+        by[f"per_kz_expectancy.{kz}@1.0R(exp>=0.05R,ci>0)"].verdict == "INSUFFICIENT"
+        for kz in KILLZONES
+    )
+    assert not by["per_kz_expectancy>=2/3"].ok
+    assert "0 PASS / 0 FAIL / 3 INSUFFICIENT" in by["per_kz_expectancy>=2/3"].detail
+    assert not all(c.ok for c in checks)
+
+
+def test_v4_min_n_kz_boundary_and_missing_values():
+    """n_kz == MIN_N_KZ (40) is NOT insufficient (binary verdict); n_kz == 39 is.
+    Missing n_trades / missing CI -> binary FAIL, never INSUFFICIENT (missing key
+    = explicit FAIL, never a pass)."""
+    assert eval_gate.V4_MIN_N_KZ == 40
+    # boundary: n=40 with good exp/ci -> PASS (binary)
+    m = _v4_fixture(
+        n_trades=40, expectancy_R=0.09, expectancy_ci_lower=0.04, expectancy_ci=[0.04, 0.14]
+    )
+    by = {c.name: c for c in eval_gate.evaluate(m, profile="v4", cost_model=ES_COSTS)}
+    pm = by["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"]
+    assert pm.ok and pm.verdict is None
+    # boundary: n=39 -> INSUFFICIENT even with a positive point estimate
+    m = _v4_fixture(n_trades=39)
+    by = {c.name: c for c in eval_gate.evaluate(m, profile="v4", cost_model=ES_COSTS)}
+    assert by["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"].verdict == "INSUFFICIENT"
+    # missing CI at low n -> still a FAIL (missing = FAIL, not INSUFFICIENT)
+    m = _v4_fixture(n_trades=30)
+    m["cost_sweep"][2]["per_killzone"]["SB_PM"].pop("expectancy_ci_lower")
+    m["cost_sweep"][2]["per_killzone"]["SB_PM"].pop("expectancy_ci")
+    by = {c.name: c for c in eval_gate.evaluate(m, profile="v4", cost_model=ES_COSTS)}
+    pm = by["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"]
+    assert not pm.ok and pm.verdict is None
+    # missing n_trades at low exp -> binary verdict path (FAIL), not INSUFFICIENT
+    m = _v4_fixture()
+    m["cost_sweep"][2]["per_killzone"]["SB_PM"].pop("n_trades")
+    by = {c.name: c for c in eval_gate.evaluate(m, profile="v4", cost_model=ES_COSTS)}
+    pm = by["per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"]
+    assert not pm.ok and pm.verdict is None
+
+
+def test_v4_accepted_everywhere_profiles_are_parsed(tmp_path, capsys):
+    """'v4' is accepted by evaluate(), run_p_value (1.0R row like v3), the CLI
+    --profile choices and --matrix mode (DSR N=M check + INSUFFICIENT in the
+    per-run line)."""
+    m = _v4_fixture()
+    assert eval_gate.evaluate(m, profile="v4", cost_model=ES_COSTS)
+    with pytest.raises(ValueError, match="v4"):
+        eval_gate.evaluate(m, profile="v9")
+    p, src = eval_gate.run_p_value(m, "v4")
+    assert src == "cost_sweep[1.0R].expectancy_ci"
+
+    # matrix mode with v4: N=M check runs, per-run line lists INSUFFICIENT
+    def low_n(mut):
+        mut["cost_sweep"][2]["per_killzone"]["SB_PM"].update(
+            n_trades=30,
+            expectancy_R=0.069,
+            expectancy_ci_lower=-0.612,
+            expectancy_ci=[-0.612, 0.75],
+        )
+
+    runs = [_write_v2_run(tmp_path, f"run-{n}", low_n) for n in "abc"]
+    matrix = tmp_path / "matrix.json"
+    matrix.write_text(json.dumps({"runs": [str(r) for r in runs]}))
+    costs = tmp_path / "costs.json"
+    costs.write_text(json.dumps(ES_COSTS))
+    rc = eval_gate.main(["--matrix", str(matrix), "--profile", "v4", "--costs", str(costs)])
+    out = capsys.readouterr().out
+    assert rc in (0, 1)  # family-wise Holm verdict depends on the p-values, not the profile
+    assert "DSR N=M CHECK: M=3" in out and "-> OK" in out
+    assert "N=M OK" in out
+    assert "INSUFFICIENT (not gating): per_kz_expectancy.SB_PM" in out
+    assert "profile v4" in out
+
+
+# Golden outputs — v1/v2/v3 must stay BYTE-IDENTICAL after the v4 change (ADR-0016:
+# v4 is a new profile; the existing profiles are not touched). Regenerate with:
+#   render(evaluate(fixture, profile=P, cost_model=ES_COSTS), "FIXTURE", profile=P)
+GOLDEN_V1 = """EVAL GATE (ROUND5 edge gate), profile v1 — FIXTURE
+[PASS] pbo<=0.10 value=0.05 :: PBO 0.05 must be <= 0.1
+[PASS] dsr_corrected>=0.95 value=0.97 :: corrected DSR 0.97 must be >= 0.95 (naive dsr is an artifact, not gated)
+[PASS] pooled_oos_pr_auc>=0.36 value=0.4 :: pooled OOS PR-AUC 0.4 must be >= 0.36
+[PASS] per_killzone.SB_AM.pr_auc_ci_lower>0.325 value=0.34 :: SB_AM bootstrap CI lower 0.34 must be > 0.325
+[PASS] per_killzone.SB_London.pr_auc_ci_lower>0.325 value=0.34 :: SB_London bootstrap CI lower 0.34 must be > 0.325
+[PASS] per_killzone.SB_PM.pr_auc_ci_lower>0.325 value=0.34 :: SB_PM bootstrap CI lower 0.34 must be > 0.325
+[PASS] mcc>=0.05 value=0.1 :: MCC 0.1 must be >= 0.05
+[PASS] expectancy_R@0.1R>= 0.05R value=0.08 :: acted-rule expectancy at 0.1R cost 0.08 must be >= 0.05R
+[PASS] expectancy_ci_lower>0 value=0.02 :: expectancy CI lower bound 0.02 at 0.1R cost must be > 0
+[PASS] n_trades>=300 value=500 :: n_trades 500 must be >= 300
+[PASS] positive_year_fraction>=0.7 value=0.8 :: positive-year fraction 0.8 must be >= 0.7
+[PASS] ece<=0.05 value=0.03 :: ECE 0.03 must be <= 0.05
+[PASS] brier<=0.2195 value=0.2 :: Brier 0.2 must be <= 0.2195 (base-rate constant)
+[PASS] conformal_coverage_oos in [0.85,0.95] value=0.9 :: OOS conformal coverage 0.9 must be in [0.85, 0.95]
+RESULT: PASS (14/14 checks passed)"""
+
+GOLDEN_V2 = """EVAL GATE v2 (ROUND11_next-phase §5 Tier-1), profile v2 — FIXTURE
+[PASS] cost_model_covers_killzones value={'SB_AM': 0.112, 'SB_PM': 0.125, 'SB_London': 1.2} :: per-killzone realistic cost_R: {'SB_AM': 0.112, 'SB_PM': 0.125, 'SB_London': 1.2}
+[PASS] pooled_pr_auc_ci_lower>base(0.3800) value=0.42 :: pooled OOS PR-AUC CI lower 0.4200 must be > pooled base rate 0.3800 (v2 #1)
+[PASS] per_kz_ci_lower>max(0.325,base) in >=2/3 kz value=3 :: SB_AM: lo=0.44 vs >0.400 CLEAR; SB_London: lo=0.4 vs >0.360 CLEAR; SB_PM: lo=0.41 vs >0.370 CLEAR
+[PASS] expectancy_R@1.0R(per-kz)>=0.05R value=0.08 :: acted expectancy at per-kz realistic cost 0.08 must be >= 0.05R; per-kz expectancy at realistic cost: SB_AM=0.09, SB_London=0.07, SB_PM=0.07
+[PASS] expectancy_ci_lower>0 @per-kz cost value=0.03 :: expectancy CI lower 0.03 at per-kz realistic cost must be > 0
+[PASS] n_trades>=300 value=400 :: n_trades 400 at realistic cost must be >= 300
+[PASS] per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0) value=0.09 :: SB_AM at the realistic per-kz cost: expectancy_R 0.09 must be >= 0.05R and CI lower 0.04 must be > 0
+[PASS] per_kz_expectancy.SB_London@1.0R(exp>=0.05R,ci>0) value=0.07 :: SB_London at the realistic per-kz cost: expectancy_R 0.07 must be >= 0.05R and CI lower 0.02 must be > 0
+[PASS] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=0.07 :: SB_PM at the realistic per-kz cost: expectancy_R 0.07 must be >= 0.05R and CI lower 0.03 must be > 0
+[PASS] per_kz_expectancy>=2/3 value=3 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0): 3/3 killzones pass, need >= 2 (>= 2/3 of the 3 present after --exclude-killzones); SB_AM: exp=0.09 ci_lo=0.04 PASS; SB_London: exp=0.07 ci_lo=0.02 PASS; SB_PM: exp=0.07 ci_lo=0.03 PASS
+[PASS] pbo<=0.10 value=0.05 :: PBO 0.05 must be <= 0.1 (primary; matrix bar 0.35 in --matrix mode)
+[PASS] dsr_corrected>=0.90 & N logged value=0.95 :: corrected DSR 0.95 must be >= 0.9 with n_trials (N=M) logged; logged N=24
+[PASS] mcc>=0.05 value=0.1 :: MCC 0.1 must be >= 0.05
+[PASS] ece<=0.05 value=0.03 :: ECE 0.03 must be <= 0.05
+[PASS] brier<brier_base_rate value=0.2 :: Brier 0.2 must be < base-rate constant 0.2356
+[PASS] conformal_coverage_oos in [0.85,0.95] value=0.9 :: OOS conformal coverage 0.9 must be in [0.85, 0.95]
+[PASS] coverage_per_kz.SB_AM in [0.85,0.95] value=0.9 :: per-killzone OOS coverage SB_AM 0.9 must be in [0.85, 0.95]
+[PASS] coverage_per_kz.SB_London in [0.85,0.95] value=0.91 :: per-killzone OOS coverage SB_London 0.91 must be in [0.85, 0.95]
+[PASS] coverage_per_kz.SB_PM in [0.85,0.95] value=0.89 :: per-killzone OOS coverage SB_PM 0.89 must be in [0.85, 0.95]
+[PASS] positive_year_fraction>=0.6 value=0.7 :: positive-year fraction 0.7 must be >= 0.6
+[PASS] breakeven_cost_R>=0.2R value=0.3 :: breakeven cost 0.3R must be >= 0.2R (realistic cost ~0.11-0.13R RTH, ~1.2R at 03:00 on ES)
+[PASS] constant_model_folds<50% value=0.1 :: constant-model folds 10/100 = 0.10 must be < 50%
+RESULT: PASS (22/22 checks passed)"""
+
+GOLDEN_V3 = GOLDEN_V2.replace(
+    "EVAL GATE v2 (ROUND11_next-phase §5 Tier-1), profile v2 — FIXTURE",
+    "EVAL GATE v3 (v2 + W40 trading metrics — additive, v1/v2 unchanged), profile v3 — FIXTURE",
+).replace(
+    "RESULT: PASS (22/22 checks passed)",
+    "[FAIL] trading_metrics_ext :: missing key 'trading_metrics_ext' — v3 gates the extended "
+    "trading metrics (emitted by the --oos recompute path / the eval job; "
+    "docs/research/trading-metrics-spec-2026-12-19.md)\nRESULT: FAIL (22/23 checks passed)",
+)
+
+
+def test_v1_v2_v3_golden_output_unchanged_by_v4():
+    """Backward compatibility (ADR-0016): profiles v1/v2/v3 render BYTE-IDENTICAL
+    output to before the v4 change — no INSUFFICIENT tags, old RESULT format."""
+    out_v1 = eval_gate.render(
+        eval_gate.evaluate(passing_metrics(), profile="v1"), "FIXTURE", profile="v1"
+    )
+    out_v2 = eval_gate.render(
+        eval_gate.evaluate(passing_metrics_v2(), profile="v2", cost_model=ES_COSTS),
+        "FIXTURE",
+        profile="v2",
+    )
+    out_v3 = eval_gate.render(
+        eval_gate.evaluate(passing_metrics_v2(), profile="v3", cost_model=ES_COSTS),
+        "FIXTURE",
+        profile="v3",
+    )
+    assert out_v1 == GOLDEN_V1
+    assert out_v2 == GOLDEN_V2
+    assert out_v3 == GOLDEN_V3
+    for out in (out_v1, out_v2, out_v3):
+        assert "INSUFFICIENT" not in out
+        assert "not gating" not in out
+    # the failing-fixture shape is unchanged too (PM low-n still FAILs v2)
+    m = _v4_fixture()
+    out_fail = eval_gate.render(
+        eval_gate.evaluate(m, profile="v2", cost_model=ES_COSTS), "FIXTURE", profile="v2"
+    )
+    assert "[FAIL] per_kz_expectancy.SB_PM@1.0R" in out_fail
+    assert "INSUFFICIENT" not in out_fail
+    assert (
+        "RESULT: FAIL (21/22 checks passed)" in out_fail
+    )  # only the PM cell fails in v2 (3 kz: 2/3 summary still passes)
