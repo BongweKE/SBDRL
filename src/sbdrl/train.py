@@ -115,6 +115,16 @@ windows):
   (``conformal_coverage_oos_per_killzone_by_year``) via
   ``eval/metrics.py::coverage_by_year`` / ``coverage_by_group_year`` — a drift
   across years is the visible signature of the exchangeability violation.
+- **Per-killzone conformal alpha override** (W43, ``alpha_kz`` kwarg, e.g.
+  ``alpha_kz="SB_PM=0.15"``): each named killzone's Mondrian quantile is fit at
+  ``alpha_eff_g = max(alpha_kz[g] - margin_g, ALPHA_EFF_MIN)`` INSTEAD of the global
+  grid alpha at every grid point — Mondrian validity is per class (Barber et al.
+  2021), so only the per-group coverage target moves, never the validity. Larger
+  alpha -> narrower sets -> more singleton acts in that killzone (the PM power-wall
+  lever). Default ``None`` -> ``{}`` = byte-identical pre-W43 behavior. Recorded in
+  config.json (``alpha_kz``), ``metrics.json["tuning"]["alpha_kz"]``,
+  ``metrics.json["conformal_alpha_kz"]``, and the per-killzone acted n at the
+  effective alpha in ``metrics.json["acted_rule"]["per_killzone"]``.
 - **ECE / cal_method="auto" audit**: ``metrics.json["calibration"]["selected_counts"]``
   reports how many folds picked isotonic vs platt at the expanding-tail size
   (synthetic n~600 run: see tests + docs/evaluation.md); selection stays on val
@@ -162,6 +172,7 @@ from sbdrl.models.calibration import (
     apply_group_calibrators,
     fit_calibrator,
     fit_group_calibrators,
+    parse_alpha_kz,
     proba3,
     set_coverage,
 )
@@ -590,6 +601,17 @@ def _margin_scalar(alpha_margin: float | dict) -> float:
     return float(alpha_margin)
 
 
+def _norm_alpha_kz(alpha_kz: dict | str | None) -> dict[str, float]:
+    """W43: normalize the per-killzone conformal alpha knob (dict or CLI string).
+
+    ``None``/``""``/``{}`` -> ``{}`` (pre-W43 behavior: every killzone uses the
+    global ``alpha``). Unknown killzone keys or alphas outside ``(0, 0.5)``
+    raise ``ValueError`` via :func:`sbdrl.models.calibration.parse_alpha_kz` —
+    never silently ignored.
+    """
+    return parse_alpha_kz(alpha_kz)
+
+
 def tune_act_rule(
     p_cal: np.ndarray,
     y: np.ndarray,
@@ -604,6 +626,7 @@ def tune_act_rule(
     groups: np.ndarray | None = None,
     min_group_cal: int = 10,
     alpha_margin: float | dict = 0.0,  # W11: per-killzone alpha_eff = max(alpha - margin, 0.02)
+    alpha_kz: dict | str | None = None,  # W43: per-killzone BASE alpha override (e.g. "SB_PM=0.15")
     adaptive_conformal: bool = False,  # W11: ACI refinement over the pooled val tail (off by default)
     aci_gamma: float = 0.02,  # W11: ACI step size
     mondrian_pthresh: bool = False,  # W33: per-killzone p_thresh refinement on the pooled val tail
@@ -640,6 +663,13 @@ def tune_act_rule(
     ``adaptive_conformal=True`` additionally refines each group's quantile with ACI over the pooled
     val tail in the given (time) order — held-out val events only, never OOS labels — recorded in
     ``aci``.
+
+    W43 (per-kz alpha): ``alpha_kz`` (dict or CLI string, e.g. ``"SB_PM=0.15"``) overrides the
+    GLOBAL grid ``alpha`` as the base miscoverage for the named killzones only, at every grid
+    point: the group's quantile is fit at ``alpha_eff_g = max(alpha_kz[g] - margin_g,
+    ALPHA_EFF_MIN)`` (see ``MondrianConformalAdvisor``). Mondrian validity is per class
+    (Barber et al. 2021), so this changes only the per-group coverage target. Recorded in
+    ``alpha_kz`` / ``alpha_eff_per_killzone``. Default ``None`` -> ``{}`` = pre-W43 behavior.
     """
     p_cal = np.asarray(p_cal, dtype=float)
     y = np.asarray(y)
@@ -652,6 +682,7 @@ def tune_act_rule(
         groups = np.asarray(groups)
         if len(groups) != n:
             raise ValueError("groups must align with the val tail")
+    alpha_kz_map = _norm_alpha_kz(alpha_kz)  # W43: validate (unknown kz / bad alpha -> ValueError)
     m_shift = _margin_scalar(alpha_margin)
     if m_shift < 0:
         raise ValueError(f"alpha_margin must be >= 0, got {alpha_margin!r}")
@@ -666,7 +697,10 @@ def tune_act_rule(
         if groups is None:
             return ConformalAdvisor(alpha=alpha, flat_mass=float(flat_mass)).fit(p3, y3)
         return MondrianConformalAdvisor(
-            alpha=alpha, flat_mass=float(flat_mass), alpha_margin=alpha_margin
+            alpha=alpha,
+            flat_mass=float(flat_mass),
+            alpha_margin=alpha_margin,
+            alpha_kz=alpha_kz_map,  # W43: per-killzone base-alpha override
         ).fit(p3, y3, groups)
 
     def _scan(alphas: list[float], candidates: list[dict]) -> None:
@@ -791,6 +825,8 @@ def tune_act_rule(
         "alpha_eff_per_killzone": alpha_eff_per_killzone,
         "coverage_band_effective": [float(band_eff[0]), float(band_eff[1])],
         "alpha_eff_min": float(ALPHA_EFF_MIN),
+        # W43 (per-kz alpha): requested per-killzone base-alpha override ({} = pre-W43)
+        "alpha_kz": {k: float(v) for k, v in alpha_kz_map.items()},
         "adaptive_conformal": bool(adaptive_conformal),
         "aci": aci_record,
         "grid": [{k: v for k, v in c.items() if k != "conformal"} for c in candidates],
@@ -827,6 +863,12 @@ def train_advisor(
     min_group_cal: int = 10,  # groups with >= this many pooled val events gate feasibility
     alpha_margin: float
     | dict = DEFAULT_ALPHA_MARGIN,  # W11: per-killzone alpha_eff = max(alpha-margin, 0.02)
+    # W43 (per-kz alpha): {killzone: alpha} or CLI string "SB_PM=0.15,SB_AM=0.10" — per-killzone
+    # BASE conformal miscoverage replacing `alpha` for that killzone at every grid point
+    # (Mondrian validity is per class, Barber et al. 2021 — only the coverage target moves).
+    # Default None -> {} = byte-identical pre-W43 behavior. Recorded in config.json
+    # ("alpha_kz") and metrics.json tuning ("alpha_kz", "alpha_eff_per_killzone") + acted_rule.
+    alpha_kz: dict | str | None = None,
     adaptive_conformal: bool = False,  # W11: ACI refinement over the pooled val tail (default OFF)
     aci_gamma: float = 0.02,  # W11: ACI step size when adaptive_conformal=True
     lgbm_params: dict[str, Any] | None = None,  # ablation PIN overrides for DEFAULT_LGBM_PARAMS
@@ -874,6 +916,8 @@ def train_advisor(
         raise ValueError(f"sizing must be one of {ALL_SIZING_MODES}, got {sizing!r}")
     if cal_method not in (*CAL_METHODS, "auto"):
         raise ValueError(f"cal_method must be one of {CAL_METHODS} or 'auto', got {cal_method!r}")
+    # W43: normalize + validate the per-killzone conformal alpha (unknown kz / bad alpha -> ValueError)
+    alpha_kz_map = _norm_alpha_kz(alpha_kz)
     if embargo_bars is None:
         embargo_bars = cfg.walkforward.embargo_bars  # default = label vertical horizon
     if not alpha_grid:
@@ -945,6 +989,8 @@ def train_advisor(
             "min_group_cal": min_group_cal,
             # W11 (w11-coverage): per-killzone alpha margin + optional ACI
             "alpha_margin": alpha_margin if isinstance(alpha_margin, dict) else float(alpha_margin),
+            # W43 (per-kz alpha): requested per-killzone base-alpha override ({} = pre-W43)
+            "alpha_kz": {k: float(v) for k, v in alpha_kz_map.items()},
             "adaptive_conformal": adaptive_conformal,
             "aci_gamma": aci_gamma,
             "alpha_eff_min": ALPHA_EFF_MIN,
@@ -1262,6 +1308,7 @@ def train_advisor(
             groups=groups_pool,
             min_group_cal=min_group_cal,
             alpha_margin=alpha_margin,  # W11
+            alpha_kz=alpha_kz_map,  # W43: per-killzone base-alpha override
             adaptive_conformal=adaptive_conformal,  # W11
             aci_gamma=aci_gamma,  # W11
             mondrian_pthresh=mondrian_pthresh,  # W33
@@ -1404,6 +1451,7 @@ def train_advisor(
                 groups=np.asarray(fc["kz_val"]) if mondrian else None,
                 min_group_cal=min_group_cal,
                 alpha_margin=alpha_margin,  # W11
+                alpha_kz=alpha_kz_map,  # W43: per-killzone base-alpha override
                 adaptive_conformal=adaptive_conformal,  # W11
                 aci_gamma=aci_gamma,  # W11
                 mondrian_pthresh=mondrian_pthresh,  # W33
@@ -1726,6 +1774,8 @@ def train_advisor(
                 "alpha_eff_per_killzone": pooled_tuning["alpha_eff_per_killzone"],
                 "coverage_band_effective": pooled_tuning["coverage_band_effective"],
                 "alpha_eff_min": pooled_tuning["alpha_eff_min"],
+                # W43 (per-kz alpha): requested per-killzone base-alpha override ({} = pre-W43)
+                "alpha_kz": pooled_tuning.get("alpha_kz", {}),
                 "adaptive_conformal": pooled_tuning["adaptive_conformal"],
                 "aci": pooled_tuning["aci"],
                 "grid": pooled_tuning["grid"],
@@ -1747,6 +1797,14 @@ def train_advisor(
         "conformal_coverage_oos_per_killzone_by_year": cover_kz_year,
         "conformal_alpha_eff_per_killzone": (
             pooled_tuning["alpha_eff_per_killzone"] if pooled_tuning is not None else {}
+        ),
+        # W43 (per-kz alpha): requested per-killzone base-alpha override ({} = pre-W43);
+        # the effective (post-margin) per-kz alpha actually used is in
+        # conformal_alpha_eff_per_killzone above
+        "conformal_alpha_kz": (
+            {k: float(v) for k, v in pooled_tuning.get("alpha_kz", {}).items()}
+            if pooled_tuning is not None
+            else {}
         ),
         # week-6 (ROUND7): GBM mini-grid record + constant-model detector summary
         "lgbm_tuning": lgbm_tuning_record,
@@ -1779,6 +1837,21 @@ def train_advisor(
             # overlapping windows the aggregate counts each event once (last writer
             # wins) while folds double-count it — documented in docs/evaluation.md
             "aggregate_equals_sum_folds": bool(int(oos_act.sum()) == sum_fold_n_act),
+            # W43 (per-kz alpha audit): per-killzone acted n at the EFFECTIVE alpha
+            # (post-margin, from the selected Mondrian advisor) — the same n the gate's
+            # --oos recompute and gate v4's INSUFFICIENT verdict (V4_MIN_N_KZ) key on
+            "per_killzone": {
+                kz: {
+                    "n_events_oos": int((m & mask).sum()),
+                    "n_acted": int((m & mask & oos_act).sum()),
+                    "alpha_eff": (
+                        pooled_tuning["alpha_eff_per_killzone"].get(kz)
+                        if pooled_tuning is not None
+                        else None
+                    ),
+                }
+                for kz, m in kz_groups.items()
+            },
         },
         "mean_act_rate": float(np.mean([r["act_rate"] for r in fold_rows])) if fold_rows else 0.0,
         "n_acted_trades": int(oos_act.sum()),

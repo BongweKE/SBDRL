@@ -134,6 +134,28 @@ W11 adds three things (all recorded, all default-safe):
   0.088). Conclusion: keep the expanding val tail as the more-data fix, keep `auto` as the
   simpler-calibrator fallback for small/step-like tails; do not expect Platt to fix ECE on its own.
 
+### W43: per-killzone conformal alpha (`--alpha-kz SB_PM=0.15,...`)
+
+`train_advisor(alpha_kz=...)` (Modal: `--alpha-kz "SB_PM=0.15,SB_AM=0.10"`) overrides the **global
+grid alpha** as the *base* miscoverage for the named killzones only, at every `(alpha, p_thresh)`
+grid point: the group's Mondrian quantile is fit at
+`alpha_eff_g = max(alpha_kz[g] - margin_g, ALPHA_EFF_MIN=0.02)` (margin from `alpha_margin` as in
+W11). Validation lives in `sbdrl.models.calibration.parse_alpha_kz`: unknown killzone ->
+`ValueError`; alpha must be in the **open** interval `(0, 0.5)`; empty -> `{}` =
+**byte-identical pre-W43 behavior** (every group uses the global alpha). Semantics: a **larger**
+alpha -> smaller `q_hat` -> narrower sets (lower coverage target) -> **more singleton {win} acts**
+in that killzone. Legitimacy: Mondrian (per-class) conformal validity holds within each group
+regardless of the alpha used by other groups (Barber, Candès, Ramdas & Tibshirani 2021,
+"Conformal prediction beyond exchangeability", Ann. Statist. — the finite-sample guarantee
+`coverage_g >= 1 - alpha_g` needs only within-group exchangeability), so a per-killzone alpha
+changes only the per-group coverage *target*, never the validity of the procedure. This is a
+**model/tuning knob, not a gate change** — `scripts/eval_gate.py` is untouched, so no ADR.
+Recorded per run: `config.json["alpha_kz"]`, `metrics.json["tuning"]["alpha_kz"]` +
+`["alpha_eff_per_killzone"]` (effective, post-margin), `metrics.json["conformal_alpha_kz"]`, and
+the per-killzone acted n at the effective alpha in `metrics.json["acted_rule"]["per_killzone"]`
+(`{kz: {n_events_oos, n_acted, alpha_eff}}` — the same n gate v4's INSUFFICIENT verdict keys on).
+Design note: `docs/research/w43-perkz-alpha-2026-12-19.md`.
+
 ## Registry & versioning (ADR-0006)
 - Every run → `runs/<run_id>/{config.json, metrics.json, artifacts/}` (`run_id=<exp>-<git_sha>-<ts>`).
 - Final model = one versioned bundle on **HF Hub** `h0d4r1/sbdrl-models/<name>@vX.Y.Z/` containing:
