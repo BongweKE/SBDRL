@@ -71,7 +71,7 @@ from sbdrl.models.calibration import (
     proba3,
 )
 from sbdrl.models.calibration import predict_set as conformal_predict_set
-from sbdrl.train import WIN_CLASS_IDX, act_rule
+from sbdrl.train import WIN_CLASS_IDX, act_rule, meta_gate  # W39: meta_gate for meta-labeling
 
 # The one act rule's acted singleton is the "win" class (+1) in the conformal matrix.
 WIN_LABEL = CONFORMAL_CLASSES[WIN_CLASS_IDX]
@@ -455,6 +455,9 @@ def advise_bars(
       W35: a fold model may be a ``PerKillzoneGBMs`` ensemble (bundle
       ``per_kz_models=True``) — then each bar is scored by its OWN killzone's GBM
       (``predict_proba_with_groups``); plain GBMs ignore the groups.
+    - W39: when the bundle ships ``meta_model`` (+ ``meta_feature_cols``,
+      ``meta_tau``, ``cost``), the meta-labeling gate is applied AFTER the act rule
+      (combined with the per-kz p_thresh path): ``act = act_rule(...) & meta_gate(...)``.
     - ``direction`` per bar comes from ``labels_path`` (event direction) when given, else
       from the bar's own FVG flags (``fvg_bull``/``fvg_bear``), else 0 (flat).
     - Bars outside the killzones (or outside the ``killzone``/``killzones`` filter when
@@ -530,8 +533,18 @@ def advise_bars(
         ]
     else:
         act = np.zeros(len(feats), dtype=bool)
+        sets = np.ones((len(feats), len(CONFORMAL_CLASSES)), dtype="int8")  # W39: full set size
         set_labels = [list(_superset_labels(flat_mass)) for _ in range(len(feats))]
     act = act & scored  # outside killzones -> abstain, always
+    # W39 (lit-review #81 item A — AFML meta-labeling act rule v2): when the bundle
+    # ships a meta model, apply the meta gate AFTER the act rule — combined with the
+    # per-kz p_thresh path too: act = act_rule(...) & meta_gate(...)
+    meta_model = bundle.get("meta_model")
+    meta_tau = float(bundle.get("meta_tau", 0.5))
+    cost_b = float(bundle.get("cost", 0.0))
+    if meta_model is not None:
+        mg = meta_gate(meta_model, np.nan_to_num(p_cal), sets.sum(axis=1), cost_b, kz, meta_tau)
+        act = act & mg
 
     tiers = [tier_of(bool(a), float(p), p_thresh) for a, p in zip(act, p_cal, strict=True)]
     out_mask = scored | include_outside
@@ -565,8 +578,16 @@ def advise_bars(
         "flat_mass": flat_mass,
         "has_calibrator": calibrator is not None,
         "has_conformal": conformal is not None,
+        # W39: meta-labeling gate (bundle meta_model applied after the act rule)
+        "meta_gate": meta_model is not None,
+        "meta_tau": meta_tau if meta_model is not None else None,
         "direction_source": direction_source,
-        "act_rule": "conformal singleton {win} AND p_cal >= p_thresh (same rule as train.py)",
+        "act_rule": (
+            "conformal singleton {win} AND p_cal >= p_thresh AND meta_p >= meta_tau "
+            "(meta-labeling act rule v2, same as train.py)"
+            if meta_model is not None
+            else "conformal singleton {win} AND p_cal >= p_thresh (same rule as train.py)"
+        ),
         "gate": None,  # bar mode has no run metrics; use `sbdrl advise --run-dir` for those
         "honest_finding": HONEST_FINDING,
     }
