@@ -292,6 +292,63 @@ there). All groups are covered by future-mutation leak tests through
 `pipeline.build_features` (volume on and off) plus known answers at session/week/month
 boundaries (`tests/test_features.py`, W16 block).
 
+## 9. OTE / session / dealing-range features (`features/ote.py`, W41)
+
+New ablatable groups registered in `FEATURE_GROUPS` — `--extra-drop-cols ote_` removes the
+whole `ote_` group, `--extra-drop-cols sess_` the whole `sess_` group (prefix match in
+`train.select_feature_cols`; both can be dropped independently). Wired in
+`pipeline.build_features` right after the week-5 layer (it reuses the causal `fvg_*`,
+`swing_high/low`, `dol_buy/dol_sell`, `ATR` columns). **These are NOT the dropped `htf_`
+group**: no resampled HTF bars — session-level references and entry-relative distances,
+all ATR-normalized (see `docs/research/ote-session-features-2026-12-19.md` for the leakage
+argument and why they differ from `htf_`).
+
+Sign convention for every distance: **signed `(level − price) / ATR`** — positive = the
+reference level is above price. All references are COMPLETED periods only (session/day
+lookups use a strictly-smaller session id / strictly-earlier date on the period frame,
+so the current session/day is never visible); the current ISO-week open is the bar's own
+week's first Open (causal). NY session assignment is by NY hour via the IANA tz
+(America/New_York, DST-safe — known-answer DST tests pin 2024-03-10 / 2024-11-03).
+
+**Zero-NaN policy**: every column is finite everywhere; where a reference does not exist
+yet (first day/session of the sample) or ATR is undefined (first `atr_window−1` bars) or
+the leg/FVG is absent/stale, the value is `0` and the matching `*_has_*` existence flag is
+`0` (flag `1` = genuine value, so a real zero distance stays distinguishable).
+
+`ote_` group (`OTE_FEATURE_COLUMNS`):
+- `ote_dist_to_fvg_ce` — signed distance of close to the **consequent encroachment** (CE =
+  50% midpoint) of the most recent VALID FVG (age ≤ `fvg_max_age` = 200 bars), in ATR:
+  `(CE − close)/ATR`. Reuses the causal `detect_fvg` zone columns.
+- `ote_has_fvg`, `ote_fvg_dir` — existence flag (+1 bull / −1 bear / 0 none) of that FVG.
+- `ote_dist_to_dol` — signed distance to the **nearest draw-on-liquidity** candidate in
+  ATR, from the enriched `dol_buy`/`dol_sell` (PDH/PDL, prev-week, session-so-far,
+  equal-H/L clusters, HTF FVG levels; base `draw_on_liquidity_levels` when absent):
+  `(dol − close)/ATR` on the nearer side. `ote_dol_side` (+1 buy-side above / −1 sell-side
+  below / 0 none), `ote_has_dol`.
+- `ote_fib_pos` — position of close within the **last impulse leg** as a fib fraction
+  (0..1+, can exceed 1 on overshoot): leg = last two CONFIRMED swing pivots
+  (`detect_swings`, shifted by `swing_n`); up leg low→high: `(high − close)/(high − low)`,
+  down leg high→low: `(close − low)/(high − low)`. `ote_leg_dir` (+1/−1/0), `ote_has_leg`.
+- `ote_fib_62` / `ote_fib_705` / `ote_fib_79` — band flags `|fib_pos − level| ≤ 0.03` for
+  the ICT OTE retracement levels 62% / 70.5% / 79% (spec 2.4, window 08:30–11:00 NY is
+  already enforced on the `ote62/705/79` label entry modes, not duplicated here).
+
+`sess_` group (`SESS_FEATURE_COLUMNS`) — for each reference, the signed distance from
+**close** (`sess_<ref>_<part>`) and from **open** (`sess_<ref>_<part>_from_open`), in ATR,
+plus `sess_has_<ref>`:
+- `sess_prev_day_high/low/mid` — previous NY **day** high/low/mid = PDH/PDL (the primary
+  ICT draw on liquidity) and their midpoint.
+- `sess_prev_ny_high/low/mid`, `sess_prev_london_high/low/mid`, `sess_asia_high/low/mid` —
+  previous completed NY / London / Asian session high/low/mid (session partition by NY
+  hour: Asian 20:00–03:00, London 03:00–10:00, NY 10:00–17:00+; a bar never sees its own
+  session's aggregate — lookup is the last same-name session with a strictly smaller
+  session id).
+- `sess_week_open` — current ISO-week open (NY-date week) distance.
+
+All groups are covered by known-answer tests (fib/CE/DoL/prev-session arithmetic, DST
+boundaries), the zero-NaN test, and future-mutation leak tests standalone AND through
+`pipeline.build_features` (`tests/test_ote_features.py`).
+
 ## Engineering notes
 - Detectors are pure functions of OHLCV, unit-tested with known answers + future-mutation
   leak tests; feature matrix cached to `data/processed/features.parquet`.
