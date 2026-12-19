@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-18T21:44:42Z",
+ "generated_at": "2026-12-19T04:09:30Z",
  "baseline": {
   "run_id": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
   "metrics_source": "evals/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-metrics.json",
@@ -413,6 +413,14 @@
    "best_run": "pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115",
    "n_runs": 3,
    "note": "5sym-s15 18/21 (ECE 0.0487 PASS + pooled CI +0.012 + AM ci +0.014; n=277, PM ci fail); 6sym-s15 15/21 (n=302 PASS, ECE 0.0392 PASS, but pooled CI -0.147 FAIL, AM negative, DSR 0.809 FAIL - US30USD acted trades anti-predictive net ~-0.22R each, consistent with PR #73 transfer finding); 5sym-s20 control 16/21 (n=297, ci -0.052); trio n>=300+ECE<=0.05+pooled CI>0 never co-occurs; gate ceiling 18/21 confirmed across W21-W37 (67 pool runs); dual-variant promotion: primary pool-w30-3sym-m12-vf8-s20-mon-auto-ma20 + calibrated variant pool-w37-5sym-shrink-mon-s15 (HF e2472658)"
+  },
+  {
+   "wave": "W38",
+   "best_pass": 15,
+   "best_total": 21,
+   "best_run": "pool-w38-5sym-shrink-mon-s15-td330-8e2347d-20261219-035320",
+   "n_runs": 3,
+   "note": "longer-OOS-span hypothesis REJECTED: td300 (train 365->300d, 227 folds, OOS 1734/2358) 13/21 (n=289, pooled ci -0.144, ECE 0.0505 FAIL, DSR 0.742 FAIL); td330 15/21 (n=294, ci -0.091, ECE 0.0658 FAIL); older OOS events degrade CI/ECE/DSR and PM acted count does not rise (27/26 vs 30 at W37). fp08 gate-side --fill-prob 0.8 haircut on td300 is a pure linear scale (PM +0.037 ci -0.345 = 0.8x), can never lift ci_lo>0. td300-m10 (alpha_margin 0.12->0.10) 15/21: n=327 PASS but PM -0.159 negative + PM coverage 0.842 FAIL, pooled ci -0.112 - looser margin buys n at the cost of PM expectancy. Ceiling 18/21 holds across W21-W38 (70 pool runs). W39 plan: AFML meta-labeling act rule + beta calibration (lit-review PR #81 top recs)."
   }
  ],
  "ledger": [
@@ -1196,6 +1204,39 @@
    "dsr": 0.9996,
    "n": 409,
    "ece": 0.0454
+  },
+  {
+   "run_id": "pool-w38-5sym-shrink-mon-s15-td300-8e2347d-20261219-035319",
+   "wave": "W38",
+   "pass": 13,
+   "pass_total": 21,
+   "net_expR": -0.4177,
+   "pbo": 0.076,
+   "dsr": 0.742,
+   "n": 431,
+   "ece": 0.0505
+  },
+  {
+   "run_id": "pool-w38-5sym-shrink-mon-s15-td330-8e2347d-20261219-035320",
+   "wave": "W38",
+   "pass": 15,
+   "pass_total": 21,
+   "net_expR": -0.3442,
+   "pbo": 0.042,
+   "dsr": 0.987,
+   "n": 439,
+   "ece": 0.0658
+  },
+  {
+   "run_id": "pool-w38-5sym-shrink-mon-s15-td300-m10-8e2347d-20261219-035321",
+   "wave": "W38",
+   "pass": 15,
+   "pass_total": 21,
+   "net_expR": -0.3714,
+   "pbo": 0.071,
+   "dsr": 0.95,
+   "n": 489,
+   "ece": 0.0505
   }
  ]
 }

@@ -2,6 +2,29 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND29 council readout — W38: longer-OOS-span REJECTED; fp08 haircut is scale-only; margin buys n at PM's cost; ceiling 18/21 holds (W21–W38, 70 pool runs) — 2026-12-19 — branch `fix/round29` (#82)
+Docs-only round: `docs/council/ROUND29_W38.md` (W38 pooled wave, 3 runs + 1 gate-side fp08 variant). Gate v2
+excl-London `--oos` re-run in this worktree on read-only copies from the `sbdrl-runs` volume staging
+`/tmp/w38/runs` — byte-identical check values to the wave-time gates on all 3 runs + fp08
+(`/tmp/w38/logs/gate-td300{,-fp08-fp0.8}.txt`, `gate-td330.txt`, `gate-td300-m10.txt`): parents W37
+`pool-w37-5sym-shrink-mon-s15` 18/21 (n=277, PM +0.069 ci −0.612, ECE 0.0487). W38 arms (5sym shrink-mon s15):
+`td300` (train 365→300d, 227 folds, OOS 1734/2358) **13/21** (n=289, pooled +0.004 ci **−0.144 FAIL**, AM
+−0.0002, PM +0.046 ci −0.431, ECE **0.0505 FAIL**, DSR **0.742 FAIL**, PBO 0.076, breakeven 1.03R);
+`td330` (train 330d) **15/21** (n=294, pooled +0.174 ci −0.091, ECE 0.0658 FAIL, DSR 0.987, breakeven 2.47R);
+`td300-m10` (alpha_margin 0.12→0.10) **15/21** (**n=327 PASS**, DSR 0.950, but PM **−0.159** negative, PM
+coverage **0.842 FAIL**, pooled ci −0.112, ECE 0.0505). Gate-side `td300 --fill-prob 0.8` (fp08, no
+retrain): 13/21, every value exactly 0.8× td300 (PM +0.037 ci −0.345; pooled ci −0.115) — a pure linear
+scale, structurally incapable of ci_lo>0; no CSV row (gate-side variant, csv schema has no note column).
+Verdicts: (1) **longer-OOS-span hypothesis REJECTED** — older OOS events degrade CI/ECE/DSR and PM acted
+count does not rise (27/26 vs 30 at W37, base ~0.245); (2) fill-prob haircut cannot fix ci>0; (3) looser
+margin buys n at the cost of PM expectancy + coverage; (4) **ceiling 18/21 holds across W21–W38 (70 pool
+runs)**, W37 5sym-s15 remains champion + calibrated variant (HF `e2472658`); (5) PM per-kz ci>0 unsolved in
+every wave (~26–33 acted PM trades) — hard statistical blocker; (6) **W39 plan**: AFML meta-labeling act
+rule v2 + beta/GETS per-kz calibration (lit-review PR #81 top recs). 3 W38 run rows appended to
+`docs/analysis/run-metrics.csv` (139 → 142, generator validated byte-for-byte against the W37 row first),
+3 metrics files copied to `evals/` (146 → 149), dashboard `metrics.json` ledger 71 → 74 + W38 wave
+(17 → 18, schema unchanged vs `dashboard/lib/metrics.ts`, native indent=1 preserved).
+
 ## ROUND28 council readout — W37 FINAL: ceiling 18/21 confirmed (W21–W37, 67 pool runs); 6sym US30USD anti-predictive; dual-variant promotion — 2026-12-18 — branch `fix/round28` (#80)
 Docs-only round: `docs/council/ROUND28_W37_FINAL.md` (W37 final pooled wave, 3 runs). Gate v2
 excl-London `--oos` re-run in this worktree on read-only copies from the `sbdrl-runs` volume staging
