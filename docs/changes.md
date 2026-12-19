@@ -2,6 +2,31 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND30 council readout — W39 FINAL: meta-label near no-op (0/408 dropped), beta loses to shrink (ECE 0.0563 vs 0.0487), ceiling 18/21 over W21–W39 (74 pool runs), final promoted pair unchanged — 2026-12-19 — branch `fix/round30` (#TBD)
+Docs-only round: `docs/council/ROUND30_W39_FINAL.md` (W39 final pooled wave, 4 runs, PR #83 levers). Gate v2
+excl-London `--oos` re-run in this worktree on read-only copies from the w39 agent worktree
+`/home/pro-g/w39wt/runs` — byte-identical `[PASS]/[FAIL]` + `value=` lines to the wave-time gates
+(`/home/pro-g/w39wt/logs/gate-w39-*.txt`, diff 0 lines on all 4 runs). PR #83 code on main @ `2dc57ef`: AFML
+meta-label act rule v2 (meta GBM on pooled val tails, features [p_cal, set_size, cost_R, kz one-hots],
+label net>0, tau grid {0.5,0.6,0.7} val-tuned; bundle ships meta_model; advisor roundtrip plain/per-kz/meta;
+7 tests green) + BetaCalibrator (3-param sigmoid(a*L+b+c*|L|), scipy L-BFGS-B on val log-loss) in CAL_METHODS.
+W39 arms (5sym pool, vf8, s15, shrink/beta + mondrian): `shrink-mon-s15-meta` **18/21** — gate-identical to the
+W37 parent (meta gate dropped **0/408** OOS acts; tau=0.7, val precision 0.789 — near no-op);
+`shrink-mon-s15-meta-m10` **17/21** (n=**311 PASS**, PBO 0.005, but pooled ci **−0.023 FAIL**);
+`beta-mon-s15` **16/21** (n=315, **ECE 0.0563 FAIL** — beta LOSES to shrink 0.0487, pooled +0.179 ci −0.060);
+`beta-mon-s15-meta` **16/21** (PM point **+0.347** ci −0.827 — meta lifted the PM point +0.12R on the beta arm
+but ci still deeply negative at ~11 acted PM trades; pushed to HF `0f683e25`). Verdicts: (1) meta-labeling safe
+but not gate-moving with current meta features (follow-up: richer meta features — fold-ensemble std, spread,
+dist_dol_R); (2) beta calibration dominated by shrink-Mondrian — REJECTED; (3) **ceiling 18/21 confirmed across
+W21–W39 (74 pool runs)**; (4) PM per-kz ci>0 is a statistical-power wall (~26–33 acted PM trades at base
+~0.246) — unsolved by 18 waves of levers; (5) **final promoted pair unchanged**: PRIMARY
+`pool-w30-3sym-m12-vf8-s20-mon-auto-ma20` + CALIBRATED `pool-w37-5sym-shrink-mon-s15` (ECE pass, HF `e2472658`),
+both in `evals/baseline.json` `variants`. Standing references: PR #84 RAM/disk hygiene gotcha, PR #81 lit-review.
+4 W39 run rows appended to `docs/analysis/run-metrics.csv` (142 → 146 data rows, generator validated byte-for-byte
+against the W37 row first; `meta_label=True` flag token added for the two meta runs), 4 metrics files copied to
+`evals/` (149 → 153), dashboard `metrics.json` ledger 74 → 78 + W39 wave (18 → 19, schema unchanged vs
+`dashboard/lib/metrics.ts`, native indent=1 preserved, diff 53 insertions / 1 deletion = generated_at).
+
 ## ROUND29 council readout — W38: longer-OOS-span REJECTED; fp08 haircut is scale-only; margin buys n at PM's cost; ceiling 18/21 holds (W21–W38, 70 pool runs) — 2026-12-19 — branch `fix/round29` (#82)
 Docs-only round: `docs/council/ROUND29_W38.md` (W38 pooled wave, 3 runs + 1 gate-side fp08 variant). Gate v2
 excl-London `--oos` re-run in this worktree on read-only copies from the `sbdrl-runs` volume staging
