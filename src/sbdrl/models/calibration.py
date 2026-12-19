@@ -69,6 +69,18 @@ flips PM expectancy negative):
   so ``cal_method="shrink"`` flows through ``fit_calibrator`` / the train.py
   expanding-tail auto loop / ``fit_group_calibrators`` (Mondrian per-killzone shrink)
   exactly like isotonic/platt.
+
+W39 (lit-review PR #81 top item B — Kull & Nielsen 2019 beta calibration):
+- :class:`BetaCalibrator` — the 3-parameter beta calibrator in logit space,
+  ``p' = sigmoid(a*L + b + c*|L|)`` with ``L = logit(p)``. The ``c*|L|`` term is what
+  makes it "beta" (asymmetric reshaping of the two logit tails — the raw GBM is
+  overconfident at BOTH extremes, and isotonic at small n is step-like while Platt
+  forces symmetry through the origin in L). ``(a, b, c)`` are fit by
+  ``scipy.optimize.minimize`` (L-BFGS-B) on the held-out val slice only, minimizing
+  the Bernoulli log-loss of ``p'`` — deterministic (fixed init ``a=1, b=0, c=0`` =
+  identity). ``method="beta"`` is in :data:`CAL_METHODS`, so it flows through
+  ``fit_calibrator`` / the train.py expanding-tail ``auto`` loop /
+  ``fit_group_calibrators`` (Mondrian per-killzone beta) exactly like the others.
 """
 
 from __future__ import annotations
@@ -79,8 +91,8 @@ import numpy as np
 from sklearn.isotonic import IsotonicRegression
 
 # Calibrator methods supported by fit_calibrator. "auto" (isotonic vs platt vs
-# shrink, chosen on val Brier only) is resolved in train.py, not here.
-CAL_METHODS: tuple = ("isotonic", "platt", "shrink")
+# shrink vs beta, chosen on val Brier only) is resolved in train.py, not here.
+CAL_METHODS: tuple = ("isotonic", "platt", "shrink", "beta")
 
 # W35: shrinkage grid for ShrinkCalibrator — w=1.0 is the identity (kept in the grid
 # so a well-calibrated tail keeps the raw proba); CV picks the Brier-minimizing w.
@@ -226,6 +238,77 @@ class ShrinkCalibrator:
         return np.clip(self.w_ * p + (1.0 - self.w_) * self.base_, 0.0, 1.0)
 
 
+class BetaCalibrator:
+    """W39: 3-parameter BETA calibration (Kull & Nielsen 2019) in logit space.
+
+    ``p' = sigmoid(a*L + b + c*|L|)`` with ``L = logit(p)``. The ``c*|L|`` term makes
+    the map asymmetric in the two logit tails — that is the beta calibrator (it is
+    the logistic form of the Beta-CDF mapping; Platt is the ``c=0`` special case,
+    so beta strictly generalizes it). Raw GBM probas are overconfident at BOTH
+    extremes; isotonic at small n is step-like. ``(a, b, c)`` are fit by
+    ``scipy.optimize.minimize`` (L-BFGS-B, deterministic fixed init ``(1, 0, 0)`` =
+    identity) minimizing the Bernoulli log-loss of ``p'`` on the given (held-out
+    val) slice ONLY — never OOS. Degenerate slices (n < 2 or single class) keep the
+    identity ``(1, 0, 0)``.
+
+    Attributes after ``fit``: ``a_``, ``b_``, ``c_``, ``nll_`` (mean NLL at the
+    optimum), ``n_``.
+    """
+
+    _EPS = 1e-6
+
+    def __init__(self) -> None:
+        self.a_: float = 1.0
+        self.b_: float = 0.0
+        self.c_: float = 0.0
+        self.nll_: float | None = None
+        self.n_: int = 0
+
+    def _map(self, p: np.ndarray) -> np.ndarray:
+        L = _logit(p, eps=self._EPS)
+        z = self.a_ * L + self.b_ + self.c_ * np.abs(L)
+        # numerically stable sigmoid
+        return np.where(z >= 0, 1.0 / (1.0 + np.exp(-z)), np.exp(z) / (1.0 + np.exp(z)))
+
+    def fit(self, y_true: np.ndarray, p: np.ndarray) -> BetaCalibrator:
+        from scipy.optimize import minimize
+
+        y = np.asarray(y_true, dtype=float)
+        p = np.clip(np.asarray(p, dtype=float), self._EPS, 1.0 - self._EPS)
+        if len(y) != len(p):
+            raise ValueError("y_true must align with p")
+        n = len(y)
+        self.n_ = int(n)
+        if n < 2 or np.unique(y).size < 2:
+            # degenerate slice: no signal to calibrate against -> identity (1, 0, 0)
+            self.a_, self.b_, self.c_ = 1.0, 0.0, 0.0
+            self.nll_ = None
+            return self
+        L = _logit(p, eps=self._EPS)
+        absL = np.abs(L)
+
+        def nll(theta: np.ndarray) -> float:
+            a, b, c = theta
+            z = a * L + b + c * absL
+            # log-loss via log-sigmoid (stable): -(y*log(sig(z)) + (1-y)*log(1-sig(z)))
+            # = mean(softplus(z) - y*z)
+            return float(np.mean(np.logaddexp(0.0, z) - y * z))
+
+        res = minimize(
+            nll,
+            x0=np.array([1.0, 0.0, 0.0]),  # identity init — deterministic
+            method="L-BFGS-B",
+            bounds=[(0.0, 20.0), (-20.0, 20.0), (-20.0, 20.0)],
+        )
+        self.a_, self.b_, self.c_ = (float(v) for v in res.x)
+        self.nll_ = float(res.fun)
+        return self
+
+    def predict(self, p: np.ndarray) -> np.ndarray:
+        """Calibrated probability ``sigmoid(a*L + b + c*|L|)`` in [0, 1]."""
+        return np.clip(self._map(np.asarray(p, dtype=float)), 0.0, 1.0)
+
+
 def fit_calibrator(y_true: np.ndarray, proba: np.ndarray, method: str = "isotonic"):
     """Fit a probability calibrator on (y_true, proba) and return the fitted object.
 
@@ -234,9 +317,10 @@ def fit_calibrator(y_true: np.ndarray, proba: np.ndarray, method: str = "isotoni
     ``train.py`` the calibrator is fit on the EXPANDING val tail (all purged val
     events up to the fold), while ``cal_brier`` stays on the held-out tail.
 
-    ``method``: ``"isotonic"`` (default), ``"platt"`` (logistic on logit(p)), or
+    ``method``: ``"isotonic"`` (default), ``"platt"`` (logistic on logit(p)),
     ``"shrink"`` (W35: CV-selected shrinkage toward the base rate, see
-    :class:`ShrinkCalibrator`). ``"auto"`` is resolved by the caller on val Brier
+    :class:`ShrinkCalibrator`), or ``"beta"`` (W39: 3-parameter beta calibration,
+    see :class:`BetaCalibrator`). ``"auto"`` is resolved by the caller on val Brier
     only (see train.py).
     """
     p = proba[:, -1] if proba.ndim == 2 else proba
@@ -248,6 +332,8 @@ def fit_calibrator(y_true: np.ndarray, proba: np.ndarray, method: str = "isotoni
         return PlattCalibrator().fit(p, y_true)
     if method == "shrink":
         return ShrinkCalibrator().fit(y_true, p)
+    if method == "beta":
+        return BetaCalibrator().fit(y_true, p)
     raise ValueError(
         f"method must be one of {CAL_METHODS} (or 'auto' resolved by the caller), got {method!r}"
     )

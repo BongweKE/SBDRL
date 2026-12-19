@@ -284,6 +284,9 @@ def _proba3(p: np.ndarray, flat_mass: float = 0.0) -> np.ndarray:
     return proba3(p, flat_mass=flat_mass)
 
 
+KILLZONE_NAMES = ("SB_London", "SB_AM", "SB_PM")
+
+
 def act_rule(sets: np.ndarray, p_cal: np.ndarray, p_thresh: float | np.ndarray) -> np.ndarray:
     """THE one act rule, used identically per fold, for pooled tuning, and in the
     aggregate: act iff the conformal set is the singleton {win} AND p_cal >= p_thresh.
@@ -294,6 +297,63 @@ def act_rule(sets: np.ndarray, p_cal: np.ndarray, p_thresh: float | np.ndarray) 
     """
     sets = np.asarray(sets)
     return (sets.sum(axis=1) == 1) & (sets[:, WIN_CLASS_IDX] == 1) & (np.asarray(p_cal) >= p_thresh)
+
+
+# W39 (lit-review PR #81 top item A — AFML ch.3 meta-labeling act rule v2): the
+# secondary "meta" GBM is fit on the POOLED purged/embargoed val tails ONLY, on
+# features that are all available at act time — [p_cal, conformal set size, cost_R,
+# killzone one-hots]. |ret| is NEVER a feature (it is the label side). The meta
+# label is ``y_meta = 1{ret_R * pos - cost > 0}`` where ``pos`` is the PRIMARY's
+# act flag on the val tail (0/1): "the primary's acted trade would have been net
+# positive". At OOS the act rule v2 is ``act = primary_act & (meta_p >= meta_tau)``.
+META_FEATURE_COLS: tuple[str, ...] = (
+    ("p_cal", "set_size", "cost_R") + tuple(f"kz_{k}" for k in KILLZONE_NAMES) + ("kz_other",)
+)
+META_TAU_GRID: tuple[float, ...] = (0.5, 0.6, 0.7)  # tuned on pooled val net R only
+
+
+def meta_feature_frame(
+    p_cal: np.ndarray, set_size: np.ndarray, cost: float, kz: np.ndarray
+) -> pd.DataFrame:
+    """W39: the meta-labeler feature frame (same columns at train val time, OOS time,
+    and in advisor.py bar mode — :data:`META_FEATURE_COLS`).
+
+    ``cost_R`` is the per-event cost (scalar broadcast — train_advisor only carries
+    the scalar ``cost``; the per-(symbol, killzone) realistic cost lives in the eval
+    cost model, and the killzone one-hots let the meta GBM modulate by killzone).
+    """
+    p_cal = np.asarray(p_cal, dtype=float)
+    set_size = np.asarray(set_size, dtype=float)
+    kz = np.asarray(kz).astype(str)
+    n = len(p_cal)
+    if len(set_size) != n or len(kz) != n:
+        raise ValueError("p_cal, set_size, kz must align")
+    data: dict[str, np.ndarray] = {
+        "p_cal": p_cal,
+        "set_size": set_size,
+        "cost_R": np.full(n, float(cost), dtype=float),
+    }
+    for k in KILLZONE_NAMES:
+        data[f"kz_{k}"] = (kz == k).astype(float)
+    data["kz_other"] = (~np.isin(kz, KILLZONE_NAMES)).astype(float)
+    return pd.DataFrame(data, columns=list(META_FEATURE_COLS))
+
+
+def meta_gate(
+    meta_model,
+    p_cal: np.ndarray,
+    set_size: np.ndarray,
+    cost: float,
+    kz: np.ndarray,
+    tau: float,
+) -> np.ndarray:
+    """W39: the meta gate — ``meta_model.predict_proba(meta_feats)[:, 1] >= tau``.
+
+    Applied as ``act = primary_act & meta_gate(...)`` at OOS (and in advisor.py bar
+    mode on top of the act_rule, combined with the per-kz p_thresh path).
+    """
+    X = meta_feature_frame(p_cal, set_size, cost, kz)
+    return np.asarray(meta_model.predict_proba(X)[:, 1] >= float(tau), dtype=bool)
 
 
 def _sha256_file(path: Path) -> str:
@@ -393,9 +453,6 @@ def _load_pooled_event_dataset(
         if kz in feats.columns:
             meta[kz] = merged_i[kz]
     return X, y, meta
-
-
-KILLZONE_NAMES = ("SB_London", "SB_AM", "SB_PM")
 
 
 def _killzone_from_sb(M: np.ndarray, sb: list[str], n: int) -> np.ndarray:
@@ -668,9 +725,7 @@ def tune_act_rule(
                 act_g = act_rule(sets_best[m], p_cal[m], float(p_th))
                 if act_g.sum() == 0 or act_g.mean() < min_act_rate * 0.5:
                     continue
-                net_g = float(
-                    np.sum(strategy_pnl_R(np.where(act_g, 1.0, 0.0), ret_R[m], cost))
-                )
+                net_g = float(np.sum(strategy_pnl_R(np.where(act_g, 1.0, 0.0), ret_R[m], cost)))
                 if net_g > best_net:
                     best_net, best_g = net_g, float(p_th)
             p_thresh_per_group[str(g)] = best_g
@@ -761,6 +816,16 @@ def train_advisor(
     # (e.g. ("htf_",) drops the whole htf_ group for the features on/off arm); recorded in
     # runs/<run_id>/config.json under "extra_drop_cols".
     extra_drop_cols: tuple[str, ...] = (),
+    # W39 (lit-review #81 item A, AFML ch.3 meta-labeling act rule v2): fit a second
+    # small GBM (DEFAULT_LGBM_PARAMS) on the POOLED purged val tails ONLY, features =
+    # META_FEATURE_COLS ([p_cal, set size, cost_R, killzone one-hots]; |ret| NEVER a
+    # feature), label y_meta = 1{ret_R*pos - cost > 0} (pos = primary act flag: "the
+    # primary's acted trade would have been net positive"). OOS act rule v2:
+    # act = primary_act & (meta_p >= meta_tau); meta_tau tuned on the val grid
+    # meta_tau_grid by val net R only. Requires tune_mode="pooled". The bundle ships
+    # meta_model + meta_feature_cols + meta_tau + cost (advisor.py applies the gate).
+    meta_label: bool = False,
+    meta_tau_grid: tuple[float, ...] = META_TAU_GRID,
 ) -> dict:
     if tune_mode not in ("pooled", "per_fold"):
         raise ValueError(f"tune_mode must be 'pooled' or 'per_fold', got {tune_mode!r}")
@@ -830,6 +895,8 @@ def train_advisor(
             "flat_mass": flat_mass,
             "cal_method": cal_method,
             "cal_mondrian": cal_mondrian,  # W30: per-killzone calibrators (ECE gate arm)
+            "meta_label": bool(meta_label),  # W39: AFML meta-labeling act rule v2
+            "meta_tau_grid": [float(t) for t in meta_tau_grid],  # W39: val net-R grid
             "mondrian_pthresh": mondrian_pthresh,  # W33: per-killzone act threshold
             "per_kz_models": bool(per_kz_models),  # W35: per-killzone GBMs (PM-ci gate arm)
             # week-7 (ROUND8): Mondrian per-killzone quantiles + expanding-tail calibration
@@ -906,6 +973,9 @@ def train_advisor(
                 "X_val": X_val,
                 "y_val": y_val,
                 "ret_val": meta["ret_R"].to_numpy()[val_pos],
+                # W39 (meta-labeling): direction per val event (the primary's side) —
+                # needed to price the meta-gated val net R when tuning meta_tau
+                "dir_val": meta["direction"].to_numpy()[val_pos],
                 # week-7 (ROUND8): killzone per val/test event — the Mondrian grouping key
                 "kz_val": killzone_array_pos(meta, val_pos),
                 "kz_te": killzone_array_pos(meta, te_pos),
@@ -1077,8 +1147,12 @@ def train_advisor(
         g_exp = np.concatenate(exp_g) if cal_mondrian else None
         y_val_arr = spec["y_val"].to_numpy()
         calibrator, cal_method_sel, cal_briers = _fit_expanding_calibrator(
-            p_exp, y_exp, np.asarray(f["proba_val"], dtype=float), y_val_arr,
-            g_exp=g_exp, g_cur=np.asarray(spec["kz_val"]),
+            p_exp,
+            y_exp,
+            np.asarray(f["proba_val"], dtype=float),
+            y_val_arr,
+            g_exp=g_exp,
+            g_cur=np.asarray(spec["kz_val"]),
         )
         if cal_mondrian and isinstance(calibrator, dict):
             p_cal_val = apply_group_calibrators(calibrator, f["proba_val"], spec["kz_val"])
@@ -1104,6 +1178,7 @@ def train_advisor(
                 "p_cal_val": p_cal_val,
                 "y_val": y_val_arr,
                 "ret_val": np.asarray(spec["ret_val"], dtype=float),
+                "dir_val": np.asarray(spec["dir_val"], dtype=float),  # W39: meta-label side
                 "cal_brier": cal_brier,
                 "cal_brier_candidates": cal_briers,
                 "cal_method": cal_method_sel,
@@ -1119,6 +1194,11 @@ def train_advisor(
     p_pool = np.concatenate([fc["p_cal_val"] for fc in fold_cache]) if fold_cache else np.array([])
     y_pool = np.concatenate([fc["y_val"] for fc in fold_cache]) if fold_cache else np.array([])
     ret_pool = np.concatenate([fc["ret_val"] for fc in fold_cache]) if fold_cache else np.array([])
+    dir_pool = (
+        np.concatenate([np.asarray(fc["dir_val"], dtype=float) for fc in fold_cache])
+        if fold_cache
+        else np.array([])
+    )
     # week-7 (ROUND8): Mondrian — per-killzone quantiles on the pooled purged val tails
     groups_pool = (
         np.concatenate([np.asarray(fc["kz_val"]) for fc in fold_cache])
@@ -1159,12 +1239,100 @@ def train_advisor(
             },
         )
 
+    # ---- W39 (lit-review #81 item A, AFML ch.3 §3.6-3.7 meta-labeling act rule v2):
+    # a SECOND small GBM fit on the POOLED purged/embargoed val tails ONLY (never OOS),
+    # features = META_FEATURE_COLS = [p_cal, conformal set size, cost_R per event,
+    # killzone one-hots] (|ret| is never a feature — it is the label side), label
+    # y_meta = 1{ret_R * pos - cost > 0} with pos = the PRIMARY's act flag on the val
+    # tail ("the primary's acted trade would have been net positive"). meta_tau is
+    # tuned on the val grid by val net R of the meta-gated acts. At OOS:
+    # act = primary_act & (meta_p >= meta_tau). ----
+    meta_model = None
+    meta_tau: float = 0.5
+    meta_record: dict | None = None
+    if meta_label:
+        if pooled_tuning is None:
+            raise ValueError(
+                "meta_label=True requires tune_mode='pooled' (meta fit is pooled-val only)"
+            )
+        sets_pool = conformal_predict_set(
+            pooled_tuning["conformal"], proba3(p_pool, flat_mass), groups_pool
+        )
+        ptg_pool = pooled_tuning.get("p_thresh_per_group") or {}
+        if ptg_pool and groups_pool is not None:
+            th_pool = np.array(
+                [ptg_pool.get(str(k), float(pooled_tuning["p_thresh"])) for k in groups_pool],
+                dtype=float,
+            )
+            act_pool = act_rule(sets_pool, p_pool, th_pool)
+        else:
+            act_pool = act_rule(sets_pool, p_pool, pooled_tuning["p_thresh"])
+        pos_pool = act_pool.astype(float)  # 0/1 act flag (NOT the direction — ret_R is signed)
+        y_meta = ((ret_pool * pos_pool) - cost) > 0.0
+        kz_meta_pool = (
+            groups_pool if groups_pool is not None else np.array(["unknown"] * len(p_pool))
+        )
+        X_meta = meta_feature_frame(p_pool, sets_pool.sum(axis=1), cost, kz_meta_pool)
+        meta_model = fit_gbm(
+            X_meta,
+            pd.Series(y_meta.astype(int)),
+            {**DEFAULT_LGBM_PARAMS},  # the same small GBM defaults as the primary
+            seed=seed,
+            early_stopping_rounds=None,  # pooled val tail is the fit slice; no inner split
+        )
+        meta_p_pool = np.asarray(meta_model.predict_proba(X_meta)[:, 1], dtype=float)
+        # tune meta_tau on the val grid {0.5, 0.6, 0.7} by val net R of the
+        # meta-GATED acts (primary act & meta_p >= tau); tie-break fewer trades
+        best_tau, best_net, best_n = 0.5, -np.inf, 0
+        tau_rows: list[dict] = []
+        for tau in meta_tau_grid:
+            act_m = act_pool & (meta_p_pool >= float(tau))
+            pos_m = np.where(act_m, dir_pool, 0.0)
+            net_m = float(np.sum(strategy_pnl_R(pos_m, ret_pool, cost)))
+            tau_rows.append({"tau": float(tau), "n_act": int(act_m.sum()), "val_net_R": net_m})
+            if net_m > best_net + 1e-12 or (net_m == best_net and act_m.sum() < best_n):
+                best_tau, best_net, best_n = float(tau), net_m, int(act_m.sum())
+        meta_tau = float(best_tau)
+        act_meta_pool = act_pool & (meta_p_pool >= meta_tau)
+        pr_auc_meta = (
+            float(average_precision_score(y_meta.astype(int), meta_p_pool))
+            if 0 < y_meta.sum() < len(y_meta)
+            else float("nan")
+        )
+        meta_record = {
+            "enabled": True,
+            "features": list(META_FEATURE_COLS),
+            "label": "y_meta = 1{ret_R * pos - cost > 0}, pos = primary act flag on the pooled val tail",
+            "n_val": int(len(p_pool)),
+            "n_pos": int(y_meta.sum()),
+            "tau": meta_tau,
+            "tau_grid": tau_rows,
+            "val_act_rate_primary": float(act_pool.mean()),
+            "val_n_act_primary": int(act_pool.sum()),
+            "val_net_R_primary": float(
+                np.sum(strategy_pnl_R(np.where(act_pool, dir_pool, 0.0), ret_pool, cost))
+            ),
+            "val_act_rate_meta": float(act_meta_pool.mean()),
+            "val_n_act_meta": int(act_meta_pool.sum()),
+            "val_net_R_meta": best_net,
+            "val_precision_meta": (
+                float(y_meta[act_meta_pool].mean()) if act_meta_pool.any() else None
+            ),
+            "val_pr_auc_meta": pr_auc_meta,
+            "gbm_params": {k: v for k, v in DEFAULT_LGBM_PARAMS.items()},
+            "fit_slice": "pooled purged/embargoed val tails of all folds (never OOS)",
+        }
+        _update_config_json(
+            run_dir, {"meta_label": True, "meta_tau": meta_tau, "meta_labeling": meta_record}
+        )
+
     # ---- pass 2: apply the ONE act rule per fold, record OOS per-event flags ----
     fold_rows = []
     oos_true = np.full(len(X), -1)
     oos_proba_raw = np.full(len(X), np.nan)
     oos_proba_cal = np.full(len(X), np.nan)
     oos_act = np.zeros(len(X), dtype=bool)
+    oos_act_primary = np.zeros(len(X), dtype=bool)  # W39: pre-meta-gate primary act flags
     oos_pos = np.zeros(len(X), dtype=float)
     oos_cover = np.full(len(X), np.nan)
     oos_fold = np.full(len(X), -1)
@@ -1217,6 +1385,15 @@ def train_advisor(
             act = act_rule(sets_te, p_cal_te, th_arr)
         else:
             act = act_rule(sets_te, p_cal_te, p_th_c)  # THE act rule (per fold) — UNCHANGED
+        # W39 (meta-labeling act rule v2): act = primary_act & (meta_p >= meta_tau) —
+        # the meta gate combines with the per-kz p_thresh path too (applied after the
+        # primary act rule above, on the same OOS rows)
+        act_primary = act
+        if meta_model is not None:
+            kz_for_meta = kz_te if kz_te is not None else np.array(["unknown"] * len(act))
+            act = act & meta_gate(
+                meta_model, p_cal_te, sets_te.sum(axis=1), cost, kz_for_meta, meta_tau
+            )
         # OOS conformal coverage: is the true class inside the predicted set?
         yte_arr = fc["yte"]
         y3_te = np.where(yte_arr == 1, 1, -1)
@@ -1231,6 +1408,7 @@ def train_advisor(
         oos_proba_raw[te_pos] = fc["proba_te"]
         oos_proba_cal[te_pos] = p_cal_te  # last writer wins on overlapping windows (documented)
         oos_act[te_pos] = act
+        oos_act_primary[te_pos] = act_primary  # W39: primary act before the meta gate
         oos_cover[te_pos] = cover_te
         oos_fold[te_pos] = wi
         dir_te = fc["dir_te"]
@@ -1275,6 +1453,8 @@ def train_advisor(
             ),
             "act_rate": float(act.mean()),
             "n_act": int(act.sum()),
+            # W39 (meta-labeling): primary act count before the meta gate in this fold
+            "n_act_primary": int(act_primary.sum()),
             "coverage": coverage,
             # week-7 (ROUND8): per-killzone OOS coverage in the fold + expanding-tail cal
             "coverage_per_killzone": coverage_per_kz,
@@ -1510,6 +1690,16 @@ def train_advisor(
             "act_rate": float(oos_act[mask].mean()) if mask.any() else 0.0,
             "n_events_oos": int(mask.sum()),
             "sum_fold_n_act": sum_fold_n_act,
+            # W39 (meta-labeling act rule v2): the act rule is now
+            # "primary act & meta gate" — n_trades/act_rate above are the GATED
+            # (final) values; the primary-only counts are recorded alongside
+            "rule": (
+                "conformal singleton {win} AND p_cal >= p_thresh AND meta_p >= meta_tau"
+                if meta_model is not None
+                else "conformal singleton {win} AND p_cal >= p_thresh"
+            ),
+            "n_trades_primary": int(oos_act_primary.sum()),
+            "act_rate_primary": float(oos_act_primary[mask].mean()) if mask.any() else 0.0,
             # exact identity when test windows are disjoint (step == test_size); with
             # overlapping windows the aggregate counts each event once (last writer
             # wins) while folds double-count it — documented in docs/evaluation.md
@@ -1517,6 +1707,22 @@ def train_advisor(
         },
         "mean_act_rate": float(np.mean([r["act_rate"] for r in fold_rows])) if fold_rows else 0.0,
         "n_acted_trades": int(oos_act.sum()),
+        # W39 (meta-labeling): val-fit record + OOS gate stats (meta fit is pooled-val
+        # only; the OOS block counts how many primary acts the meta gate kept/dropped)
+        "meta_labeling": (
+            {
+                **meta_record,
+                "oos": {
+                    "n_act_primary": int(oos_act_primary.sum()),
+                    "n_act": int(oos_act.sum()),
+                    "n_dropped_by_meta": int((oos_act_primary & ~oos_act).sum()),
+                    "act_rate": float(oos_act[mask].mean()) if mask.any() else 0.0,
+                    "act_rate_primary": float(oos_act_primary[mask].mean()) if mask.any() else 0.0,
+                },
+            }
+            if meta_record is not None
+            else {"enabled": False}
+        ),
         "embargo_bars": embargo_bars,
         "dataset_revision": dataset_revision_full,
         "folds": fold_rows,
@@ -1537,6 +1743,9 @@ def train_advisor(
             "proba_raw": oos_proba_raw,
             "proba_cal": oos_proba_cal,
             "act": oos_act,
+            # W39: the primary act flag before the meta gate (audit: what the meta
+            # gate dropped); "act" stays the FINAL gated rule the gate prices
+            "act_primary": oos_act_primary,
             "pos": oos_pos,
             "conformal_covered": oos_cover,
             "fold": oos_fold,
@@ -1571,11 +1780,19 @@ def train_advisor(
         "calibrator": fold_cache[-1]["calibrator"] if fold_cache else None,
         "conformal": pooled_tuning["conformal"] if pooled_tuning else None,
         "p_thresh": float(pooled_tuning["p_thresh"]) if pooled_tuning else 0.5,
-        "p_thresh_per_group": (pooled_tuning.get("p_thresh_per_group") or {}) if pooled_tuning else {},
+        "p_thresh_per_group": (pooled_tuning.get("p_thresh_per_group") or {})
+        if pooled_tuning
+        else {},
         "alpha": float(pooled_tuning["alpha"]) if pooled_tuning else None,
         "flat_mass": float(flat_mass),
         "cal_mondrian": bool(cal_mondrian),
         "per_kz_models": bool(per_kz_models),  # W35: models may be PerKillzoneGBMs
+        # W39 (meta-labeling act rule v2): the meta model + its feature contract, so
+        # advisor.py's advise_bars applies the SAME gate after the act rule
+        "meta_model": meta_model,  # None when meta_label=False
+        "meta_feature_cols": list(META_FEATURE_COLS),
+        "meta_tau": float(meta_tau),
+        "cost": float(cost),  # per-event cost_R feature value for the meta gate
         "run_id": run_id,
         "exp": exp,
     }
