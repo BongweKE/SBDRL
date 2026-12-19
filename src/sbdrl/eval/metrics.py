@@ -27,10 +27,18 @@ regime-drift diagnostic: a monotone or step drift across years is the signature
 of the exchangeability violation that makes pooled-val quantiles under-cover OOS
 (0.72-0.77 vs [0.85, 0.95]); reported as ``conformal_coverage_oos_by_year`` and
 ``conformal_coverage_oos_per_killzone_by_year`` in metrics.json.
+
+W40 (trading metrics spec, docs/research/trading-metrics-spec-2026-12-19.md):
+``trading_metrics_ext`` — the traditional trading-metric set on a per-trade R
+series (per-trade AND annualized Sharpe/Sortino, Calmar/MAR, profit factor,
+payoff, Kelly, CPC, R and % drawdowns, ulcer index, streaks, time-in-market).
+``trading_metrics_R`` is unchanged (backward compatible); the extended set lives
+in the NEW function so existing keys keep their exact legacy values.
 """
 
 from __future__ import annotations
 
+import math
 import warnings
 from collections.abc import Sequence
 
@@ -64,6 +72,7 @@ __all__ = [
     "expectancy_ci_by_day",
     "trading_metrics_returns",
     "trading_metrics_R",
+    "trading_metrics_ext",
     "trading_metrics",
     "deflated_sharpe",
     "deflated_sharpe_corrected",
@@ -412,6 +421,223 @@ def trading_metrics_R(strat_R: pd.Series) -> dict:
         "expectancy_R": float(expectancy),
         "sharpe_per_trade": sharpe,
         "max_drawdown_R": float(dd.min()) if len(dd) else 0.0,
+    }
+
+
+def _streaks(signs: np.ndarray) -> tuple[int, int]:
+    """Longest run of +1s and of -1s in a sign array (trade order)."""
+    best_win = best_loss = cur_win = cur_loss = 0
+    for s in signs:
+        if s > 0:
+            cur_win += 1
+            cur_loss = 0
+        elif s < 0:
+            cur_loss += 1
+            cur_win = 0
+        best_win = max(best_win, cur_win)
+        best_loss = max(best_loss, cur_loss)
+    return best_win, best_loss
+
+
+def trading_metrics_ext(
+    strat_R: pd.Series, event_times: pd.DatetimeIndex | Sequence | None = None
+) -> dict:
+    """Extended trading metrics on a per-event R series (W40 spec:
+    docs/research/trading-metrics-spec-2026-12-19.md).
+
+    Equity (linear) = cumsum of R; compounded equity C = cumprod(1+R) is used only
+    for the % metrics (max_drawdown_pct_equity, ulcer_index, cpc, mar) and is valid
+    only while every R > -1 (ruin -> cpc=0, max_drawdown_pct_equity=-1).
+
+    ``event_times`` (optional) must align 1:1 with ``strat_R``; when None, a
+    DatetimeIndex of ``strat_R`` is used. Without any timestamps all time-based keys
+    (annualized ratios, calmar/mar, trades_per_year, time_in_market_frac, ...) are
+    NaN — never silently zero. Annualization is event-based: trades_per_year =
+    (n_trades / n_unique_days) * 252, i.e. mean events per day * act_rate * 252
+    (spec §2 — read per-trade and annualized together; serial correlation and
+    non-normal R make the sqrt(N) scaling optimistic/pessimistic respectively).
+
+    Keys (see spec §4 for the exact JSON contract consumed by the gate v3 + dashboard):
+    n, n_trades, cum_R, expectancy_R, win_rate, avg_win, avg_loss, payoff_ratio,
+    profit_factor, sharpe_per_trade (UNSCALED mean/std — legacy trading_metrics_R
+    multiplies by sqrt(n)), sharpe_annualized, sortino_per_trade (downside-dev
+    denominator over ALL trades), sortino_annualized, kelly_f (raw f* = p-(1-p)/b,
+    NOT clipped), half_kelly, max_drawdown_R, max_drawdown_pct_equity, ulcer_index,
+    calmar, mar, cpc, longest_win_streak, longest_loss_streak, n_days, years_span,
+    events_per_day, trades_per_day, trades_per_year, time_in_market_frac.
+    """
+    s = pd.Series(strat_R).dropna()
+    r = s.to_numpy(dtype=float)
+    trades = r[r != 0]
+    wins = trades[trades > 0]
+    losses = trades[trades < 0]
+    n = len(r)
+    n_trades = len(trades)
+
+    # --- event timestamps (optional) -------------------------------------------
+    ts: pd.DatetimeIndex | None = None
+    if event_times is not None:
+        ts = pd.DatetimeIndex(pd.to_datetime(list(event_times), utc=True)).tz_localize(None)
+        if len(ts) != n:
+            raise ValueError(f"event_times length {len(ts)} does not align with strat_R length {n}")
+    elif isinstance(s.index, pd.DatetimeIndex):
+        ts = pd.DatetimeIndex(s.index)
+        try:
+            ts = ts.tz_localize(None) if ts.tz is not None else ts
+        except TypeError:
+            ts = pd.DatetimeIndex(pd.to_datetime(list(s.index), utc=True)).tz_localize(None)
+
+    n_days = years_span = events_per_day = trades_per_day = trades_per_year = float("nan")
+    time_in_market_frac = float("nan")
+    if ts is not None and n > 0:
+        order = np.argsort(ts.to_numpy())
+        ts_sorted = ts[order]
+        days = ts_sorted.normalize().unique()
+        n_days = float(len(days))
+        span_sec = (ts_sorted[-1] - ts_sorted[0]).total_seconds()
+        years_span = span_sec / (365.25 * 86400.0)
+        if n_days > 0:
+            events_per_day = n / n_days
+            trades_per_day = n_trades / n_days
+            trades_per_year = trades_per_day * 252.0
+        if span_sec > 0:
+            # time in market: each acted event holds until the NEXT event (or span end)
+            r_sorted = r[order]
+            ts_np = ts_sorted.to_numpy()  # datetime64[ns], tz-naive
+            nxt_ns = np.concatenate([np.diff(ts_np), np.array([0], dtype="timedelta64[ns]")])
+            acted = r_sorted != 0
+            held_ns = int(nxt_ns[acted].astype("int64").sum())
+            time_in_market_frac = held_ns / (span_sec * 1e9)
+
+    # --- core trade stats -------------------------------------------------------
+    win_rate = len(wins) / n_trades if n_trades else float("nan")
+    avg_win = float(wins.mean()) if len(wins) else float("nan")
+    avg_loss = float(losses.mean()) if len(losses) else float("nan")  # negative
+    gross_win = float(wins.sum())
+    gross_loss = float(losses.sum())  # negative
+    expectancy = float(trades.mean()) if n_trades else float("nan")
+    if len(wins) and len(losses) and avg_loss != 0:
+        payoff = avg_win / abs(avg_loss)
+    elif len(wins) and not len(losses):
+        payoff = float("inf")  # no losses
+    elif len(losses) and not len(wins):
+        payoff = 0.0  # no wins
+    else:
+        payoff = float("nan")
+    profit_factor = (
+        gross_win / abs(gross_loss)
+        if len(losses) and gross_loss != 0
+        else (float("inf") if len(wins) else 0.0)
+    )
+    mean = expectancy
+    std = float(trades.std(ddof=1)) if n_trades > 1 else 0.0
+    sharpe_per_trade = float(mean / std) if n_trades > 1 and std > 0 else 0.0
+    downside_dev = float(np.sqrt(np.mean(np.minimum(trades, 0.0) ** 2))) if n_trades else 0.0
+    if downside_dev > 0:
+        sortino_per_trade = float(mean / downside_dev)
+    else:
+        sortino_per_trade = float("inf") if mean > 0 else (float("-inf") if mean < 0 else 0.0)
+    # Kelly f* = p - (1-p)/b (raw, unclipped — sizing.kelly_fraction clips at 0 for sizing)
+    if n_trades == 0:
+        kelly_f = float("nan")
+    elif math.isinf(payoff):
+        kelly_f = float(win_rate)  # no losses: (1-p)/inf -> 0
+    elif payoff == 0:
+        kelly_f = float("-inf")  # no wins, losses exist
+    else:
+        kelly_f = float(win_rate - (1.0 - win_rate) / payoff)
+    half_kelly = kelly_f / 2.0  # nan/inf propagate
+
+    sharpe_annualized = (
+        sharpe_per_trade * np.sqrt(trades_per_year)
+        if not math.isnan(trades_per_year)
+        else float("nan")
+    )
+    sortino_annualized = (
+        sortino_per_trade * np.sqrt(trades_per_year)
+        if not math.isnan(trades_per_year)
+        else float("nan")
+    )
+
+    # --- drawdowns / equity curves ----------------------------------------------
+    cum_R = np.cumsum(r)
+    peak = np.maximum.accumulate(cum_R)
+    dd_R = cum_R - peak
+    max_drawdown_R = float(dd_R.min()) if n else float("nan")
+    # compounded equity C = cumprod(1+R); ruin (C <= 0) when any R <= -1
+    one_plus = 1.0 + r
+    ruined = bool(np.any(one_plus <= 0))
+    c = np.cumprod(one_plus)
+    peak_c = np.maximum.accumulate(c)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        dd_pct = (c - peak_c) / peak_c
+    if ruined:
+        # equity wiped out from the first R <= -1 onward: drawdown is -100%
+        dd_pct = np.where(c <= 0, -1.0, dd_pct)
+    else:
+        dd_pct = np.where(peak_c > 0, dd_pct, 0.0)
+    max_drawdown_pct = float(dd_pct.min()) if n else float("nan")
+    ulcer = float(np.sqrt(np.mean(dd_pct**2))) if n else float("nan")
+    cpc = 0.0 if (n and ruined) else (float(c[-1]) if n else float("nan"))
+
+    # calmar: linear-R annualized return / |maxDD_R| (robust to R<=-1); zero DD -> +-inf
+    ann_ret_R = expectancy * trades_per_year
+    if math.isnan(trades_per_year) or math.isnan(max_drawdown_R):
+        calmar = float("nan")
+    elif max_drawdown_R == 0:
+        calmar = (
+            float("inf") if ann_ret_R > 0 else (float("-inf") if ann_ret_R < 0 else float("nan"))
+        )
+    else:
+        calmar = ann_ret_R / abs(max_drawdown_R)
+    # mar: compounded CAGR / |maxDD_pct| (needs calendar span; NaN on ruin/short span)
+    if not math.isnan(years_span) and years_span > 0 and not ruined and cpc > 0:
+        # log-space CAGR with overflow guard: cpc ** (1/years_span) can overflow on
+        # short spans with strong growth (short-span annualization pitfall, spec §2)
+        log_growth = math.log(cpc) / years_span
+        try:
+            cagr = math.exp(log_growth) - 1.0
+        except OverflowError:
+            cagr = float("inf")
+        if max_drawdown_pct == 0:
+            mar = float("inf") if cagr > 0 else (float("-inf") if cagr < 0 else float("nan"))
+        else:
+            mar = cagr / abs(max_drawdown_pct)
+    else:
+        mar = float("nan")
+
+    best_win, best_loss = _streaks(np.sign(trades)) if n_trades else (0, 0)
+
+    return {
+        "n": int(n),
+        "n_trades": int(n_trades),
+        "cum_R": float(cum_R[-1]) if n else 0.0,
+        "expectancy_R": float(expectancy) if n_trades else float("nan"),
+        "win_rate": float(win_rate),
+        "avg_win": avg_win,
+        "avg_loss": avg_loss,
+        "payoff_ratio": float(payoff),
+        "profit_factor": float(profit_factor),
+        "sharpe_per_trade": float(sharpe_per_trade),
+        "sharpe_annualized": float(sharpe_annualized),
+        "sortino_per_trade": float(sortino_per_trade),
+        "sortino_annualized": float(sortino_annualized),
+        "kelly_f": float(kelly_f),
+        "half_kelly": float(half_kelly),
+        "max_drawdown_R": max_drawdown_R,
+        "max_drawdown_pct_equity": max_drawdown_pct,
+        "ulcer_index": ulcer,
+        "calmar": float(calmar),
+        "mar": float(mar),
+        "cpc": cpc,
+        "longest_win_streak": int(best_win),
+        "longest_loss_streak": int(best_loss),
+        "n_days": float(n_days),
+        "years_span": float(years_span),
+        "events_per_day": float(events_per_day),
+        "trades_per_day": float(trades_per_day),
+        "trades_per_year": float(trades_per_year),
+        "time_in_market_frac": float(time_in_market_frac),
     }
 
 
