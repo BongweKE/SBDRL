@@ -14,6 +14,7 @@ Pattern (from trees-significance / ModalDocs, see docs/research/inbox/modal-play
 
 Run (workspace ciforicraf-ai, secret names per docs/sops.md):
       modal run modal_app/app.py --job ingest --years 2021 2022 2023
+      modal run modal_app/app.py --job ingest-news [--force]   # W40: news.csv + headline parquet -> /data/{raw,processed}
       modal run modal_app/app.py --job eda
       modal run modal_app/app.py --job train --exp gbm-baseline --gpu L40S [--push] [--resume --run-id <id>] [--min-act-rate 0.30]
       modal run modal_app/app.py --job gpu-check --gpu T4     # tiny: assert GPU wiring
@@ -435,6 +436,62 @@ def ingest(
         "format": meta["format"],
         "dataset_revision": f"{dataset}@{revision}",
     }
+
+
+# ---- ingest-news job block (W40: causal news features, docs/research/news-features-2026-12-19.md)
+# Calendar events (news.csv from the pinned bars dataset) + headline flow parquet
+# (ashraq/financial-news, pinned rev — no explicit license, internal training use only).
+# Downloads land in /data/raw; UTC-indexed processed parquets in /data/processed
+# (news_events.parquet, news_headlines.parquet) are consumed by --job features via
+# sbdrl.data.news.load_cached_news_* and by sbdrl.features.news.add_news_features.
+# Run:  modal run modal_app/app.py --job ingest-news [--force]
+ASHRAQ_NEWS_REPO = "ashraq/financial-news"
+ASHRAQ_NEWS_REVISION = "7fedd76a179cb2b6e1230a0d095c5a290ed4c2f0"
+ASHRAQ_NEWS_FILE = "data/train-00000-of-00001-8ec327f23bbe0948.parquet"
+
+
+@app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU, IO-bound (142 MB parquet)
+def ingest_news(
+    dataset: str = HF_DATASET_REPO,
+    revision: str | None = None,
+    headlines_dataset: str = ASHRAQ_NEWS_REPO,
+    headlines_revision: str = ASHRAQ_NEWS_REVISION,
+    headlines_file: str = ASHRAQ_NEWS_FILE,
+    force: bool = False,
+) -> dict:
+    """W40: download news.csv + the headline parquet to /data/raw and write the UTC processed
+    parquets (news_events.parquet, news_headlines.parquet) to /data/processed. IDEMPOTENT —
+    existing non-empty outputs are not rewritten unless ``force=True`` (downloads themselves
+    are cached by download_hf_file)."""
+    import sys
+    from dataclasses import replace
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import DataConfig, Paths
+    from sbdrl.data.news import ingest_news_files
+
+    paths = replace(
+        Paths(),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+        runs=Path("/runs"),
+        models=Path("/models"),
+    )
+    meta = _dataset_meta(dataset, "")
+    revision = revision or meta["revision"]
+    data_cfg = replace(DataConfig(), hf_base_url=_hf_base(dataset, revision))
+    summary = ingest_news_files(
+        data_cfg,
+        paths,
+        headlines_file=headlines_file,
+        headlines_base_url=_hf_base(headlines_dataset, headlines_revision),
+        force=force,
+    )
+    summary["calendar_dataset_revision"] = f"{dataset}@{revision}"
+    summary["headlines_dataset_revision"] = f"{headlines_dataset}@{headlines_revision}"
+    modal.Volume.from_name("sbdrl-data").commit()
+    return summary
 
 
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU
@@ -1383,6 +1440,7 @@ def main(
     symbols: str = "ES,NAS100USD",  # W19 (ADR-0014): --job features-pool --symbols ES,NAS100USD[,NQ]
     label_suffix: str = "",  # W19: label-variant suffix for the pool (e.g. w45_slsweep_tpdol)
     gap_years: str = "",  # W20 (ADR-0015): --job gap930 --gap-years 2016,2017,... (default: dataset years)
+    force: bool = False,  # W40: --job ingest-news --force rebuilds the processed news parquets
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
@@ -1417,6 +1475,13 @@ def main(
     sha = _git_sha_short()
     if job == "ingest":
         print(ingest.remote(yrs, dataset, revision, symbol))
+    elif job == "ingest-news":
+        # W40: news.csv + ashraq headline parquet -> /data/raw + UTC parquets -> /data/processed
+        print(
+            ingest_news.remote(
+                dataset, revision, ASHRAQ_NEWS_REPO, ASHRAQ_NEWS_REVISION, ASHRAQ_NEWS_FILE, force
+            )
+        )
     elif job == "eda":
         print(eda.remote())
     elif job == "features":
@@ -1520,6 +1585,6 @@ def main(
     else:
         raise SystemExit(
             f"unknown job {job!r} "
-            "(ingest|eda|features|features-pool|gpu-check|train|eval|ts-eval|ts-bias|ts-arms|"
-            "meta-train|kz-control|gap930)"
+            "(ingest|ingest-news|eda|features|features-pool|gpu-check|train|eval|ts-eval|ts-bias|"
+            "ts-arms|meta-train|kz-control|gap930)"
         )
