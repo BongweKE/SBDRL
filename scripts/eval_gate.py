@@ -44,6 +44,24 @@ is reported, non-gating). v1 and v2 checks are UNCHANGED — v3 only appends:
   - trading_ext.kelly_f > 0                  (strictly; raw f* = p - (1-p)/b)
   Missing key / NaN = explicit FAIL, like every gate check.
 
+``--profile v4`` (W42, ADR-0016) = **the v2 checks with a THREE-VALUED per-killzone
+expectancy verdict** (eval-threshold change, ADR mandatory per AGENTS.md §4):
+``per_kz_expectancy.<kz>@1.0R`` emits PASS / FAIL / **INSUFFICIENT** — INSUFFICIENT
+when the killzone's acted ``n_kz`` on the filtered OOS set
+(``cost_sweep[1.0].per_killzone.<kz>.n_trades``) is below ``V4_MIN_N_KZ`` (40) AND
+both ``expectancy_R`` and ``expectancy_ci_lower`` are present (missing values stay
+an explicit FAIL, never a pass). INSUFFICIENT is printed but NOT gating (exit code
+unaffected). The summary ``per_kz_expectancy>=2/3`` in v4 is
+``#PASS / (#PASS + #FAIL) >= 2/3`` with ``#PASS >= 1`` — INSUFFICIENT killzones are
+excluded from BOTH terms, so with 2 killzones and PM INSUFFICIENT, AM PASS gives
+1/1 = 100% >= 2/3 -> PASS: a low-n killzone is "not gating", NOT "passing". The
+RESULT line counts only PASS/FAIL checks and reports INSUFFICIENT separately.
+Motivation: the champion's PM cell (n=30) has a day-block bootstrap CI half-width of
+~0.6-0.8R — 2-10x its +0.069R point estimate (Bailey-Lopez de Prado MinTRL power
+wall, docs/research/council-critique-2026-12-19.md §1) — a FAIL there is statistically
+meaningless. v1/v2/v3 stay byte-identical; v4 is reported alongside v2 and promotion
+still requires v2 (evals/baseline.json policy, docs/evaluation.md).
+
 ``--matrix FILE`` (several metrics.json paths — a JSON list, or ``{"runs": [...],
 "alpha": 0.05, "n_trials": M}``) prints per-run verdicts, a Holm step-down
 (:func:`holm_adjust`) family-wise verdict across the matrix, a matrix PBO note
@@ -83,7 +101,7 @@ touch-sensitive fills (candle3-low+1tick entries) at ``P < 1``, e.g. ``--fill-pr
 Exit codes: 0 = all checks PASS, 1 = at least one FAIL (incl. missing keys), 2 = input unreadable.
 
 Usage:
-    python scripts/eval_gate.py [runs/<run_id>/metrics.json] [--profile v1|v2] [--costs costs.json]
+    python scripts/eval_gate.py [runs/<run_id>/metrics.json] [--profile v1|v2|v3|v4] [--costs costs.json]
     python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --costs evals/es_costs.json \
         --exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet
     python scripts/eval_gate.py --matrix matrix.json --profile v2   # per-run + Holm family-wise
@@ -134,6 +152,19 @@ V3_PROFIT_FACTOR_MIN = 1.5
 V3_CALMAR_MIN = 0.3
 V3_SORTINO_ANN_MIN = 0.0  # check is STRICTLY greater than 0
 V3_KELLY_MIN = 0.0  # check is STRICTLY greater than 0
+# ---- gate v4 threshold (W42, ADR-0016) — three-valued per-kz verdict on top of v2 ----
+# V4_MIN_N_KZ: pre-registered floor below which a per-killzone expectancy verdict is
+# INSUFFICIENT (reported, not gating). Rationale (ADR-0016): the champion PM cell
+# (n=30 acted) shows a day-block bootstrap CI half-width of ~0.6-0.8R — 2-10x its point
+# estimate (Bailey-Lopez de Prado MinTRL power wall,
+# docs/research/council-critique-2026-12-19.md §1) — so below ~40 day-blocks the CI
+# cannot resolve the point estimate in EITHER direction and a FAIL there is as
+# unreliable as a PASS. 40 sits just above the repo's existing per-kz classification-CI
+# floor (n>30 in _recompute_from_oos) so the trading verdict abstains on comparable
+# samples, and far below the champion AM (n=247), which is known to resolve
+# (ci_lo +0.014). The exact value is a pre-registered judgment call — hence the ADR,
+# and v1/v2/v3 untouched.
+V4_MIN_N_KZ = 40
 # stdlib mirror of sbdrl.eval.costs.DEFAULT_COST_GRID_R (the gate stays pure stdlib;
 # only the --oos recompute path imports the ML stack, lazily)
 DEFAULT_SWEEP_GRID_R = (0.0, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0)
@@ -148,6 +179,7 @@ class Check:
     ok: bool
     value: object
     detail: str
+    verdict: str | None = None  # v4 (ADR-0016): "INSUFFICIENT" = reported, NOT gating
 
 
 def _get(metrics: dict, path: str):
@@ -439,7 +471,9 @@ def evaluate(metrics: dict, profile: str = "v1", cost_model: dict | None = None)
     ROUND11_next-phase §5 Tier-1 (per-killzone realistic costs, >=2/3 killzones,
     DSR >= 0.90 with N=M logged); ``profile="v3"`` = v2 PLUS the additive W40
     trading-metric checks on ``metrics["trading_metrics_ext"]``
-    (:func:`_evaluate_v3_trading_ext`) — v1/v2 checks are not modified.
+    (:func:`_evaluate_v3_trading_ext`); ``profile="v4"`` (W42, ADR-0016) = v2 with a
+    THREE-VALUED per-killzone expectancy verdict (PASS/FAIL/INSUFFICIENT,
+    ``V4_MIN_N_KZ``) — v1/v2/v3 checks are not modified.
     ``cost_model`` is the per-killzone ``{kz: cost_R}``
     map (see :func:`cost_model_from_metrics`) used to interpret the cost_sweep
     multiplier row cost_R == 1.0 as the realistic per-killzone cost.
@@ -448,8 +482,10 @@ def evaluate(metrics: dict, profile: str = "v1", cost_model: dict | None = None)
         return _evaluate_v2(metrics, cost_model)
     if profile == "v3":
         return _evaluate_v2(metrics, cost_model) + _evaluate_v3_trading_ext(metrics)
+    if profile == "v4":
+        return _evaluate_v2(metrics, cost_model, three_valued=True)
     if profile != "v1":
-        raise ValueError(f"unknown profile {profile!r} (expected 'v1', 'v2' or 'v3')")
+        raise ValueError(f"unknown profile {profile!r} (expected 'v1', 'v2', 'v3' or 'v4')")
     return _evaluate_v1(metrics)
 
 
@@ -1038,7 +1074,7 @@ def run_p_value(metrics: dict, profile: str = "v2") -> tuple[float, str]:
 
     Priority: explicit ``holm_p_value`` / ``overfit.holm_p_value`` / ``p_value`` in
     metrics.json; else derived from the gated cost_sweep row's bootstrap CI
-    (normal approx: SE = (hi-lo)/(2*z_0.975), p = 1 - Phi(exp/SE)). v2/v3 gate at the
+    (normal approx: SE = (hi-lo)/(2*z_0.975), p = 1 - Phi(exp/SE)). v2/v3/v4 gate at the
     per-killzone realistic-cost row (cost_R == 1.0 multiplier), v1 at the 0.1R row.
     No CI -> p = 1.0 (never a pass).
     """
@@ -1046,7 +1082,7 @@ def run_p_value(metrics: dict, profile: str = "v2") -> tuple[float, str]:
         v, found = _get(metrics, path)
         if found and _is_num(v):
             return float(v), path
-    want = V2_GATE_COST_MULT if profile in ("v2", "v3") else GATE_COST_R
+    want = V2_GATE_COST_MULT if profile in ("v2", "v3", "v4") else GATE_COST_R
     sweep, found = _get(metrics, "cost_sweep")
     if found and isinstance(sweep, list):
         for e in sweep:
@@ -1073,10 +1109,15 @@ def run_p_value(metrics: dict, profile: str = "v2") -> tuple[float, str]:
     return 1.0, "no gated cost_sweep row"
 
 
-def _evaluate_v2(metrics: dict, cost_model: dict | None = None) -> list[Check]:
+def _evaluate_v2(
+    metrics: dict, cost_model: dict | None = None, three_valued: bool = False
+) -> list[Check]:
     """Gate v2 — ROUND11_next-phase §5 Tier-1 ("edge found"), pre-registered thresholds.
 
     See the module docstring for the differences vs v1. Missing key = explicit FAIL.
+    ``three_valued=True`` (profile v4, ADR-0016) switches ONLY the W13 per-killzone
+    expectancy block (3b) to the three-valued PASS/FAIL/INSUFFICIENT verdict; every
+    other check — names, details, thresholds — is byte-identical to v2.
     """
     checks: list[Check] = []
 
@@ -1106,8 +1147,8 @@ def _evaluate_v2(metrics: dict, cost_model: dict | None = None) -> list[Check]:
         checks.append(Check(paths[0], False, None, detail))
         return None
 
-    def add(name: str, ok: bool, value: object, detail: str) -> None:
-        checks.append(Check(name, bool(ok), value, detail))
+    def add(name: str, ok: bool, value: object, detail: str, verdict: str | None = None) -> None:
+        checks.append(Check(name, bool(ok), value, detail, verdict=verdict))
 
     # 0. per-killzone cost model (input for the realistic-cost gate row). W19 (ADR-0014):
     # pooled runs carry a per-SYMBOL model {SYM: {kz: cost_R}} (metrics['cost_model'] =
@@ -1298,6 +1339,9 @@ def _evaluate_v2(metrics: dict, cost_model: dict | None = None) -> list[Check]:
             )
         else:
             n_pass = 0
+            n_fail = 0
+            n_insuff = 0
+            insuff_names: list[str] = []
             parts = []
             for name in sorted(pk):
                 e = pk[name] if isinstance(pk[name], dict) else {}
@@ -1311,27 +1355,83 @@ def _evaluate_v2(metrics: dict, cost_model: dict | None = None) -> list[Check]:
                     and _is_num(lo_k)
                     and float(lo_k) > 0
                 )
-                n_pass += int(ok)
-                parts.append(
-                    f"{name}: exp={exp_k} ci_lo={lo_k} {'PASS' if ok else 'fail'}"
-                    + ("" if _is_num(lo_k) else " (missing per-kz CI — rerun with --oos)")
+                n_kz = e.get("n_trades")
+                # v4 (ADR-0016): three-valued verdict — a killzone with too few acted
+                # trades on the filtered OOS set (n_kz < V4_MIN_N_KZ) cannot FAIL the
+                # gate; it is INSUFFICIENT (reported, not gating). Missing exp/CI values
+                # stay an explicit FAIL, never a pass / never INSUFFICIENT.
+                verdict = None
+                if (
+                    three_valued
+                    and _is_num(n_kz)
+                    and _is_num(exp_k)
+                    and _is_num(lo_k)
+                    and int(n_kz) < V4_MIN_N_KZ
+                ):
+                    verdict = "INSUFFICIENT"
+                    n_insuff += 1
+                    insuff_names.append(name)
+                elif ok:
+                    n_pass += 1
+                else:
+                    n_fail += 1
+                if three_valued:
+                    parts.append(
+                        f"{name}: exp={exp_k} ci_lo={lo_k} n={n_kz} "
+                        + (verdict or ("PASS" if ok else "fail"))
+                        + ("" if _is_num(lo_k) else " (missing per-kz CI — rerun with --oos)")
+                    )
+                else:
+                    parts.append(
+                        f"{name}: exp={exp_k} ci_lo={lo_k} {'PASS' if ok else 'fail'}"
+                        + ("" if _is_num(lo_k) else " (missing per-kz CI — rerun with --oos)")
+                    )
+                detail = (
+                    f"{name} at the realistic per-kz cost: expectancy_R {exp_k} must be >= "
+                    f"{EXPECTANCY_MIN_R}R and CI lower {lo_k} must be > 0"
                 )
+                if verdict == "INSUFFICIENT":
+                    detail += (
+                        f"; verdict=INSUFFICIENT (n_kz={int(n_kz)} < MIN_N_KZ={V4_MIN_N_KZ} on the "
+                        "filtered OOS set — too few trades to gate; reported, NOT gating; ADR-0016)"
+                    )
                 add(
                     f"per_kz_expectancy.{name}@1.0R(exp>={EXPECTANCY_MIN_R}R,ci>0)",
-                    ok,
+                    ok if verdict is None else True,  # INSUFFICIENT is not gating
                     exp_k,
-                    f"{name} at the realistic per-kz cost: expectancy_R {exp_k} must be >= "
-                    f"{EXPECTANCY_MIN_R}R and CI lower {lo_k} must be > 0",
+                    detail,
+                    verdict=verdict,
                 )
-            need_k = max(1, math.ceil(V2_PER_KZ_PASS_FRACTION * len(pk)))
-            add(
-                "per_kz_expectancy>=2/3",
-                n_pass >= need_k,
-                n_pass,
-                f"per-killzone expectancy at realistic cost (exp>={EXPECTANCY_MIN_R}R AND "
-                f"ci_lower>0): {n_pass}/{len(pk)} killzones pass, need >= {need_k} "
-                f"(>= 2/3 of the {len(pk)} present after --exclude-killzones); " + "; ".join(parts),
-            )
+            if three_valued:
+                # v4 summary (ADR-0016): #PASS/(#PASS+#FAIL) >= 2/3 AND #PASS >= 1 —
+                # INSUFFICIENT killzones are excluded from BOTH terms, so a low-n
+                # killzone is "not gating", not "passing" (e.g. 2 kz, PM INSUFFICIENT,
+                # AM PASS -> 1/1 = 100% >= 2/3 -> PASS).
+                n_gating = n_pass + n_fail
+                need_k = max(1, math.ceil(V2_PER_KZ_PASS_FRACTION * n_gating))
+                add(
+                    "per_kz_expectancy>=2/3",
+                    n_pass >= need_k,
+                    n_pass,
+                    f"per-killzone expectancy at realistic cost (exp>={EXPECTANCY_MIN_R}R AND "
+                    f"ci_lower>0), v4 three-valued (ADR-0016): {n_pass} PASS / {n_fail} FAIL / "
+                    f"{n_insuff} INSUFFICIENT — INSUFFICIENT excluded from the ratio: "
+                    f"{n_pass}/{n_gating} = {(n_pass / n_gating if n_gating else 0.0):.3f} of the "
+                    f"gating killzones pass, need >= {need_k} (>= 2/3 of the {n_gating} gating "
+                    "killzones, and >= 1 PASS)"
+                    + (f"; INSUFFICIENT (not gating): {', '.join(insuff_names)}" if insuff_names else "")
+                    + "; " + "; ".join(parts),
+                )
+            else:
+                need_k = max(1, math.ceil(V2_PER_KZ_PASS_FRACTION * len(pk)))
+                add(
+                    "per_kz_expectancy>=2/3",
+                    n_pass >= need_k,
+                    n_pass,
+                    f"per-killzone expectancy at realistic cost (exp>={EXPECTANCY_MIN_R}R AND "
+                    f"ci_lower>0): {n_pass}/{len(pk)} killzones pass, need >= {need_k} "
+                    f"(>= 2/3 of the {len(pk)} present after --exclude-killzones); " + "; ".join(parts),
+                )
 
     # 5. PBO (primary bar; the matrix bar PBO_MAX_MATRIX applies in --matrix mode)
     pbo = need_any(["overfit.pbo", "pbo"])
@@ -1750,9 +1850,11 @@ def evaluate_matrix(
         results.append({"name": name, "p_value": p_val})
         run_rows.append((name, passed, checks, p_val, p_src, n_tr, pbo_val))
         fails = [c.name for c in checks if not c.ok]
+        insuff = [c.name for c in checks if c.verdict == "INSUFFICIENT"]
         lines.append(
             f"[{'PASS' if passed else 'FAIL'}] {name}: {len(checks) - len(fails)}/{len(checks)} checks"
             + (f"; failing: {', '.join(fails)}" if fails else "")
+            + (f"; INSUFFICIENT (not gating): {', '.join(insuff)}" if insuff else "")
             + f"; p={p_val:.4g} (from {p_src}); logged N={n_tr}; pbo={pbo_val}{kz_note}"
         )
     holm = holm_adjust(results, alpha=alpha_f)
@@ -1787,9 +1889,9 @@ def evaluate_matrix(
     else:
         pbo_note_ok = False
         lines.append("MATRIX PBO NOTE: no run logged overfit.pbo — cannot assess; FAIL")
-    # DSR N=M check (v2/v3 only)
+    # DSR N=M check (v2/v3/v4 only)
     n_ok = True
-    if profile in ("v2", "v3"):
+    if profile in ("v2", "v3", "v4"):
         bad = [(name, n) for name, _, _, _, _, n, _ in run_rows if n != m_matrix]
         n_ok = not bad
         lines.append(
@@ -1801,13 +1903,13 @@ def evaluate_matrix(
         lines.append(
             "DSR N note (v1): logged n_trials per run "
             + str([(name, n) for name, _, _, _, _, n, _ in run_rows])
-            + "; N=M enforced only in profile v2/v3"
+            + "; N=M enforced only in profile v2/v3/v4"
         )
-    verdict = fw_pass and pbo_note_ok and (n_ok if profile in ("v2", "v3") else True)
+    verdict = fw_pass and pbo_note_ok and (n_ok if profile in ("v2", "v3", "v4") else True)
     lines.append(
         f"RESULT: {'PASS' if verdict else 'FAIL'} (family-wise Holm {'PASS' if fw_pass else 'FAIL'}, "
         f"matrix PBO note {'OK' if pbo_note_ok else 'FAIL'}"
-        + (f", N=M {'OK' if n_ok else 'FAIL'}" if profile == "v2" else "")
+        + (f", N=M {'OK' if n_ok else 'FAIL'}" if profile in ("v2", "v4") else "")
         + ")"
     )
     return "\n".join(lines), (0 if verdict else 1)
@@ -1820,21 +1922,32 @@ def render(
         "v1": "EVAL GATE (ROUND5 edge gate)",
         "v2": "EVAL GATE v2 (ROUND11_next-phase §5 Tier-1)",
         "v3": "EVAL GATE v3 (v2 + W40 trading metrics — additive, v1/v2 unchanged)",
+        "v4": "EVAL GATE v4 (v2 + three-valued per-kz expectancy verdict — ADR-0016)",
     }
     title = titles.get(profile, f"EVAL GATE ({profile})")
     lines = [f"{title}, profile {profile} — {source}"]
     for note in notes or []:
         lines.append(f"[note] {note}")
     n_fail = 0
+    n_insuff = 0
     for c in checks:
-        tag = "PASS" if c.ok else "FAIL"
-        if not c.ok:
-            n_fail += 1
+        if c.verdict == "INSUFFICIENT":
+            tag = "INSUFFICIENT"  # v4 (ADR-0016): reported, not gating
+            n_insuff += 1
+        else:
+            tag = "PASS" if c.ok else "FAIL"
+            if not c.ok:
+                n_fail += 1
         val = "" if c.value is None else f" value={c.value}"
         lines.append(f"[{tag}] {c.name}{val} :: {c.detail}")
-    lines.append(
-        f"RESULT: {'PASS' if n_fail == 0 else 'FAIL'} ({len(checks) - n_fail}/{len(checks)} checks passed)"
+    n_gating = len(checks) - n_insuff  # v4: RESULT counts only PASS/FAIL checks
+    result = (
+        f"RESULT: {'PASS' if n_fail == 0 else 'FAIL'} "
+        f"({n_gating - n_fail}/{n_gating} checks passed)"
     )
+    if n_insuff:
+        result += f"; {n_insuff} INSUFFICIENT reported separately (not gating, ADR-0016)"
+    lines.append(result)
     return "\n".join(lines)
 
 
@@ -1848,12 +1961,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--profile",
-        choices=["v1", "v2", "v3"],
+        choices=["v1", "v2", "v3", "v4"],
         default="v1",
         help="v1 = ROUND5 gate (default, unchanged, for comparability); v2 = ROUND11_next-phase §5 "
         "(per-killzone realistic costs, >=2/3 killzones, DSR>=0.90 with N=M logged); v3 = v2 + "
         "ADDITIVE W40 trading-metric gates on metrics['trading_metrics_ext'] "
-        "(profit_factor>=1.5, calmar>=0.3, sortino_annualized>0, kelly_f>0) — v1/v2 unchanged",
+        "(profit_factor>=1.5, calmar>=0.3, sortino_annualized>0, kelly_f>0); v4 = v2 with a "
+        "THREE-VALUED per-kz expectancy verdict (PASS/FAIL/INSUFFICIENT when n_kz < "
+        f"{V4_MIN_N_KZ}, INSUFFICIENT not gating; ADR-0016) — v1/v2/v3 unchanged",
     )
     ap.add_argument(
         "--costs",

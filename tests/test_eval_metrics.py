@@ -379,7 +379,8 @@ def test_v3_unknown_profile_still_raises():
     with pytest.raises(ValueError):
         eval_gate.evaluate(passing_metrics_v2(), profile="v9")
     with pytest.raises(ValueError):
-        eval_gate.evaluate(passing_metrics_v2(), profile="v4")
+        # v4 is a REAL profile since ADR-0016 — use v5 as the unknown-profile example
+        eval_gate.evaluate(passing_metrics_v2(), profile="v5")
 
 
 def test_v3_cli_renders_and_exits(tmp_path, capsys):

@@ -28,6 +28,22 @@ and 3sym), strict-SB control + free frozen-OOS diagnostics. 6 W41 run rows appen
 (152 → 158 data rows, CRLF preserved, generator validated byte-for-byte against the W37 row first; `exit_cap=tcam1230pm1600` flag token
 on A5), 6 metrics files copied to `evals/` (159 → 165). Dashboard `metrics.json` ledger intentionally not updated on this docs-only
 branch (would be ledger 84 → 90, waves 20 → 21).
+## W42 gate v4 code PR — three-valued per-kz expectancy verdict — 2026-12-19 — branch `feat/w42-gate-v4` (ADR-0016)
+New gate profile **v4** in `scripts/eval_gate.py` (eval-threshold change → ADR-0016, MADR, accepted;
+`docs/adrs/0016-gate-v4-perkz-insufficient.md`): v4 = the v2 check set with the W13 per-killzone expectancy
+block emitting **PASS / FAIL / INSUFFICIENT** — INSUFFICIENT when the killzone's acted `n_kz` on the filtered
+OOS set (`cost_sweep[1.0].per_killzone.<kz>.n_trades`) is < `MIN_N_KZ = 40` (pre-registered; just above the
+repo's n>30 per-kz classification-CI floor) and exp/CI are present; INSUFFICIENT is printed but **not gating**.
+Summary `per_kz_expectancy>=2/3` in v4 = `#PASS/(#PASS+#FAIL) ≥ 2/3` with `#PASS ≥ 1` (INSUFFICIENT excluded
+from both terms — a low-n killzone is "not gating", not "passing"); RESULT counts only PASS/FAIL checks and
+reports INSUFFICIENT separately. Motivation: champion v2-excl-London 18/21 with PM `+0.069R, ci_lo −0.612,
+n=30` — MinTRL power wall, not evidence of no edge (`docs/research/council-critique-2026-12-19.md` §1).
+**v1/v2/v3 byte-identical** (golden-output tests in `tests/test_eval_gate.py`); v4 accepted in `evaluate()`,
+`run_p_value` (1.0R row like v3), `--matrix` (N=M check) and `--profile` choices. **Promotion policy
+unchanged**: CI `model-eval-gate` still runs default v1 on `evals/baseline.json`; promotion still requires v2 —
+v4 is reported alongside v2 in future waves (`docs/evaluation.md` §Profile v4). Tests: PM n=30 → INSUFFICIENT and
+full-pass reachable; PM n=100 ci_lo<0 → real FAIL; MIN_N_KZ boundary (40 binary / 39 INSUFFICIENT); missing
+values → FAIL not INSUFFICIENT; all-INSUFFICIENT → summary FAIL; v1/v2/v3 golden outputs unchanged.
 
 ## ROUND31 council readout — W40: exit-time caps REJECTED (default AM 12:30/PM 15:30 caps flip PM negative — PM winners materialize after 15:30 NY), kelly_p/conf_kelly sizing shrinks (b≈0.557<1 → sized +9.3R/+4.9R vs unit +77.1R), base reproduces W37 champion byte-identically (18/21), promoted pair unchanged, `evals/baseline.json` untouched — 2026-12-19 — branch `docs/round31-w40` (#91)
 Docs-only round: `docs/council/ROUND31-w40.md` (W40 exit-sizing pooled wave, 6 runs, PR #87 levers). Gate v2

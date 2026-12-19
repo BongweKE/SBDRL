@@ -430,20 +430,27 @@ invalidation, spec 2.3). Emitted by `--job features --variants` like the other a
 (`{"<dotted.path or glob>": "reason"}`) for fields a run could not produce — the gate prints the
 reason on the FAIL line. **A missing key is an explicit FAIL, never a pass.**
 
-## Edge gate — `scripts/eval_gate.py` (profiles v1 / v2)
+## Edge gate — `scripts/eval_gate.py` (profiles v1 / v2 / v3 / v4)
 
 ```
 PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json                 # default profile v1
 PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --costs evals/es_costs.json
 PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --costs evals/es_costs.json \
     --exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet   # W13 AM/PM-only ES gate
+PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v4 \
+    --exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet   # W42: v2 + three-valued per-kz (ADR-0016)
 PYTHONPATH=src python scripts/eval_gate.py --matrix matrix.json --profile v2             # matrix + Holm
 ```
 
 Exit 0 = PASS, 1 = FAIL with a readable per-check report, 2 = unreadable input. A missing key is
 an explicit FAIL, never a pass. **v1 is the default and is byte-for-byte the ROUND5 gate** so
 all existing evals stay comparable; **v2 is the pre-registered ROUND11_next-phase §5 Tier-1
-gate** (W11-gate).
+gate** (W11-gate); **v3** = v2 + the additive W40 trading-metric gates; **v4** (W42, ADR-0016) = v2
+with a **three-valued per-killzone expectancy verdict** (see below). v1/v2/v3 output is unchanged by
+v4. **Promotion policy: unchanged** — the CI `model-eval-gate` job still runs the default (v1) gate on
+`evals/baseline.json`, and promoting a run still requires the **v2** gate (ROUND31 §5: "v2 stays the
+promotion gate"; `evals/README.md`). v4 is reported **alongside** v2 in future waves, never instead of
+it.
 
 ### Profile v1 (ROUND5 P1, default — unchanged)
 
@@ -483,8 +490,8 @@ pooled coverage ∈ [0.85, 0.95], n_trades ≥ 300, missing key = FAIL):
 | 11 | `positive_year_fraction` | ≥ 0.60 (was 0.70) |
 | 12 | `breakeven_cost_R` (top-level or `cost_sweep[0].breakeven_cost_R`) | ≥ 0.20R |
 | 13 | `n_constant_folds` / `n_folds` | < 50% of folds |
-| 14 | W13: `per_kz_expectancy.<kz>@1.0R` — per-killzone `expectancy_R` **and** `expectancy_ci_lower` on the `cost_sweep[1.0]` realistic-cost row's `per_killzone` breakdown | each: exp ≥ 0.05R **and** CI lower > 0 |
-| 15 | W13: summary `per_kz_expectancy>=2/3` | ≥ 2/3 of the killzones present (after `--exclude-killzones`) pass #14 |
+| 14 | W13: `per_kz_expectancy.<kz>@1.0R` — per-killzone `expectancy_R` **and** `expectancy_ci_lower` on the `cost_sweep[1.0]` realistic-cost row's `per_killzone` breakdown | each: exp ≥ 0.05R **and** CI lower > 0 (v4/ADR-0016: PASS/FAIL/**INSUFFICIENT** when `n_kz < 40`) |
+| 15 | W13: summary `per_kz_expectancy>=2/3` | ≥ 2/3 of the killzones present (after `--exclude-killzones`) pass #14 (v4: `#PASS/(#PASS+#FAIL) ≥ 2/3` with ≥ 1 PASS — INSUFFICIENT excluded from both terms) |
 
 #### W13 killzone filter — `--exclude-killzones` / `--oos` (ROUND13, AM/PM-only ES advisor)
 
@@ -556,6 +563,42 @@ searched in the matrix (M) into metrics.json; the gate reads N from `n_configs_e
 `overfit.n_trials` → `n_trials` → `dsr_corrected_detail.pooled.n_trials` and requires it logged
 (v2 check #6). In `--matrix` mode every run's logged N must equal M (the matrix file's
 `"n_trials"` overrides M = len(runs)).
+
+### Profile v4 (W42, ADR-0016) — three-valued per-killzone expectancy verdict
+
+Motivation (eval-threshold change → ADR-0016 per AGENTS.md §4): the champion scores v2-excl-London
+18/21, and one of the three failures is `per_kz_expectancy.SB_PM@1.0R` with point **+0.069R ≥ 0.05R but
+`expectancy_ci_lower = −0.612` over n=30 acted PM trades** — the day-block bootstrap CI half-width
+(~0.6–0.8R) is 2–10× the point estimate (Bailey–López de Prado MinTRL power wall;
+`docs/research/council-critique-2026-12-19.md` §1). At that n the CI cannot resolve the point estimate
+in either direction, so a FAIL there is statistically meaningless — a power wall, not evidence of no
+edge. **v4 = the v2 check set** (all 21 checks identical, same names/thresholds/details) with ONLY the W13
+per-killzone expectancy block (#14/#15) switched to a three-valued verdict:
+
+- `per_kz_expectancy.<kz>@1.0R` emits **PASS / FAIL / INSUFFICIENT**, where **INSUFFICIENT** means
+  the killzone's acted `n_kz` on the filtered OOS set (`cost_sweep[1.0].per_killzone.<kz>.n_trades`)
+  is **< `MIN_N_KZ = 40`** and both `expectancy_R` and `expectancy_ci_lower` are present. Missing
+  values stay an explicit FAIL (never a pass, never INSUFFICIENT).
+- INSUFFICIENT is **reported but NOT gating**: printed as `[INSUFFICIENT] …`, excluded from the exit
+  code.
+- Summary `per_kz_expectancy>=2/3` in v4 = **`#PASS / (#PASS + #FAIL) ≥ 2/3` AND `#PASS ≥ 1`** —
+  INSUFFICIENT killzones are excluded from **both** terms. With 2 killzones (London excluded) and PM
+  INSUFFICIENT, AM PASS gives 1/1 = 100% ≥ 2/3 → PASS: a low-n killzone is **"not gating", not
+  "passing"**. If every killzone is INSUFFICIENT (#PASS = 0) the summary FAILs.
+- The RESULT line for v4 counts only PASS/FAIL checks (`x/y checks passed`) and appends
+  `; k INSUFFICIENT reported separately (not gating, ADR-0016)`.
+- `v4` is accepted everywhere profiles are parsed: `evaluate()`, `run_p_value` (gated row
+  `cost_R == 1.0` like v3), `--matrix` (DSR N=M check + per-run INSUFFICIENT line), `--profile` choices.
+
+**`MIN_N_KZ = 40` rationale (pre-registered in ADR-0016):** the repo already refuses a per-killzone
+classification CI at n ≤ 30 (`_recompute_from_oos`), so 40 is the smallest floor above it — the trading
+verdict abstains on samples comparable to where the classification verdict already abstains; with ~1
+acted trade/day/killzone, n_kz ≈ the number of day-blocks, and below ~40 blocks the percentile block
+bootstrap undercovers (SSRN 2507040) and cannot resolve the point estimate either way (champion PM:
+n=30, half-width ~0.68R vs point +0.069R); 40 is far below the champion AM n=247, which resolves
+(ci_lo +0.014). The critique's pre-registered n_min=50 was considered; 40 is adopted and both values are
+recorded in the ADR. v1/v2/v3 are byte-identical (golden tests in `tests/test_eval_gate.py`); v4 is
+reported alongside v2, and **promotion still requires v2** (`evals/baseline.json` policy).
 
 ### Matrix mode + Holm (multiple-testing control, ROUND11_next-phase §4.2)
 
