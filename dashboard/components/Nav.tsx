@@ -11,6 +11,7 @@ const LINKS = [
   { href: '/xai', label: 'XAI' },
   { href: '/live', label: 'Live' },
   { href: '/transfer', label: 'Transfer' },
+  { href: '/simulate', label: 'Simulate' },
 ];
 
 export default function Nav() {
