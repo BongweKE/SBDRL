@@ -631,7 +631,8 @@ def features(
         pf = pq.ParquetFile(paths.processed / f"features_{symbol}.parquet")
         groups = [0, pf.num_row_groups // 2, pf.num_row_groups - 1]
         sampled = pd.concat(
-            [pf.read_row_group(g, columns=ote_sess_cols) for g in groups], ignore_index=True
+            [pf.read_row_group(g, columns=ote_sess_cols).to_pandas() for g in groups],
+            ignore_index=True,
         )
         finite_frac = float(np.isfinite(sampled.to_numpy(dtype=float)).mean())
         n_rows = int(pf.metadata.num_rows)
