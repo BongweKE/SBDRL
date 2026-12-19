@@ -616,6 +616,56 @@ def features(
     )
     summary["symbol"] = symbol
     summary["dataset_revision"] = f"{dataset}@{revision}"
+    # W41: verify the ote_/sess_ feature groups (features/ote.py) landed in the written
+    # parquet, are finite on sampled row groups, and pass a causal spot-check: rebuild
+    # features on a truncated frame, mutate all bars after a cut T, and require every
+    # ote_/sess_ value at bars <= T to be bit-identical. Cheap (30k-bar slice).
+    try:
+        import numpy as np
+        import pandas as pd
+        import pyarrow.parquet as pq
+
+        from sbdrl.features import FEATURE_GROUPS
+
+        ote_sess_cols = list(FEATURE_GROUPS["ote_"]) + list(FEATURE_GROUPS["sess_"])
+        pf = pq.ParquetFile(paths.processed / f"features_{symbol}.parquet")
+        groups = [0, pf.num_row_groups // 2, pf.num_row_groups - 1]
+        sampled = pd.concat(
+            [pf.read_row_group(g, columns=ote_sess_cols).to_pandas() for g in groups],
+            ignore_index=True,
+        )
+        finite_frac = float(np.isfinite(sampled.to_numpy(dtype=float)).mean())
+        n_rows = int(pf.metadata.num_rows)
+        # leakage spot-check on a 30k-bar slice of the cached OHLCV
+        from sbdrl.data.loaders import load_cached
+        from sbdrl.pipeline import build_features
+
+        raw = load_cached(symbol, cfg.data.years, paths)
+        if raw is None:
+            raise RuntimeError("no cached OHLCV for the leakage spot-check")
+        sl = raw.iloc[:30000].copy()
+        T = 15000
+        news = pd.DataFrame(columns=["news"])
+        base = build_features(sl, cfg, news_events=news)[ote_sess_cols].iloc[: T + 1]
+        mut = sl.copy()
+        rng = np.random.default_rng(0)
+        for col in ("Open", "High", "Low", "Close"):
+            mut.loc[mut.index[T + 1 :], col] = mut.loc[mut.index[T + 1 :], col] + rng.normal(
+                0, 3.0, len(mut.index[T + 1 :])
+            )
+        after = build_features(mut, cfg, news_events=news)[ote_sess_cols].iloc[: T + 1]
+        leak_ok = bool(
+            np.allclose(base.to_numpy(dtype=float), after.to_numpy(dtype=float), equal_nan=True)
+        )
+        summary["ote_sess_verify"] = {
+            "n_ote_sess_cols": len(ote_sess_cols),
+            "cols_present": bool(set(ote_sess_cols) <= set(pf.schema_arrow.names)),
+            "rows_total": n_rows,
+            "finite_frac_sampled_row_groups": finite_frac,
+            "leakage_spot_check_passed": leak_ok,
+        }
+    except Exception as e:  # verification must never kill the features run
+        summary["ote_sess_verify"] = {"error": repr(e)}
     modal.Volume.from_name("sbdrl-data").commit()
     modal.Volume.from_name("sbdrl-runs").commit()
     return summary

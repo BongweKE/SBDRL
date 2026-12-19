@@ -65,6 +65,7 @@ from sbdrl.features.ict import (
 from sbdrl.features.ict_ext import add_dol_map, add_week5_layer
 from sbdrl.features.microstructure import add_microstructure_features
 from sbdrl.features.news import add_news_features
+from sbdrl.features.ote import add_ote_session_features
 from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context, add_overnight_features
 from sbdrl.labels import (
     VariantSpec,
@@ -140,6 +141,11 @@ def build_features(
     # Week-5 ICT feature layer: FVG metrics, MSS displacement, sweep quality, premium/
     # discount, HTF alignment / bars-since-killzone-open / ATR percentile (ROUND6 item 3).
     df = pd.concat([df, add_week5_layer(df, cfg.features, pool_high, pool_low)], axis=1)
+    # W41: ICT OTE / session / dealing-range feature groups (features/ote.py; groups
+    # "ote_" and "sess_" in FEATURE_GROUPS, ablatable via --extra-drop-cols ote_ / sess_).
+    # Needs the fvg_*/swing_*/dol_* columns above, so it is concatenated after them; all
+    # causal (closed bars <= t only) — see docs/features.md §9 and the W41 research note.
+    df = pd.concat([df, add_ote_session_features(df, df["ATR"], cfg.features.fvg_max_age)], axis=1)
     df = add_fracdiff_returns(df, cfg.features.fracdiff_window, d=cfg.features.fracdiff_d)
     return df
 
