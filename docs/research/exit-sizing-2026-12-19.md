@@ -70,16 +70,62 @@ Bounds: size ∈ [0, cap_R=5R]; invalid b (≤0/NaN) or p outside [0,1] → size
 gate contract unchanged (`oos_trading`); sized numbers live under `oos_trading_sized` /
 `cost_sweep_sized`.
 
-## C. W40 Modal sweep (Task D)
+## C. W40 Modal sweep results (Task D, run 2026-12-19, PR #87)
 
-5sym pool (ES,GC,NAS100USD,NQ,SI), shrink-mon-s15 base (W37 champion config:
-`--train-days 365 --min-train-events 30 --val-folds 8 --alpha-margin 0.12
---min-act-rate 0.2 --extra-drop-cols htf_ --step-days 15 --cal-method shrink
---cal-mondrian`, dataset `syncster-data/historical-market-data`, label base
-`w45_slsweep_tpdol`). Runs: 4 timecap combos (no-cap base, default 12:30/15:30, tight
-11:00/15:00, loose-PM 12:30/16:00) + 2 sizing runs (kelly_p, conf_kelly) on the best,
-each gated with `scripts/eval_gate.py --profile v2 --exclude-killzones SB_London --oos`.
-See the PR body / §"W40 sweep" for the results table.
+5sym pool (ES,NAS100USD,NQ,GC,SI; pool tag `ES-NAS100USD-NQ-GC-SI`), shrink-mon-s15 base
+(W37 champion config: `--train-days 365 --min-train-events 30 --val-folds 8
+--alpha-margin 0.12 --min-act-rate 0.2 --extra-drop-cols htf_ --step-days 15 --cal-method
+shrink --cal-mondrian`, dataset `syncster-data/historical-market-data@eff0dac`, label
+base `w45_slsweep_tpdol`; per-symbol features re-run with `--variants` to emit the
+timecap cells, pools rebuilt per cap suffix). Every run gated with
+`scripts/eval_gate.py --profile v2 --exclude-killzones SB_London --oos <oos.parquet>`
+(matrix N=95 via `--job eval`). Gate v2 excl-London `--oos` numbers ("exp (ci_lo)" at the
+realistic per-(symbol,killzone) cost):
+
+| run | gate | n | pooled exp (ci_lo) | AM exp (ci_lo) | PM exp (ci_lo) | ECE | PBO | DSR | sized cum_R vs unsized |
+|---|---|---|---|---|---|---|---|---|---|
+| `base` (no cap, w45_slsweep_tpdol) | **18/21** | 277 | **+0.278 (+0.012)** | **+0.304 (+0.014)** | +0.069 (−0.612) | 0.0487 | 0.009 | 0.9998 | — (unit +77.1R excl-London) |
+| `tc1230-1530` (default cap 12:30/15:30) | 13/21 | 268 | −0.001 (−0.139) | +0.030 (−0.105) | −0.218 (−0.667) | 0.0588 FAIL | 0.062 | 0.699 FAIL | — (−0.2R) |
+| `tc1100-1500` (tight 11:00/15:00) | 13/21 | 291 | +0.029 (−0.142) | +0.073 (−0.114) | −0.204 (−0.677) | 0.0472 | 0.140 FAIL | 0.809 FAIL | — (+8.4R) |
+| `tc1230-1600` (AM 12:30 / PM 16:00) | 16/21 | 244 | +0.254 (−0.024) | +0.243 (−0.035) | **+0.391 (−0.721)** | 0.0400 | 0.011 | 0.9998 | — (+61.9R) |
+| `kelly-p` (on base labels) | 18/21 | 277 | +0.278 (+0.012) unit | +0.304 (+0.014) | +0.069 (−0.612) | 0.0487 | 0.009 | 0.9998 | sized **+9.3R** vs unit +77.1R (mean size 0.17R, max 0.45R) |
+| `conf-kelly` (on base labels) | 18/21 | 277 | +0.278 (+0.012) unit | +0.304 (+0.014) | +0.069 (−0.612) | 0.0487 | 0.009 | 0.9998 | sized **+4.9R** vs unit +77.1R (mean size 0.11R, max 0.42R) |
+
+Run ids: `pool-w40-5sym-s15-{base-04c2e5f-20261219-125345,
+tc1230-1530-04c2e5f-20261219-125344, tc1100-1500-04c2e5f-20261219-120204,
+tc1230-1600-04c2e5f-20261219-120202, kelly-p-04c2e5f-20261219-130643,
+conf-kelly-04c2e5f-20261219-130645}` on the `sbdrl-runs` volume (pulled into `runs/`,
+gitignored). Sized-vs-unsized cum_R is the excl-London `--oos` recompute at the realistic
+cost (unit = `where(pos≠0, ret_R, 0) − cost·|pos|`; sized = same with `size·` on both
+terms — the gate's `cost_sweep_sized`/`oos_trading_sized` advisory keys; the gated rows
+stay unit-size).
+
+### Verdicts
+
+1. **The in-branch no-cap base reproduces the W37 champion byte-for-byte on every gate
+   value** (18/21, pooled +0.278/+0.012, AM +0.304/+0.014, PM +0.069/−0.612, n=277, ECE
+   0.0487, PBO 0.009, DSR 0.9998) — the W40 code changes are byte-compatible on the
+   uncapped path (all new axes default OFF).
+2. **The owner-rule default cap (AM 12:30 / PM 15:30) HURTS the gate** (13/21, pooled
+   expectancy collapses to ≈0, PM −0.218, ECE 0.0588 FAIL, DSR 0.699 FAIL): truncating
+   PM trades at 15:30 cuts the PM winners that materialize in 15:00–15:30+ and realizes
+   negative returns at the cap. The tight cap (11:00/15:00) is worse still (13/21,
+   PBO 0.140 FAIL). **PM cap at 16:00 is the only capped variant that helps the PM point**
+   (+0.391 vs +0.069, 16/21) but the PM CI stays a power wall (−0.721 at n≈30) and the
+   pooled CI flips negative (−0.024) with n=244. **Timecap did not beat the uncapped base
+   on the gate; the base (no cap) remains the promoted config.**
+3. **kelly_p / conf_kelly did not help on the 5sym pool.** The pooled val payoff ratio
+   is b≈0.557 (< 1: mean win < |mean loss| on the acted val tail), so half-Kelly
+   `0.5·(p·b − q)/b` is small for every p_cal at the act threshold → mean size 0.17R
+   (kelly_p) / 0.11R (conf_kelly), sized cum_R +9.3R / +4.9R vs unit +77.1R (excl-London;
+   metrics-level incl. London: +19.1R / +11.4R vs +141.4R, sharpe/tr 1.95/2.09 vs 2.79).
+   The gate is unit-size by contract so all six runs land 18/21 or lower on the same
+   gated rows; the sized advisory keys are present and consumed. The per-event-p Kelly
+   sizing is wired end-to-end (train → oos `size` column → gate `pos*size`) and causal
+   (tested), but with b<1 it shrinks rather than adds — revisit only with the per-event
+   `b` from distance-to-TP/DoL (follow-up above), which on this strategy is ≈tp_r≥1 and
+   would flip the Kelly fraction positive for high-p events.
+
 
 ## Tests
 
