@@ -18,6 +18,7 @@ project: data story, EDA, promoted model card + gate, full evaluation ledger, XA
 | `/xai` | Feature importance + SHAP beeswarm, "why volume matters" callout |
 | `/live` | Symbol picker → `/api/live` → Modal endpoint; SVG candles + tier-A markers + signals table |
 | `/transfer` | Zero-shot US30USD/GC: $10k sim at 1%/0.5% risk, per-year/month/week, dow/month/week-of-month seasonality |
+| `/simulate` | **W43 transfer sim**: $10k compounded at 0.5%/1.0% fixed-fraction risk on an untrained symbol (chosen by SB event count), zero-shot gate note, equity curve (pure SVG), year/month/week-of-month/dow/month-of-year/killzone breakdowns, setups-per-month heatmaps. Data: `public/data/sim.json` (guarded — page shows "in progress" when absent) |
 
 ## Data limits (probed 2026-12-18, yfinance/Yahoo — Google Finance has no public API)
 - **1m: last ~7 days only** (8 days/request, ≤30 days/symbol rolling). Futures
