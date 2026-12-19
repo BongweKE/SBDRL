@@ -2,6 +2,38 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
+## ROUND31 council readout — W40: exit-time caps REJECTED (default AM 12:30/PM 15:30 caps flip PM negative — PM winners materialize after 15:30 NY), kelly_p/conf_kelly sizing shrinks (b≈0.557<1 → sized +9.3R/+4.9R vs unit +77.1R), base reproduces W37 champion byte-identically (18/21), promoted pair unchanged, `evals/baseline.json` untouched — 2026-12-19 — branch `docs/round31-w40` (#91)
+Docs-only round: `docs/council/ROUND31-w40.md` (W40 exit-sizing pooled wave, 6 runs, PR #87 levers). Gate v2
+excl-London `--oos` re-run in this worktree on read-only copies from the exit-sizing agent worktree
+`/tmp/council-exit/runs` (staged from the `sbdrl-runs` volume); v1/v2/v2excl row-based re-run for the CSV and
+profile v3 (additive) for the record (`/tmp/gate-w40/<run>-{regate,v1,v2,v2excl,v3}.txt`). Code on main @
+`eac5925`: PR #86 (`c1367c6`) `trading_metrics_ext` + gate v3 = v2 + ADDITIVE {profit_factor>=1.5, calmar>=0.3,
+sortino_annualized>0, kelly_f>0}, v1/v2 unchanged, v2 reports the block non-gating — all 4 ext checks PASS on
+every W40 arm (base 22/25); PR #88 (`9812161`) 19 causal `news_` features (leakage contract: event visible iff
+event_time+5min embargo <= bar close; ashraq day-granular headlines → effective_time = date+24h; only the two
+schedule features look forward, public schedule only), `FEATURE_GROUPS['news_']` for `--extra-drop-cols news_`,
+`--job ingest-news` modal job, ashraq/financial-news 1.85M rows pinned `7fedd76`, lexicon 68.98% vs FinBERT;
+PR #87 (`eac5925`) `exit_cap` label variants (default AM 12:30/PM 15:30 NY; unhit trade exits AT the cap; causal)
++ `kelly_p`/`conf_kelly` sizing modes writing the causal OOS `size` column (gate `--oos` sized recompute under
+`cost_sweep_sized`, gated rows stay unit-size). W40 arms (5sym pool ES+GC+NAS100USD+NQ+SI, 2531 events, 223 folds,
+108 feats — news_ not yet enabled, vf8 s15 shrink-mon, dataset @eff0dac, N=95): `base` **18/21** — byte-identical
+to the W37 champion on every gate check (pooled +0.278R CI +0.012, AM +0.304 CI +0.014, PM +0.069 CI −0.612,
+n=277, ECE 0.0487, PBO 0.009, DSR 0.9998, breakeven 3.48R) → backward compat across #86/#87/#88 confirmed;
+`tc1230-1530` **13/21** (pooled −0.001 CI −0.139, PM **−0.218** — caps kill the post-15:30 PM winners, ECE 0.0588
+FAIL, DSR 0.699 FAIL, PBO 0.062, n=268); `tc1100-1500` **13/21** (pooled +0.029 CI −0.142, PBO 0.140 FAIL, DSR
+0.809 FAIL, n=291); `tc1230-1600` **16/21** (best capped: pooled +0.254 CI **−0.024 FAIL**, PM point **+0.391**
+CI −0.721, n=244, ECE 0.0400, breakeven 3.45R); `kelly-p`/`conf-kelly` 18/21 unit-unchanged, sized excl-London
+cum_R **+9.3R / +4.9R vs +77.1R unit** (pooled val payoff b=0.557<1 → mean size 0.166R/0.109R). Verdicts: (1) no-cap
+base remains the promoted model — timecap REJECTED, sizing REJECTED for now (code paths kept: `exit_cap`, sizing
+modes, `size` column, sized recompute; follow-up = per-event b from distance-to-TP/DoL); (2) ceiling 18/21 spans
+W21–W40 (80 pool runs); (3) PM per-kz ci>0 still the hard blocker (~26–33 PM trades, base ~0.246); (4) **promoted
+pair unchanged and `evals/baseline.json` NOT touched by W40** (PRIMARY `pool-w30-3sym-...-mon-auto-ma20` +
+CALIBRATED `pool-w37-5sym-shrink-mon-s15` HF `e2472658`); (5) W41 hooks: ote_/sess_ groups, news on/off ablation
+(`--extra-drop-cols news_`), gate v3 reporting, per-event b. 6 W40 run rows appended to
+`docs/analysis/run-metrics.csv` (146 → 152 data rows, generator validated byte-for-byte against the W37 row
+first; `exit_cap=…`/`sizing=…` flag tokens added), 6 metrics files copied to `evals/` (153 → 159). Dashboard
+`metrics.json` ledger intentionally not updated on this docs-only branch (would be ledger 78 → 84, waves 19 → 20).
+
 ## ROUND30 council readout — W39 FINAL: meta-label near no-op (0/408 dropped), beta loses to shrink (ECE 0.0563 vs 0.0487), ceiling 18/21 over W21–W39 (74 pool runs), final promoted pair unchanged — 2026-12-19 — branch `fix/round30` (#85)
 Docs-only round: `docs/council/ROUND30_W39_FINAL.md` (W39 final pooled wave, 4 runs, PR #83 levers). Gate v2
 excl-London `--oos` re-run in this worktree on read-only copies from the w39 agent worktree
