@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-19T04:09:30Z",
+ "generated_at": "2026-12-19T09:20:00Z",
  "baseline": {
   "run_id": "pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000",
   "metrics_source": "evals/pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000-metrics.json",
@@ -421,6 +421,14 @@
    "best_run": "pool-w38-5sym-shrink-mon-s15-td330-8e2347d-20261219-035320",
    "n_runs": 3,
    "note": "longer-OOS-span hypothesis REJECTED: td300 (train 365->300d, 227 folds, OOS 1734/2358) 13/21 (n=289, pooled ci -0.144, ECE 0.0505 FAIL, DSR 0.742 FAIL); td330 15/21 (n=294, ci -0.091, ECE 0.0658 FAIL); older OOS events degrade CI/ECE/DSR and PM acted count does not rise (27/26 vs 30 at W37). fp08 gate-side --fill-prob 0.8 haircut on td300 is a pure linear scale (PM +0.037 ci -0.345 = 0.8x), can never lift ci_lo>0. td300-m10 (alpha_margin 0.12->0.10) 15/21: n=327 PASS but PM -0.159 negative + PM coverage 0.842 FAIL, pooled ci -0.112 - looser margin buys n at the cost of PM expectancy. Ceiling 18/21 holds across W21-W38 (70 pool runs). W39 plan: AFML meta-labeling act rule + beta calibration (lit-review PR #81 top recs)."
+  },
+  {
+   "wave": "W39",
+   "best_pass": 18,
+   "best_total": 21,
+   "best_run": "pool-w39-5sym-shrink-mon-s15-meta-2dc57ef-20261219-084833",
+   "n_runs": 4,
+   "note": "PR #83 levers (AFML meta-label act rule v2 + BetaCalibrator) both land safe but gate-neutral: shrink-mon-s15-meta 18/21 byte-identical to W37 parent (meta gate dropped 0/408 OOS acts; tau=0.7, val precision 0.79 - near no-op); shrink-mon-s15-meta-m10 17/21 (n=311 PASS but pooled ci -0.023 FAIL, PBO 0.005); beta-mon-s15 16/21 (n=315, ECE 0.0563 FAIL - beta LOSES to shrink 0.0487, pooled +0.179 ci -0.060); beta-mon-s15-meta 16/21 (PM point +0.347 ci -0.827 - meta lifted PM point +0.12R on the beta arm but ci still deeply negative; HF 0f683e25). Ceiling 18/21 confirmed across W21-W39 (74 pool runs); PM per-kz ci>0 is a statistical-power wall (~26-33 acted PM trades at base ~0.246) unsolved by 18 waves; final promoted pair unchanged: PRIMARY pool-w30-3sym-m12-vf8-s20-mon-auto-ma20 + CALIBRATED pool-w37-5sym-shrink-mon-s15 (ECE pass)."
   }
  ],
  "ledger": [
@@ -1237,6 +1245,50 @@
    "dsr": 0.95,
    "n": 489,
    "ece": 0.0505
+  },
+  {
+   "run_id": "pool-w39-5sym-shrink-mon-s15-meta-2dc57ef-20261219-084833",
+   "wave": "W39",
+   "pass": 18,
+   "pass_total": 21,
+   "net_expR": -0.0461,
+   "pbo": 0.009,
+   "dsr": 0.9998,
+   "n": 408,
+   "ece": 0.0487
+  },
+  {
+   "run_id": "pool-w39-5sym-shrink-mon-s15-meta-m10-2dc57ef-20261219-044431",
+   "wave": "W39",
+   "pass": 17,
+   "pass_total": 21,
+   "net_expR": -0.0162,
+   "pbo": 0.005,
+   "dsr": 1.0,
+   "n": 451,
+   "ece": 0.0487
+  },
+  {
+   "run_id": "pool-w39-5sym-beta-mon-s15-2dc57ef-20261219-044432",
+   "wave": "W39",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": -0.0345,
+   "pbo": 0.011,
+   "dsr": 1.0,
+   "n": 439,
+   "ece": 0.0563
+  },
+  {
+   "run_id": "pool-w39-5sym-beta-mon-s15-meta-2dc57ef-20261219-044431",
+   "wave": "W39",
+   "pass": 16,
+   "pass_total": 21,
+   "net_expR": -0.032,
+   "pbo": 0.01,
+   "dsr": 1.0,
+   "n": 438,
+   "ece": 0.0563
   }
  ]
 }
