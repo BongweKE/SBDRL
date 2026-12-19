@@ -11,7 +11,9 @@ import pytest
 
 from sbdrl.config import BarrierConfig, Config, ConfluenceConfig, Paths, VariantCombo
 from sbdrl.labels import (
+    EXIT_CAP_VARIANTS,
     VariantSpec,
+    exit_cap_token,
     find_confluence_events,
     label_variant_sets,
     suffix_for_spec,
@@ -523,6 +525,17 @@ W15_COMBO_KEYS = {
 # all 12 W15-a1 matrix cells (incl. the W11-existing w45_slsweep)
 W15_MATRIX_CELLS = W15_COMBO_KEYS | {"w45_slsweep"}
 
+# W40 (exit-time caps, feat/w40-exit-sizing): the exit-cap axis rides the BARRIER lever —
+# the standalone base+cap cells (token "timecap" for the default AM12:30/PM15:30 map,
+# "tc<kz><hhmm>..." for the 8-cell sweep grid) plus the same caps on the W11
+# w45_slsweep_tpdol combo cell. Emitted when the barrier lever is on (which _variants_cfg
+# sets); with the window lever also on the w45 combos appear too (they are part of the
+# full matrix here).
+W40_TIMECAP_KEYS = {exit_cap_token(cap) for cap in EXIT_CAP_VARIANTS} | {
+    f"w45_slsweep_tpdol_{exit_cap_token(cap)}" for cap in EXIT_CAP_VARIANTS
+}
+W40_TIMECAP_COMBO_KEYS = {f"w45_slsweep_tpdol_{exit_cap_token(cap)}" for cap in EXIT_CAP_VARIANTS}
+
 # The full variant matrix with every enable flag on (defaults: window 30, vertical 60,
 # entry fvg_retrace, sep 10, barrier tp_r=2.0 / sl atr / tp 2R, label hit):
 # "" + w{45,60,90} + v{30,20} + w45_v30 + SB_* + 23 barrier cells (W9-B 11 + W15-a1
@@ -530,6 +543,7 @@ W15_MATRIX_CELLS = W15_COMBO_KEYS | {"w45_slsweep"}
 # + the 6 W11 extra_combos + the 11 W15-a1 extra_combos = 54 sets.
 # W20 (ADR-0015) adds, with the window/entry levers on (filter lever OFF here):
 # "kzall" (all-day, killzone=None) + entry modes etick1/ote62/ote79 + fvgbody = 59 sets.
+# W40 adds the 9 standalone timecap cells + the 9 w45_slsweep_tpdol+cap combo cells = 77.
 # The dolrange cells (dr10/drw10 + the 2 dr10 extra_combos, W20_DR_COMBO_KEYS below) need
 # the FILTER lever on and are tested separately (like the W16 mdol keys).
 ALL_VARIANT_KEYS = (
@@ -581,6 +595,7 @@ ALL_VARIANT_KEYS = (
     }
     | W11_COMBO_KEYS
     | W15_COMBO_KEYS
+    | W40_TIMECAP_KEYS  # W40 exit-time caps (barrier lever)
 )
 
 # W20 (ADR-0015, spec 2.2): the dolrange cells (standalone dr<pts>/drw<pts> + the 2 dr10
@@ -949,8 +964,9 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     proc = _paths().processed
     expected_files = _expected_variant_files()
     assert (
-        len(expected_files) == 59
+        len(expected_files) == 77
     )  # 41 pure-axis (incl. W20 kzall/etick1/ote62/ote79/fvgbody) + 6 W11 + 11 W15-a1
+    # + 9 W40 standalone timecap cells + 9 w45_slsweep_tpdol+cap combo cells
     for name in expected_files:
         assert (proc / name).exists(), name
     assert summary["n_events"] == 1
@@ -971,16 +987,20 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
     assert summary["window_variants"]["45"]["file"] == "labels_w45.parquet"
     assert summary["window_variants"]["90"]["n_events"] == 1
     assert summary["window_variants"]["90"]["file"] == "labels_w90.parquet"
-    # vertical variants
-    assert set(summary["vertical_variants"]) == {"30", "20"}
+    # vertical variants (the W40 standalone timecap cell rides the vertical bucket in
+    # the summary — pipeline._spec_axis_families has no exit axis; the label_files map is
+    # the authoritative per-file count)
+    assert set(summary["vertical_variants"]) == {"30", "20", "60"}
     assert summary["vertical_variants"]["20"]["n_events"] == 1  # same events, horizon 20
     assert summary["vertical_variants"]["20"]["vertical_bars"] == 20
     assert summary["vertical_variants"]["20"]["file"] == "labels_v20.parquet"
     v20 = pd.read_parquet(proc / "labels_v20.parquet")
     assert (v20["bars_held"] <= 20).all()
     # compound cells (>= 2 axes overridden): week-7 w45_v30 + the 6 W11 extra_combos
-    # + the 11 W15-a1 sweep cells
-    assert set(summary["combo_variants"]) == {"w45_v30"} | W11_COMBO_KEYS | W15_COMBO_KEYS
+    # + the 11 W15-a1 sweep cells + the 9 W40 w45_slsweep_tpdol+timecap cells
+    assert set(summary["combo_variants"]) == (
+        {"w45_v30"} | W11_COMBO_KEYS | W15_COMBO_KEYS | W40_TIMECAP_COMBO_KEYS
+    )
     cv = summary["combo_variants"]
     combo = cv["w45_v30"]
     assert combo["n_events"] == 1 and combo["confluence_window"] == 45
@@ -1061,8 +1081,13 @@ def test_run_features_and_labels_writes_variant_files(tmp_path, monkeypatch):
         "fvgbody",
         "sep5",
     }
+    # W40: the standalone timecap cells ride the vertical bucket and the
+    # w45_slsweep_tpdol+cap cells the combo bucket (see above) — neither is a pure
+    # barrier cell, so subtract the W40 keys here too
     assert set(summary["barrier_variants"]) == (
-        ALL_VARIANT_KEYS - pure_axis_keys - ({"w45_v30"} | W11_COMBO_KEYS | W15_COMBO_KEYS)
+        ALL_VARIANT_KEYS
+        - pure_axis_keys
+        - ({"w45_v30"} | W11_COMBO_KEYS | W15_COMBO_KEYS | W40_TIMECAP_KEYS)
     )
     bv = summary["barrier_variants"]
     assert (

@@ -70,11 +70,33 @@ four more variant axes, all entry-time/causal, all OFF by default (the default
   the FVG bar and the entry bar — ``bodyclose`` invalidates only on a BODY close beyond
   the FVG far edge ("wicks do the damage, bodies tell the story"), ``wick`` on any wick
   beyond it, ``none`` (default) keeps the current behaviour.
+
+W40 (exit-time caps, owner rule "PM-session trades must close before 15:30 NY, AM before
+12:30 NY") adds the time-cap axis: ``triple_barrier_label(..., exit_cap=...)`` caps the
+vertical barrier of every event in a killzone at a NY-time-of-day — bars after the cap
+time for that session are not scanned; if no barrier is hit before the cap, the trade
+exits AT the cap bar with ``ret_R`` = the realized close return at the cap
+(``(close[cap] - entry) / risk * direction``; in ``hit`` label mode the label is
+``sign(ret_R)`` so y and ret_R stay consistent — the cap realizes the trade, it is not
+a flat vertical). The cap uses the EVENT time only (entry NY date + killzone cap) —
+causal, no post-entry information. The default cap map is
+:const:`EXIT_CAP_NY_DEFAULT` (``{"SB_AM": "12:30", "SB_PM": "15:30"}``), overridable
+per call (``exit_cap="default"`` | ``{"SB_AM": "11:00", ...}`` | ``"SB_AM=11:00,SB_PM=15:00"``)
+or per variant. Variant suffix tokens: ``timecap`` for the default map, ``tc<kz><hhmm>...``
+for a custom map (e.g. ``tcam1100pm1500`` = AM 11:00 / PM 15:00). The axis rides the
+BARRIER lever: with ``enable_barrier_variants`` the features run emits the standalone
+base+cap cells (``labels_<sym>_timecap.parquet``, ``labels_<sym>_tcam1100pm1500.parquet``,
+...) and — when the window lever is also on — the same caps on the W11
+``w45_slsweep_tpdol`` combo (``labels_<sym>_w45_slsweep_tpdol_timecap.parquet`` etc.),
+the W40 sweep base. With all levers off (default) nothing changes and
+``labels_<sym>.parquet`` stays byte-identical.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
+from datetime import time as _dt_time
 
 import numpy as np
 import pandas as pd
@@ -82,13 +104,19 @@ import pandas as pd
 from sbdrl.config import BarrierConfig, Config, ConfluenceConfig, VariantsConfig
 
 __all__ = [
+    "EXIT_CAP_NY_DEFAULT",
+    "EXIT_CAP_SWEEP_GRID",
+    "EXIT_CAP_VARIANTS",
     "BarrierConfig",
     "ConfluenceConfig",
     "KILLZONE_COLS",
     "TP_MODES",
     "VariantSpec",
+    "exit_cap_from_token",
+    "exit_cap_token",
     "find_confluence_events",
     "label_variant_sets",
+    "parse_exit_cap",
     "suffix_for_spec",
     "triple_barrier_label",
     "variant_spec",
@@ -108,6 +136,95 @@ _ENTRY_MODE_FROM_TOKEN = {v: k for k, v in _ENTRY_MODE_TOKEN.items()}
 _FVG_INVAL_TOKEN = {"wick": "fvgwick", "bodyclose": "fvgbody"}
 _FVG_INVAL_FROM_TOKEN = {v: k for k, v in _FVG_INVAL_TOKEN.items()}
 _OTE_LEVELS = {"ote62": 0.62, "ote705": 0.705, "ote79": 0.79}  # suffix token -> fib retracement
+
+# ---- W40 exit-time caps (time-capped vertical barrier) --------------------------
+# Owner rule: PM-session trades must close before 15:30 NY, AM before 12:30 NY. This is
+# the DEFAULT cap map used when a variant/call enables the cap with "default"; override
+# per call/variant with an explicit map (dict or "SB_AM=11:00,SB_PM=15:00" comma string).
+EXIT_CAP_NY_DEFAULT: dict[str, str] = {"SB_AM": "12:30", "SB_PM": "15:30"}
+
+# W40 sweep grid: AM cap in {11:00, 12:00, 12:30} x PM cap in {15:00, 15:30, 16:00}. The
+# (12:30, 15:30) cell IS the default map -> emitted once as the "timecap" token, so the
+# grid below excludes it (8 custom cells + "default" = 9 cap specs in EXIT_CAP_VARIANTS).
+EXIT_CAP_SWEEP_GRID: tuple[str, ...] = tuple(
+    f"SB_AM={am},SB_PM={pm}"
+    for am in ("11:00", "12:00", "12:30")
+    for pm in ("15:00", "15:30", "16:00")
+    if not (am == "12:30" and pm == "15:30")
+)
+# All cap specs emitted on the barrier lever: "default" plus the 8-cell sweep grid.
+EXIT_CAP_VARIANTS: tuple[str, ...] = ("default",) + EXIT_CAP_SWEEP_GRID
+
+# killzone -> short token fragment (SB_AM -> "am") and back
+_KZ_SHORT = {kz: kz.replace("SB_", "").lower() for kz in KILLZONE_COLS}
+_KZ_FROM_SHORT = {v: k for k, v in _KZ_SHORT.items()}
+
+
+def parse_exit_cap(exit_cap: str | dict[str, str] | None) -> dict[str, str] | None:
+    """Resolve an exit-cap spec to ``{killzone: "HH:MM"}`` (``None`` = cap OFF).
+
+    ``None`` -> ``None`` (off — the default, byte-compatible). ``"default"`` ->
+    :data:`EXIT_CAP_NY_DEFAULT`. A dict or comma string (``"SB_AM=11:00,SB_PM=15:00"``)
+    -> the explicit map (validated: killzone must be one of ``KILLZONE_COLS``, time must
+    be ``HH:MM`` in 00:00-23:59)."""
+    if exit_cap is None:
+        return None
+    if isinstance(exit_cap, str):
+        if exit_cap.strip() == "default":
+            return dict(EXIT_CAP_NY_DEFAULT)
+        raw = exit_cap
+    else:
+        raw = ",".join(f"{k}={v}" for k, v in exit_cap.items())
+    out: dict[str, str] = {}
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise ValueError(
+                f"bad exit_cap {exit_cap!r}: expected 'SB_AM=11:00,SB_PM=15:00' (comma map) "
+                "or 'default'"
+            )
+        kz, hhmm = part.split("=", 1)
+        kz = kz.strip()
+        hhmm = hhmm.strip()
+        if kz not in KILLZONE_COLS:
+            raise ValueError(f"bad exit_cap killzone {kz!r} (expected one of {KILLZONE_COLS})")
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})", hhmm)
+        if not m or not (0 <= int(m.group(1)) <= 23 and 0 <= int(m.group(2)) <= 59):
+            raise ValueError(f"bad exit_cap time {hhmm!r} (expected HH:MM in 00:00-23:59)")
+        out[kz] = f"{int(m.group(1)):02d}:{m.group(2)}"
+    return out or None
+
+
+def exit_cap_token(exit_cap: str) -> str:
+    """Suffix token for a VariantSpec ``exit_cap`` spec: ``"timecap"`` for ``"default"``,
+    else ``"tc"`` + ``<kzshort><hhmm>`` per killzone (sorted), e.g. ``"tcam1100pm1500"``."""
+    if exit_cap == "default":
+        return "timecap"
+    caps = parse_exit_cap(exit_cap)
+    if caps is None:
+        raise ValueError(f"bad exit_cap {exit_cap!r}")
+    return "tc" + "".join(
+        f"{_KZ_SHORT[kz]}{caps[kz].replace(':', '')}"
+        for kz in sorted(caps, key=lambda k: _KZ_SHORT[k])
+    )
+
+
+def exit_cap_from_token(token: str) -> str:
+    """Inverse of :func:`exit_cap_token`: ``"timecap"`` -> ``"default"``;
+    ``"tcam1100pm1500"`` -> ``"SB_AM=11:00,SB_PM=15:00"``."""
+    if token == "timecap":
+        return "default"
+    if not (token.startswith("tc") and re.fullmatch(r"(?:[a-z]+\d{4})+", token[2:])):
+        raise ValueError(f"unknown exit-cap token {token!r}")
+    pairs = re.findall(r"([a-z]+)(\d{4})", token[2:])
+    parts = []
+    for short, hhmm in pairs:
+        if short not in _KZ_FROM_SHORT:
+            raise ValueError(f"unknown exit-cap killzone fragment {short!r} in {token!r}")
+        parts.append(f"{_KZ_FROM_SHORT[short]}={hhmm[:2]}:{hhmm[2:]}")
+    return ",".join(parts)
 
 
 def entry_mode_token(mode: str) -> str:
@@ -177,13 +294,17 @@ class VariantSpec:
     )
     dol_range_pool: str | None = None  # "day" (prior NY session H-L) | "week" (prior ISO week)
     fvg_invalidate: str | None = None  # spec 2.3: "none" | "wick" | "bodyclose"
+    # W40 exit-time cap: None = OFF (default, byte-compatible); "default" = the
+    # EXIT_CAP_NY_DEFAULT map (AM 12:30 / PM 15:30 NY); else a comma map
+    # "SB_AM=11:00,SB_PM=15:00". Suffix token "timecap" / "tc<kz><hhmm>...".
+    exit_cap: str | None = None
 
 
 def suffix_for_spec(spec: VariantSpec, cfg: Config, base_window: int) -> str:
     """Encode a VariantSpec as a decodable file suffix (canonical token order:
     ``w<w> v<v> tp<r> slsweep|slatr tpdol|tpr lab* entry* sep<n> mdol<r*10> dr<pts>|drw<pts>
-    fvgwick|fvgbody etick<n>|ote<p> kzall``; the all-default spec encodes as ``""`` ->
-    ``labels.parquet``)."""
+    fvgwick|fvgbody etick<n>|ote<p> kzall timecap|tc<kz><hhmm>...``; the all-default spec
+    encodes as ``""`` -> ``labels.parquet``)."""
     if spec.killzone:
         return spec.killzone  # per-killzone sets are standalone suffixes
     tokens: list[str] = []
@@ -227,6 +348,8 @@ def suffix_for_spec(spec: VariantSpec, cfg: Config, base_window: int) -> str:
         if spec.fvg_invalidate not in _FVG_INVAL_TOKEN:
             raise ValueError(f"unknown fvg_invalidate {spec.fvg_invalidate!r}")
         tokens.append(_FVG_INVAL_TOKEN[spec.fvg_invalidate])
+    if spec.exit_cap is not None:  # W40 exit-time cap: "timecap" | "tc<kz><hhmm>..."
+        tokens.append(exit_cap_token(spec.exit_cap))
     return "_".join(tokens)
 
 
@@ -252,9 +375,14 @@ def variant_spec(suffix: str, cfg: Config, base_window: int) -> VariantSpec:
     min_dol_range_pts: float | None = None
     dol_range_pool: str | None = None
     fvg_invalidate: str | None = None
+    exit_cap: str | None = None  # W40: "timecap" -> "default"; "tc<kz><hhmm>..." -> map
     for token in suffix.split("_"):
         if token == "kzall":  # W20 (ADR-0015): all-day set (killzone=None)
             all_day = True
+        elif token == "timecap" or (token.startswith("tc") and token != "tc"):
+            # W40 exit-cap token (checked before the generic tp* branch is irrelevant:
+            # "timecap"/"tc..." never start with "tp")
+            exit_cap = exit_cap_from_token(token)
         elif token.startswith("w") and token[1:].isdigit():
             window = int(token[1:])
         elif token.startswith("v") and token[1:].isdigit():
@@ -311,6 +439,7 @@ def variant_spec(suffix: str, cfg: Config, base_window: int) -> VariantSpec:
         min_dol_range_pts=min_dol_range_pts,
         dol_range_pool=dol_range_pool,
         fvg_invalidate=fvg_invalidate,
+        exit_cap=exit_cap,
     )
 
 
@@ -576,6 +705,7 @@ def triple_barrier_label(
     atr: pd.Series,
     cfg: BarrierConfig | None = None,
     dol: pd.DataFrame | None = None,
+    exit_cap: str | dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """Label each confluence event with the triple-barrier outcome.
 
@@ -589,13 +719,27 @@ def triple_barrier_label(
     ``cfg.vertical_bars`` bars after entry. Only bars strictly after the entry bar are
     used (no lookahead).
 
+    W40 ``exit_cap`` (time-capped vertical barrier; owner rule PM<15:30 / AM<12:30 NY):
+    ``None`` (default) = OFF (byte-compatible). ``"default"`` -> :data:`EXIT_CAP_NY_DEFAULT`
+    (``{"SB_AM": "12:30", "SB_PM": "15:30"}``); a dict or comma string
+    (``"SB_AM=11:00,SB_PM=15:00"``) overrides it (see :func:`parse_exit_cap`). For an event
+    in a capped killzone, the cap datetime = the event's ENTRY NY date + the killzone's cap
+    time (IANA tz, DST-safe) — EVENT TIME ONLY, causal. Bars after the cap are not scanned:
+    the barrier scan stops at the cap bar, and if no barrier is hit before the cap, the
+    trade exits AT the cap bar with ``ret_R = (close[cap] - entry) / risk * direction``
+    ("exit at cap with ret = price at cap"); in ``hit`` label mode the label is
+    ``sign(ret_R)`` (0 if exactly 0) so y and ret_R stay consistent — the cap realizes the
+    trade rather than leaving it flat. ``sign_ret_R``/``mfe_sign`` treat the capped exit
+    like the vertical one (realized return / MFE-MAE sign over the scanned bars up to the
+    cap). A cap at/before the entry bar leaves the event uncapped (vertical governs).
+
     Returns a frame indexed by event (entry) time with: direction, label (1 win / -1 loss /
     0 vertical), ret_R, mfe_R, mae_R, bars_held, exit_time, entry_price, killzone,
     sl_source, tp_source.
 
     ``cfg.label_mode`` (W9-B, ROUND11 diagnosis item 1) selects the label target:
       - ``"hit"`` (default): the triple-barrier outcome as above (label in {1, -1, 0},
-        ret_R = +tp_r / -1 / 0);
+        ret_R = +tp_r / -1 / 0; W40 capped exits: label = sign(ret_R at cap));
       - ``"sign_ret_R"``: sign of the realized ret_R — barrier events keep sign(ret_R);
         vertical-barrier (flat) events use the realized close return at the horizon,
         ret_R = (close[horizon] - entry) / risk * direction, label = sign(ret_R);
@@ -609,12 +753,20 @@ def triple_barrier_label(
             f"unknown tp_mode {cfg.tp_mode!r} (expected one of {TP_MODES} or the "
             "'dol_cap' alias of 'dol_r')"
         )
+    caps = parse_exit_cap(exit_cap)  # W40: None (off) | {killzone: "HH:MM"}
     high = df["High"].to_numpy()
     low = df["Low"].to_numpy()
     close = df["Close"].to_numpy()
     atr_v = atr.to_numpy()
     idx = df.index
     n = len(df)
+    # W40: NY-local index for the cap datetimes (IANA tz -> DST-safe); cap uses the
+    # event (entry) time only — causal.
+    ny_index = (
+        idx.tz_convert("America/New_York")
+        if idx.tz is not None
+        else idx.tz_localize("UTC").tz_convert("America/New_York")
+    )
     has_entry_price = "entry_price" in events.columns
     has_sweep_time = "sweep_time" in events.columns
     has_kz = "killzone" in events.columns
@@ -674,7 +826,23 @@ def triple_barrier_label(
         if tp_price is None:
             tp_price = entry + cfg.tp_r * risk if direction == 1 else entry - cfg.tp_r * risk
         tp, sl = tp_price, sl_price
+        # W40: cap_pos = last bar at/before the cap datetime (event NY date + killzone
+        # cap time); cap_active only when the cap is strictly after the entry bar.
+        cap_pos = -1
+        if caps and has_kz:
+            cap_str = caps.get(str(row["killzone"]))
+            if cap_str:
+                hh, mm = (int(x) for x in cap_str.split(":"))
+                cap_ny = pd.Timestamp.combine(ny_index[i].date(), _dt_time(hh, mm)).tz_localize(
+                    "America/New_York"
+                )
+                cap_utc = cap_ny.tz_convert(idx.tz if idx.tz is not None else "UTC")
+                cap_pos = int(np.searchsorted(idx, cap_utc, side="right")) - 1
+                cap_pos = min(cap_pos, n - 1)
+        cap_active = cap_pos > i
         end = min(i + 1 + cfg.vertical_bars, n)
+        if cap_active:  # bars after the cap time are not scanned
+            end = min(end, cap_pos + 1)
         label, ret_R, mfe, mae, held = 0, 0.0, 0.0, 0.0, cfg.vertical_bars
         for j in range(i + 1, end):
             mfe = max(mfe, (high[j] - entry) / risk * direction)
@@ -701,13 +869,22 @@ def triple_barrier_label(
             if hit_tp and hit_sl:  # ambiguous same-bar: conservative SL
                 label, ret_R, held = -1, -1.0, j - i
                 break
+        # W40 time-capped exit: no barrier before the cap and the cap truncated the
+        # vertical horizon -> exit AT the cap bar with the realized return at the cap.
+        capped_exit = label == 0 and cap_active and cap_pos < i + cfg.vertical_bars
+        if capped_exit:
+            held = cap_pos - i
+            ret_R = (close[cap_pos] - entry) / risk * direction
         # W9-B label target modes (ROUND11 diagnosis item 1)
         if cfg.label_mode == "sign_ret_R":
-            if label == 0:  # vertical barrier: realized return at the horizon close
+            if label == 0:  # vertical (or capped) exit: realized return at the last scanned bar
                 ret_R = (close[end - 1] - entry) / risk * direction
             label = int(np.sign(ret_R)) if ret_R != 0 else 0
         elif cfg.label_mode == "mfe_sign":
             label = int(np.sign(mfe)) if abs(mfe) > abs(mae) else 0
+        elif capped_exit:
+            # W40 hit mode: the cap realizes the trade -> label = sign(ret_R at cap)
+            label = int(np.sign(ret_R)) if ret_R != 0 else 0
         rows.append(
             {
                 "event_time": t,
@@ -874,6 +1051,25 @@ def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
         for lm in v.label_modes:  # label target modes (E3)
             if lm != b.label_mode:
                 add(VariantSpec(window=base_window, vertical_bars=b.vertical_bars, label_mode=lm))
+        # W40 exit-time caps ride the BARRIER lever: standalone base+cap cells
+        # (suffix "timecap" / "tc<kz><hhmm>...", e.g. labels_<sym>_timecap.parquet,
+        # labels_<sym>_tcam1100pm1500.parquet) ...
+        for cap in EXIT_CAP_VARIANTS:
+            add(VariantSpec(window=base_window, vertical_bars=b.vertical_bars, exit_cap=cap))
+        if v.enable_window_variants:
+            # ... and the same caps on the W11 w45_slsweep_tpdol combo cell (the W40
+            # sweep base): labels_<sym>_w45_slsweep_tpdol_timecap.parquet etc. (emitted
+            # only when the window lever is on too, since the combo overrides window)
+            for cap in EXIT_CAP_VARIANTS:
+                add(
+                    VariantSpec(
+                        window=45,
+                        vertical_bars=b.vertical_bars,
+                        sl_mode="sweep_extreme",
+                        tp_mode="dol",
+                        exit_cap=cap,
+                    )
+                )
     if v.enable_entry_variants:
         for em in v.entry_modes:
             if em != c.entry_mode:
@@ -1023,5 +1219,15 @@ def label_variant_sets(
             tp_mode=spec.tp_mode if spec.tp_mode is not None else b.tp_mode,
             label_mode=spec.label_mode if spec.label_mode is not None else b.label_mode,
         )
-        sets[suffix] = (ev, triple_barrier_label(features, ev, atr, cfg=bcfg, dol=dol))
+        sets[suffix] = (
+            ev,
+            triple_barrier_label(
+                features,
+                ev,
+                atr,
+                cfg=bcfg,
+                dol=dol,
+                exit_cap=spec.exit_cap,  # W40 time-cap
+            ),
+        )
     return sets

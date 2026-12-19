@@ -254,6 +254,42 @@ def select_feature_cols(
     ]
 
 
+# W40 (exit-sizing): per-event Kelly sizing modes driven by the calibrated probability
+# of the event's OWN fold (causal — the calibrator is fit on the expanding purged val
+# tail only, never OOS). ``kelly_p``: half-Kelly fraction from p_cal,
+# ``f* = p - (1-p)/b`` with ``b`` = the fold's val payoff ratio (mean win / |mean loss|
+# on the acted val tail), half = ``f*/2``, clamped ``[0, cap_R]`` — the size is per OOS
+# event, no equity path. ``conf_kelly``: half-Kelly scaled by the confidence
+# ``2*(p_cal - 0.5)`` (clipped at 0 for p < 0.5), i.e. size = half_kelly * (2p - 1).
+W40_SIZING_MODES = ("kelly_p", "conf_kelly")
+ALL_SIZING_MODES = (
+    tuple(SIZING_MODES) + W40_SIZING_MODES
+)  # none|fixed|half_kelly|kelly_p|conf_kelly
+
+
+def kelly_p_size(
+    p_cal: np.ndarray,
+    payoff_R: np.ndarray,
+    cap_R: float = DEFAULT_CAP_R,
+    conf: bool = False,
+) -> np.ndarray:
+    """W40 per-event half-Kelly size in R (vectorized; mirrors
+    ``eval.sizing.kelly_fraction`` with ``kelly_frac=0.5``).
+
+    ``f_half = 0.5 * (p*b - q) / b`` with ``q = 1 - p``, clipped at 0 (never negative);
+    ``conf=True`` (``conf_kelly``) multiplies by the confidence ``2*(p - 0.5)`` before the
+    final clip to ``[0, cap_R]``. ``b <= 0`` / NaN / ``p`` outside [0, 1] -> size 0.
+    """
+    p = np.asarray(p_cal, dtype=float)
+    b = np.asarray(payoff_R, dtype=float)
+    valid = (b > 0) & np.isfinite(b) & (p >= 0.0) & (p <= 1.0)
+    f = np.where(valid, 0.5 * (p * b - (1.0 - p)) / np.where(valid, b, 1.0), 0.0)
+    f = np.maximum(f, 0.0)
+    if conf:
+        f = f * (2.0 * (p - 0.5))
+    return np.clip(f, 0.0, float(cap_R))
+
+
 def strategy_pnl_R(
     pos: np.ndarray, ret_R: np.ndarray, cost: float, size: np.ndarray | None = None
 ) -> np.ndarray:
@@ -807,7 +843,12 @@ def train_advisor(
     # (equity path shifted: size at t uses equity up to t-1) and metrics.json gains
     # "sizing" + "oos_trading_sized" (advisory — the unit-size "oos_trading" contract is
     # unchanged). "none" (default) = byte-identical pre-W15 artifacts.
-    sizing: str = "none",  # "none" | "fixed" | "half_kelly"
+    # W40 adds the per-event Kelly modes: sizing in ("kelly_p", "conf_kelly") sizes each
+    # OOS event from the calibrated p of ITS fold (causal): half-Kelly
+    # f*/2 = 0.5*(p - (1-p)/b) with b = the fold's val payoff ratio, clamped [0, cap_R];
+    # "conf_kelly" additionally scales by the confidence 2*(p-0.5). The "size" column is
+    # written the same way, so scripts/eval_gate.py --oos recomputes the sized series.
+    sizing: str = "none",  # "none" | "fixed" | "half_kelly" | "kelly_p" | "conf_kelly"
     sizing_cap_R: float = DEFAULT_CAP_R,  # hard cap on the per-event size in R (5R)
     sizing_frac: float = 0.02,  # fixed_fractional: fraction of equity per event
     sizing_floor_R: float = 0.25,  # fixed_fractional: min size in R once acting
@@ -829,8 +870,8 @@ def train_advisor(
 ) -> dict:
     if tune_mode not in ("pooled", "per_fold"):
         raise ValueError(f"tune_mode must be 'pooled' or 'per_fold', got {tune_mode!r}")
-    if sizing not in SIZING_MODES:
-        raise ValueError(f"sizing must be one of {SIZING_MODES}, got {sizing!r}")
+    if sizing not in ALL_SIZING_MODES:
+        raise ValueError(f"sizing must be one of {ALL_SIZING_MODES}, got {sizing!r}")
     if cal_method not in (*CAL_METHODS, "auto"):
         raise ValueError(f"cal_method must be one of {CAL_METHODS} or 'auto', got {cal_method!r}")
     if embargo_bars is None:
@@ -1498,9 +1539,12 @@ def train_advisor(
     # (never OOS); the OOS size at event t uses the unit-size equity path up to t-1
     # (shifted). sizing="none" (default) -> oos_size stays all-ones and NO "size"
     # column is written — the pre-W15 artifacts are byte-identical.
+    # W40: "kelly_p" / "conf_kelly" instead size each OOS event from the calibrated p of
+    # its OWN fold (causal): half-Kelly 0.5*(p - (1-p)/b) with b = the fold's val payoff
+    # ratio, clamped [0, cap_R]; "conf_kelly" additionally scales by 2*(p-0.5).
     sizing_record: dict = {"mode": sizing, "cap_R": float(sizing_cap_R)}
     oos_size = np.ones(len(X))
-    if sizing in ("fixed", "half_kelly"):
+    if sizing != "none":
         if pooled_tuning is not None:
             sets_pool = conformal_predict_set(
                 pooled_tuning["conformal"], proba3(p_pool, flat_mass), groups_pool
@@ -1533,7 +1577,7 @@ def train_advisor(
             )
         sizing_record = {
             **rec,
-            "mode": sizing,  # requested mode ("fixed" | "half_kelly") — rec carries the fit
+            "mode": sizing,  # requested mode — rec carries the fit
             "frac": float(sizing_frac),
             "floor_R": float(sizing_floor_R),
             "per_fold": per_fold,
@@ -1541,17 +1585,48 @@ def train_advisor(
             "OOS); OOS size at event t uses the unit-size equity path up to t-1 (shifted); "
             "cap_R applies, min size 0",
         }
-        # OOS equity path: cumulative UNIT-size strategy R, shifted by one event
-        strat_unit_all = strategy_pnl_R(oos_pos, meta["ret_R"].to_numpy(), cost)
-        equity = pd.Series(np.cumsum(strat_unit_all), index=X.index).shift(1).fillna(0.0).to_numpy()
-        oos_size = size_series(
-            equity,
-            mode=sizing,
-            f_kelly=rec["f_kelly"],
-            frac=sizing_frac,
-            floor_R=sizing_floor_R,
-            cap_R=sizing_cap_R,
-        )
+        if sizing in ("fixed", "half_kelly"):
+            # OOS equity path: cumulative UNIT-size strategy R, shifted by one event
+            strat_unit_all = strategy_pnl_R(oos_pos, meta["ret_R"].to_numpy(), cost)
+            equity = (
+                pd.Series(np.cumsum(strat_unit_all), index=X.index).shift(1).fillna(0.0).to_numpy()
+            )
+            oos_size = size_series(
+                equity,
+                mode=sizing,
+                f_kelly=rec["f_kelly"],
+                frac=sizing_frac,
+                floor_R=sizing_floor_R,
+                cap_R=sizing_cap_R,
+            )
+        else:
+            # W40 kelly_p / conf_kelly: per-event half-Kelly from the p_cal of the event's
+            # OWN fold (causal — the fold calibrator is fit on the expanding val tail
+            # only). b = the fold's val payoff ratio (per_fold fit above); fallback to
+            # the pooled payoff, then to b=1 (documented in docs/research/exit-sizing).
+            b_pooled = rec.get("payoff_R")
+            b_pooled = float(b_pooled) if b_pooled is not None and b_pooled == b_pooled else 1.0
+            b_map: dict[int, float] = {}
+            for fc, pf in zip(fold_cache, per_fold, strict=True):
+                b_f = pf.get("payoff_R")
+                b_map[int(fc["wi"])] = (
+                    float(b_f) if b_f is not None and b_f == b_f and b_f > 0 else b_pooled
+                )
+            p_ev = np.nan_to_num(oos_proba_cal, nan=0.5)  # fold's calibrated p (causal)
+            b_ev = np.array([b_map.get(int(f), b_pooled) for f in oos_fold], dtype=float)
+            oos_size = kelly_p_size(p_ev, b_ev, cap_R=sizing_cap_R, conf=(sizing == "conf_kelly"))
+            sizing_record = {
+                **sizing_record,
+                "kelly_frac": 0.5,  # half-Kelly
+                "payoff_R": rec.get("payoff_R"),
+                "payoff_R_per_fold": {str(k): v for k, v in b_map.items()},
+                "payoff_R_fallback": b_pooled,
+                "note": "W40 per-event sizing: size = clip(0.5*(p_cal - (1-p_cal)/b), 0, "
+                "cap_R) with b = the event's fold val payoff ratio (pooled fallback, "
+                "then 1.0); conf_kelly multiplies by 2*(p_cal-0.5) before the clip. "
+                "p_cal is the fold's calibrated proba (expanding val tail only — causal); "
+                "no equity path is used.",
+            }
         _update_config_json(run_dir, {"sizing": sizing_record})
 
     # aggregate OOS metrics — the SAME act rule as per fold (per-event act flags recorded above)
@@ -1561,7 +1636,7 @@ def train_advisor(
     agg_trade = trading_metrics_R(strat_all)
     # W15-a3: sized advisory aggregate (unit-size agg_trade above is the gated contract)
     oos_trading_sized = None
-    if sizing in ("fixed", "half_kelly"):
+    if sizing != "none":
         sized_all = pd.Series(
             sized_pnl_R(oos_pos[mask], meta["ret_R"].to_numpy()[mask], oos_size[mask], cost),
             index=X.index[mask],
@@ -1760,9 +1835,10 @@ def train_advisor(
         # recompute prices each row at cost_model_pool[symbol][killzone]. Single-symbol
         # runs have no symbol column here, so their oos parquet is unchanged.
         oos_df["symbol"] = meta["symbol"].to_numpy()
-    if sizing in ("fixed", "half_kelly"):
-        # W15-a3: the OOS size column (equity path shifted — causal) lets
-        # scripts/eval_gate.py --oos recompute the sized series with pos*size
+    if sizing != "none":
+        # W15-a3: the OOS size column (equity path shifted for fixed/half_kelly; for the
+        # W40 kelly_p/conf_kelly modes it is the per-event fold-p_cal half-Kelly — both
+        # causal) lets scripts/eval_gate.py --oos recompute the sized series with pos*size
         oos_df["size"] = oos_size
     save_run_artifact(run_dir, "oos_predictions.parquet", oos_df[mask])
     import joblib
