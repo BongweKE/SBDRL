@@ -2,7 +2,7 @@
 
 Newest first. Code releases = SemVer tags; model versions tracked in `docs/models.md`.
 
-## ROUND30 council readout — W39 FINAL: meta-label near no-op (0/408 dropped), beta loses to shrink (ECE 0.0563 vs 0.0487), ceiling 18/21 over W21–W39 (74 pool runs), final promoted pair unchanged — 2026-12-19 — branch `fix/round30` (#TBD)
+## ROUND30 council readout — W39 FINAL: meta-label near no-op (0/408 dropped), beta loses to shrink (ECE 0.0563 vs 0.0487), ceiling 18/21 over W21–W39 (74 pool runs), final promoted pair unchanged — 2026-12-19 — branch `fix/round30` (#85)
 Docs-only round: `docs/council/ROUND30_W39_FINAL.md` (W39 final pooled wave, 4 runs, PR #83 levers). Gate v2
 excl-London `--oos` re-run in this worktree on read-only copies from the w39 agent worktree
 `/home/pro-g/w39wt/runs` — byte-identical `[PASS]/[FAIL]` + `value=` lines to the wave-time gates
