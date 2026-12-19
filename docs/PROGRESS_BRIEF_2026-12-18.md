@@ -1,5 +1,8 @@
 # SBDRL progress brief for the owner — 2026-12-18 (W21 → W34, promotion of the working baseline)
 
+> Updated by [PROGRESS_BRIEF_2026-12-19.md](PROGRESS_BRIEF_2026-12-19.md) (W35–W40 arc, W40 exit-sizing
+> wave verdicts; promoted pair unchanged).
+
 Plain-language summary of the last fourteen research waves (W21–W34, 2026-12-17 → 2026-12-18)
 of the Silver Bullet ML advisor: what we built, what each wave changed, the final promoted
 model, and what it does and does not prove. Every number is cited to a file in this repo;
