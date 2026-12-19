@@ -692,7 +692,8 @@ def train(
     adaptive_conformal: bool = False,
     min_data_in_leaf: int = 10,
     extra_drop_cols: str = "",
-    sizing: str = "none",  # W15-a3/ADR-0011: none|fixed|half_kelly (eval-side sizing)
+    sizing: str = "none",  # W15-a3/ADR-0011 + W40: none|fixed|half_kelly|kelly_p|conf_kelly (eval-side)
+    exit_cap: str = "none",  # W40: none|default|SB_AM=11:00,SB_PM=15:00 (train-flag passthrough)
     step_days: int = 30,  # W18: WFO step (fold density; smaller -> more folds, lower PBO variance)
     cal_method: str = "isotonic",  # W27+W35: isotonic|platt|shrink|beta|auto (val-Brier selection) — ECE gate arm
     cal_mondrian: bool = False,  # W30: per-killzone calibrators (ECE gate arm)
@@ -786,6 +787,28 @@ def train(
             "timeout_s": timeout_s,
             "dataset_revision": f"{HF_DATASET_REPO}@{HF_DATASET_REVISION}",
         },
+    )
+    modal.Volume.from_name("sbdrl-runs").commit()
+
+    # W40: --exit-cap passthrough (record + consistency check). The time cap itself is
+    # applied at LABEL time by the features run's variants machinery (suffix token
+    # "timecap"/"tc<kz><hhmm>..." on the labels file, e.g.
+    # labels_<sym>_w45_slsweep_tpdol_timecap.parquet); here we record the requested cap
+    # in the run's metrics.jsonl and fail loudly if the labels file does not carry the
+    # matching token, so a sweep run can never silently train on uncapped labels.
+    from sbdrl.labels import exit_cap_token
+
+    if exit_cap != "none":
+        tok = exit_cap_token(exit_cap)  # validates: "default" or "SB_AM=11:00,SB_PM=15:00"
+        if tok not in labels_file:
+            raise SystemExit(
+                f"--exit-cap {exit_cap!r} -> token {tok!r} not found in --labels-file "
+                f"{labels_file!r} — pass the timecap label variant (e.g. "
+                f"labels_..._{tok}.parquet) so the run actually trains on the capped labels"
+            )
+    ckpt.append_metrics(
+        run_dir,
+        {"event": "exit_cap", "exit_cap": exit_cap, "labels_file": labels_file},
     )
     modal.Volume.from_name("sbdrl-runs").commit()
 
@@ -1356,7 +1379,8 @@ def main(
     min_act_rate: float = 0.10,
     adaptive_conformal: bool = False,
     min_data_in_leaf: int = 10,
-    sizing: str = "none",  # W15-a3/ADR-0011: none|fixed|half_kelly
+    sizing: str = "none",  # W15-a3/ADR-0011 + W40: none|fixed|half_kelly|kelly_p|conf_kelly
+    exit_cap: str = "none",  # W40: none|default|SB_AM=11:00,SB_PM=15:00 (train-flag passthrough)
     step_days: int = 30,  # W18: WFO step in days (passthrough)
     window: int = 30,
     variants: bool = False,
@@ -1456,7 +1480,8 @@ def main(
                 adaptive_conformal=adaptive_conformal,
                 min_data_in_leaf=min_data_in_leaf,
                 extra_drop_cols=extra_drop_cols,  # W16 (ADR-0013): e.g. "htf_"
-                sizing=sizing,  # W15-a3/ADR-0011
+                sizing=sizing,  # W15-a3/ADR-0011 + W40: + kelly_p|conf_kelly
+                exit_cap=exit_cap,  # W40: --exit-cap passthrough (record + labels-file check)
                 step_days=step_days,  # W18
                 cal_method=cal_method,  # W27+W35+W39: --cal-method passthrough
                 cal_mondrian=cal_mondrian,  # W30: --cal-mondrian passthrough

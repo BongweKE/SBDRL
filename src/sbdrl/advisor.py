@@ -350,7 +350,8 @@ def load_run_advice(
 
     Reads ``artifacts/oos_predictions.parquet`` + ``metrics.json`` + ``config.json`` and
     emits one advice record per OOS event: ``{timestamp, killzone, direction, p_raw,
-    p_cal, conformal_set, acted, tier}``. ``acted``/``tier`` re-derive from the stored act
+    p_cal, conformal_set, acted, tier}`` (+ ``size`` when the run was trained with a
+    sizing mode — W15-a3/W40 size passthrough). ``acted``/``tier`` re-derive from the stored act
     flags + the run's tuned ``p_thresh`` with the SAME act rule semantics (tier A exactly
     where the run acted). ``conformal_set`` is exact for acted events ([win]) and a sound
     superset otherwise (see module docstring). The provenance block carries the run's
@@ -391,6 +392,13 @@ def load_run_advice(
         },
         index=pd.DatetimeIndex(df.index, name="timestamp"),
     )
+    # W40 size passthrough: when the run was trained with a sizing mode
+    # (fixed/half_kelly W15-a3; kelly_p/conf_kelly W40) the oos parquet carries the causal
+    # "size" column — pass it through to the advice sheet unchanged (the eval gate's
+    # --oos sized recompute consumes the same column).
+    has_size = "size" in df.columns
+    if has_size:
+        advice["size"] = df["size"].to_numpy(dtype=float)
     provenance = summarize_provenance(metrics, config)
     provenance["mode"] = "run"
     provenance["run_dir"] = str(run_dir)
@@ -399,6 +407,9 @@ def load_run_advice(
     provenance["p_thresh"] = p_thresh
     provenance["flat_mass"] = flat_mass
     provenance["n_advice_rows"] = int(len(advice))
+    # W40: sizing passthrough record (mode from metrics.json["sizing"] + the size column)
+    provenance["sizing_mode"] = (metrics.get("sizing") or {}).get("mode")
+    provenance["has_size_column"] = bool(has_size)
     if ks is not None:
         # W13: recompute the provenance expectancy on the FILTERED event set and make the
         # headline fields the filtered values (unfiltered kept under "unfiltered")
