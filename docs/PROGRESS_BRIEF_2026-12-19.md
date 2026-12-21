@@ -1,10 +1,10 @@
-# SBDRL progress brief for the owner — 2026-12-19 (W35 → W44, exit-sizing + feature-ablation + ceiling-attack + per-kz-alpha + EV-act-rule/FOMC/v5-sizing waves; promoted pair unchanged)
+# SBDRL progress brief for the owner — 2026-12-19 (W35 → W45, exit-sizing + feature-ablation + ceiling-attack + per-kz-alpha + EV-act-rule/FOMC/v5-sizing + label-sweep/SSL waves; promoted pair unchanged)
 
-Update to `docs/PROGRESS_BRIEF_2026-12-18.md` covering the ten research waves W35–W44
-(2026-12-18 → 2026-12-21). Plain language: what each wave changed, the W40–W44 verdicts, the
+Update to `docs/PROGRESS_BRIEF_2026-12-18.md` covering the eleven research waves W35–W45
+(2026-12-18 → 2026-12-21). Plain language: what each wave changed, the W40–W45 verdicts, the
 promoted model (unchanged), and what remains unproven. Detailed per-wave readouts are in
-`docs/council/ROUND26…ROUND35*.md`, the run ledger in `docs/analysis/run-metrics.csv`
-(173 rows) and `evals/*.json` (180 files).
+`docs/council/ROUND26…ROUND36*.md`, the run ledger in `docs/analysis/run-metrics.csv`
+(182 rows) and `evals/*.json` (189 files).
 
 ---
 
@@ -21,8 +21,9 @@ promoted model (unchanged), and what remains unproven. Detailed per-wave readout
 | W42 | min-act sweep + symbol subsets + vf12 vs the 18/21 ceiling on the news-only cell (PR #96); gate v4 shipped (ADR-0016, PR #95) | `b4ma20` (3sym) strongest 18/21; `b1ma15`/`b2ma10` byte-identical to W41 A3 | **18/21** (B5 15/21) | +0.319R (CIlo +0.023, B4) | min-act 0.15/0.10 **byte-identical** to A3 (n=287) — floor non-binding both directions, density set by coverage band [0.97,1.0]; drop-SI collapses PM n 33→18 (ci −0.980) → PM blocker = **event-count power, not cost**; B4 3sym best quality (breakeven 6.22R, calmar 30.1) but n=247 → not promoted; vf12 15/21 rejected (n=294, CI −0.118, ECE 0.0510); **nothing promoted** |
 | W43 | per-kz conformal alpha code (`--alpha-kz`, PR #99) + 7sym pool expansion + pure-SB falsification control; transfer-sim `/simulate` (PR #97) | `c2-pm15` best: 18/21 v2 / 19/20 v4, pooled CIlo +0.033 (best so far) | **18/21** (C1/C4 15/21, C3 17/21, C5 14/21) | +0.317R (CIlo +0.033, C2) | alpha direction pinned: **LARGER alpha → narrower sets → MORE acts**; PM override 0.15/0.12 < grid 0.2 → alpha_eff 0.03/0.02 < 0.08 floor → PM n 30→10/6 (wrong way); **PM acting needs SB_PM ≥ ~0.33**; C1 7sym n=335 (only n≥300 pass) but pooled CIlo −0.288 → pool expansion hurts; C5 pure-SB control 14/21 → volume-confluence block carries real signal; transfer-sim SPX500USD zero-shot +0.029R CI[−0.072,+0.093] at 4 acted, $10k sim ≈ flat ($10,067/$10,133) — no out-of-pool edge, `/simulate` live on Railway; **nothing promoted** |
 | W44 | EV act rule (`--act-rule ev`, PR #105, arms D1–D5) + FOMC/PM conditioning (PR #104) + gate v5 sized (ADR-0017, PR #106, arms S1–S5) | `d4-ev-tp30` the only positive arm: 8/21 but pooled +0.104 CIlo −0.060, AM PASS +0.235/+0.005 (n=307) | **8–9/21 on all D arms** (row-based 3–9/14) | +0.104R (CIlo −0.060, D4) | EV at mult 1.0 **over-acts** (n 600–980 vs 277, PBO 0.63–0.74, breakeven ≤0) — the extra trades are net negative at realistic per-kz cost; **alpha-kz inert under ev (D2==D1)**; D4 labels `tp_r=3 sl=atr1.0` (window-30 cell, 1908 events) + ev = ONLY positive arm (breakeven 2.72R, val +514.9R) but PM still fails and ECE 0.101 → 8/21, confounded (window-30 + ev) → W45 clean tp×sl×act-rule sweep; FOMC: shipped calendar has no 14:00-NY events → ±30/60-min arms vacuous; **PM edge is non-FOMC technical** (+0.132R n=25 vs −0.250R n=5), no news filter lifts PM ci_lo>0; per-dow PM Wed +0.53/Fri +2.85 vs Mon −0.64/Thu −1.11/Tue −0.25; 2021 & 2024 zero acted PM; v5 on unit parquet **23/24** (only n_trades 277<300); sizing S1–S4 sized ci_lo<0, S5 uniform 0.5 = exactly half → **sizing cannot create edge, REJECTED again with per-event b_e**; **nothing promoted** |
+| W45 | clean TP:SL label sweep × act-rule at fixed w30 (PR #108, L1–L6, de-confounds D4) + SSL `dl_` embeddings into the GBM (PR #109, X1–X3, pretrain on all 8.58M pool bars) | `l5-tp30-ev12` best pooled CIlo −0.030 (9/21); `x2-ctrl` 18/21 control | **no L cell ≥18/21** (max 11/21 L6); X1/X3 16/21 | +0.131R (CIlo −0.030, L5) | 3:1 R:R is an **ev-rule × label interaction, not robust**: threshold rule on w30 labels acts on 4 (L1) / 0 (L3) trades; L4 == D4 bit-identical (window confound excluded); L6 (1:1.5) positive point +0.068 but n=149, CIlo −0.157, best PR-AUC 0.483 — density ≠ edge; **dl_ REJECTED**: X1 worse than X2 control on every axis (pooled CIlo −0.083 vs +0.004, PR-AUC CIlo 0.587 vs 0.619) — redundant/harmful vs engineered features at n=2531 (lit §1.0 GBM≥DL); tp_r=4/sl=atr1.5 not emittable (tp_rs max 3.0) → one-line code change W46+; SSL pipeline (pretrain→embed→join, zero-NaN, leakage-tested) proven at ~$0.45; **nothing promoted** |
 
-**Honest ceiling: still 18/21 v2 / 19/20 v4 / 23/24 v5-unit, now confirmed across W21–W44 (101 pool runs).** The same three
+**Honest ceiling: still 18/21 v2 / 19/20 v4 / 23/24 v5-unit, now confirmed across W21–W45 (110 pool runs).** The same three
 checks fail on the champion under v2 every time: n≥300 (277), PM per-kz CI>0, and the ≥2/3-kz consequence.
 Gate v4 (ADR-0016, PR #95 — three-valued per-kz verdict PASS/FAIL/INSUFFICIENT at MIN_N_KZ=40, v1/v2/v3
 byte-untouched) re-gates the champion at **19/20: the ONLY remaining gating fail is n_trades 277<300**;
@@ -39,7 +40,7 @@ makes PM ci_lo worse, −0.674→−0.980, as PM n falls 33→18).
 
 ---
 
-## 2. The promoted pair — unchanged by W40–W44 (`evals/baseline.json` untouched by all five waves)
+## 2. The promoted pair — unchanged by W40–W45 (`evals/baseline.json` untouched by all six waves)
 
 - **PRIMARY** `pool-w30-3sym-m12-vf8-s20-mon-auto-ma20-9bf6dd1-20261218-062000` — 3-symbol pooled
   (ES+NAS100USD+NQ), 18/21, n=318, pooled CI +0.045, PBO 0.011, DSR 0.9996, breakeven 5.36R
@@ -49,7 +50,7 @@ makes PM ci_lo worse, −0.674→−0.980, as PM n falls 33→18).
   HF `e2472658`. W40's `base` run reproduces this run byte-identically → the code is backward
   compatible across PR #86/#87/#88.
 
-## 3. What W40–W44 proved — and what they did not
+## 3. What W40–W45 proved — and what they did not
 
 **Proved:**
 - **PM winners arrive after 15:30 NY.** A hard exit cap at 15:30 (owner-rule default) turns the PM
@@ -115,44 +116,65 @@ makes PM ci_lo worse, −0.674→−0.980, as PM n falls 33→18).
   half-Kelly zeroes the high-expectancy AM events, AM +0.304→+0.034, per-kz PASS→FAIL); uniform 0.5
   is exactly half of unit (+0.0062 vs +0.0124). Any rule with mean size <1 cannot beat unit on the
   CI lower bound. Gate v5 (ADR-0017) now gates sized rows: unit parquet 23/24, only n_trades fails.
+- **The W44 D4 positive cell is an EV-rule × label interaction, not a robust 3:1 R:R label effect
+  (W45 L1–L6, PR #108)**: at fixed window 30, the threshold rule on the tp30 labels acted on only
+  **4** OOS trades (L1) and tp30_slsweep+threshold on **0** (L3) — the 3:1 edge appears only under the
+  ev rule (L4 == D4 bit-identical: pooled +0.104 ci −0.060, AM PASS +0.235/+0.005). Best pooled ci_lo
+  of the sweep is L5 (tp30 + ev mult 1.2): −0.030 with PBO 0.073, AM PASS +0.281/+0.066, but 9/21 —
+  no cell keeps v2 ≥18/21 (max 11/21) and none reaches v4 20/20. ev mult 1.0→1.2 moved every axis
+  monotonically (a 1.4/1.6 step is the W46 hook).
+- **Narrower TP:SL (1.5:1) lifts density and PR-AUC, not significance (W45 L6)**: pooled +0.068
+  (ci −0.157), best PR-AUC 0.483, PBO 0.084 — but n=149 <300. The user's 1:1.5 question answered:
+  positive point, negative CI lower bound.
+- **Frozen SSL embeddings do NOT add information over the engineered features at n=2531 events
+  (W45 X1–X3, PR #109)**: X1 (news-only + `dl_`) is worse than the X2 control on every gate axis
+  (pooled ci_lo −0.083 vs +0.004, PR-AUC ci_lo 0.587 vs 0.619, v2 16/21 vs 18/21) — matching the lit
+  review §1.0 (GBM ≥ DL at this scale). The pretrain → embed → join pipeline itself is proven,
+  zero-NaN, leakage-tested through the real encoder, and cost ~$0.45 on L40S; `dl_` stays
+  registered/ablatable (`--extra-drop-cols dl_`).
 
 **Still not proven:**
 - **n_trades ≥300 with pooled CI>0 and ECE≤0.05 together** — the ONLY remaining v4/v5 gating fail;
-  never co-occur in 101 pool runs (W21–W44). W44 showed n≥300 is reachable by act-rule density (EV
-  rule, 600–980) but the extra trades dilute expectancy on the w45 labels; the one positive cell
-  (D4) pairs 3:1 R:R labels with the ev rule on the window-30 cell — de-confounding needs the W45
-  sweep, not more density on w45.
+  never co-occur in 110 pool runs (W21–W45). W44 showed n≥300 is reachable by act-rule density (EV
+  rule, 600–980) but the extra trades dilute expectancy on the w45 labels; W45 showed the positive
+  cell (L4/L5, tp30 + ev) also stays ci_lo<0 at n 600–692. The untested lever is alpha-kz ABOVE the
+  floor (W46 P1–P6), not more density on the same labels.
 - **PM per-killzone CI>0 under v2** — the power wall: ~6–33 acted PM trades per wave at a
-  ~0.246 base rate; no wave W21–W44 clears it (best point +1.300 at n=6, ci −0.626; W44 ev arms push
+  ~0.246 base rate; no wave W21–W45 clears it (best point +1.300 at n=6, ci −0.626; W44 ev arms push
   n_PM to 170–293 but at negative expectancy, ci_lo −0.26…−0.61). Under v4 this cell is
   INSUFFICIENT until n_PM≥40. FOMC conditioning does not explain it; per-dow (Wed/Fri positive,
-  Mon/Thu negative at n=30) is a W45 risk-rule hook, not yet evidence.
+  Mon/Thu negative at n=30) is a W46 risk-rule hook, not yet evidence.
 
-## 4. Next directions (W45 hooks, prioritized)
+## 4. Next directions (W46 hooks, prioritized)
 
-1. **Clean `tp × sl × act-rule` sweep in the D4 direction** — de-confound window-30 vs 3:1 R:R vs
-   the ev rule (add a `w45_tp30` combo to `VariantsConfig.extra_combos`): tp30 labels with the
-   conformal-singleton threshold, w45_tp30 + ev, tp_r=3 sl=sweep, etc. This is the only
-   positive-expectancy direction on record (D4: pooled +0.104, AM PASS +0.235/+0.005).
-2. **SSL PatchTST `dl_` embeddings** (per PR #101 lit review).
+1. **alpha-kz ABOVE the floor to ADD acts (arms P1–P6)** — the untested direction from W43: larger
+   alpha → narrower sets → MORE acts, but the W43 overrides 0.12–0.15 landed BELOW the alpha_eff
+   floor 0.08 (grid 0.2 + margin 0.12) so PM n DROPPED 30→6–10. Try `SB_PM >= 0.30/0.40` (above the
+   floor) on the threshold rule (alpha-kz is inert under ev). The most promising lever for n≥300 and
+   the PM power wall.
+2. **ev mult 1.4/1.6 on the tp30 cell** (L5 direction: mult 1.0→1.2 improved ci_lo −0.060→−0.030, PBO
+   0.137→0.073, val +514.9→+565.3R) plus a true `tp_r=4 / sl_atr1.5` cell — needs a one-line
+   `VariantsConfig.extra_combos` code change (`tp_rs` maxes at 3.0 today); code wave + ADR.
 3. Backlog (PR #100/#101/#102 standing items): **HMM regime features**, **seed-bag** over WFO folds
-   to stabilize the N=95 matrix CIs, **GDELT + FinBERT news** (extend the causal news block),
-   **per-dow risk rules** (PM per-dow read at n=30: Wed +0.53 / Fri +2.85 vs Mon −0.64 / Thu −1.11 /
-   Tue −0.25).
+   to stabilize the N=95 matrix CIs, **news2_ FF-calendar surprise / FOMC features**, **GDELT +
+   FinBERT news** (extend the causal news block), **per-dow risk rules** (PM per-dow read at n=30:
+   Wed +0.53 / Fri +2.85 vs Mon −0.64 / Thu −1.11 / Tue −0.25).
 4. Data backlog: extend the FOMC/news calendar beyond 2021–2023 and add 14:00-NY events (FOMC
    statements/minutes, Beige Book, speeches) so ±30/60-min PM news filters stop being vacuous.
    Standing (PR #100 pipeline-audit ranked backlog, 10 audit questions + code gaps): meta-labeler
    v2 with `bias_conf`, fold-ensemble std, `dist_dol_R`, spread (PR #92 §4); VWAP-reclaim advisory
    exit variant; free frozen-OOS diagnostics (acted-only ECE, PM MFE/MAE post-15:30 path). Caps
    remain ruled out (W40/W41); 7sym pool expansion ruled out (W43 C1); EV-at-mult-1.0 density
-   ruled out (W44 D1–D3/D5).
+   ruled out (W44 D1–D3/D5); 3:1-labels-without-ev ruled out (W45 L1/L3); `dl_` embeddings ruled out
+   (W45 X1/X3).
 
-*Sources: `docs/council/ROUND26_W35.md` … `docs/council/ROUND35-w44.md`,
+*Sources: `docs/council/ROUND26_W35.md` … `docs/council/ROUND36-w45.md`,
 `docs/analysis/run-metrics.csv`, `evals/*.json`, `runs/*-metrics.json` + `-oos.parquet`
 (staged from volume `sbdrl-runs`), gate outputs of `scripts/eval_gate.py`
-(`/tmp/gate-w40/`, `/tmp/gate-w41/`, `/tmp/gate-w42/`, `/tmp/gate-w43/`, `/tmp/gate-w44/`, `/tmp/w42/gates/`,
-`/tmp/w43-gates/`, `/tmp/w44-gates/`), PRs #86 (`c1367c6`), #87 (`eac5925`), #88 (`9812161`), #92 (`69953f2`),
-#93 (`0594a72`), #95 (`48313c6`), #96 (`cfa899e`), #97 (`4057016`), #99 (`c5aacfa`, code `6cce537`),
-#100 (`8aa0a88`), #101 (`dec2c1d`), #102 (`61b70d2`), #104 (`5d7b866`), #105 (`f96ed68`, code `ac3402f`),
-#106 (`29e368a`).
-Date: 2026-12-21 (updated from 2026-12-19).*
+(`/tmp/gate-w40/`, `/tmp/gate-w41/`, `/tmp/gate-w42/`, `/tmp/gate-w43/`, `/tmp/gate-w44/`, `/tmp/gate-w45/`,
+`/tmp/w42/gates/`, `/tmp/w43-gates/`, `/tmp/w44-gates/`, `/tmp/w45-gates/`), PRs #86 (`c1367c6`),
+#87 (`eac5925`), #88 (`9812161`), #92 (`69953f2`), #93 (`0594a72`), #95 (`48313c6`), #96 (`cfa899e`),
+#97 (`4057016`), #99 (`c5aacfa`, code `6cce537`), #100 (`8aa0a88`), #101 (`dec2c1d`), #102 (`61b70d2`),
+#104 (`5d7b866`), #105 (`f96ed68`, code `ac3402f`), #106 (`29e368a`), #108 (`476c346`),
+#109 (`a5ab2e3`, code `41f754e`).
+Date: 2026-12-21 (updated from 2026-12-19; W45 readout in ROUND36).*
