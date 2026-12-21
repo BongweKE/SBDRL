@@ -808,6 +808,9 @@ def train(
     mondrian_pthresh: bool = False,  # W33: per-killzone act threshold
     per_kz_models: bool = False,  # W35: one GBM per killzone per fold (PM-ci gate arm)
     meta_label: bool = False,  # W39: AFML meta-labeling act rule v2 (lit-review #81 item A)
+    act_rule: str = "threshold",  # W44: threshold (default, pre-W44) | ev (EV act rule)
+    ev_mult: str = "",  # W44: pin the EV multiplier, e.g. "0.8" (empty -> tuned over 0.8/1.0/1.2)
+    ev_tp_r: str = "",  # W44: payoff cap tp_r for label-variant arms, e.g. "1.5" (empty -> cfg default)
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -834,6 +837,16 @@ def train(
 
     if gpu not in GPU_CHOICES:
         raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
+    # W44: validate the act-rule passthrough flags early (loud, never silent)
+    if act_rule not in ("threshold", "ev"):
+        raise SystemExit(f"unknown --act-rule {act_rule!r}; choose threshold|ev")
+    try:
+        ev_mult_f = float(ev_mult) if str(ev_mult).strip() else None
+        ev_tp_r_f = float(ev_tp_r) if str(ev_tp_r).strip() else None
+    except ValueError as exc:
+        raise SystemExit(f"bad --ev-mult/--ev-tp-r value: {exc!r}") from exc
+    if act_rule == "ev" and ev_mult_f is not None and not (0.0 < ev_mult_f <= 10.0):
+        raise SystemExit(f"--ev-mult must be in (0, 10], got {ev_mult_f!r}")
     gpu_info = _assert_gpu_visible(gpu)
     _print_cost(timeout_s, gpu)
 
@@ -946,6 +959,9 @@ def train(
         mondrian_pthresh=mondrian_pthresh,  # W33: per-killzone act threshold
         per_kz_models=per_kz_models,  # W35: per-killzone GBMs (PM-ci gate arm)
         meta_label=meta_label,  # W39: AFML meta-labeling act rule v2
+        act_rule=act_rule,  # W44: --act-rule passthrough (threshold|ev)
+        ev_mult=ev_mult_f,  # W44: --ev-mult passthrough (pinned multiplier; None -> tuned)
+        ev_tp_r=ev_tp_r_f,  # W44: --ev-tp-r passthrough (payoff cap for label variants)
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -1514,6 +1530,9 @@ def main(
     mondrian_pthresh: bool = False,  # W33: --mondrian-pthresh passthrough
     per_kz_models: bool = False,  # W35: --per-kz-models passthrough (per-killzone GBMs)
     meta_label: bool = False,  # W39: --meta-label passthrough (AFML meta-labeling act rule v2)
+    act_rule: str = "threshold",  # W44: --act-rule passthrough (threshold|ev)
+    ev_mult: str = "",  # W44: --ev-mult passthrough (pin the EV multiplier; empty -> tuned)
+    ev_tp_r: str = "",  # W44: --ev-tp-r passthrough (payoff cap tp_r; empty -> config default)
     symbols: str = "ES,NAS100USD",  # W19 (ADR-0014): --job features-pool --symbols ES,NAS100USD[,NQ]
     label_suffix: str = "",  # W19: label-variant suffix for the pool (e.g. w45_slsweep_tpdol)
     gap_years: str = "",  # W20 (ADR-0015): --job gap930 --gap-years 2016,2017,... (default: dataset years)
@@ -1607,6 +1626,9 @@ def main(
                 mondrian_pthresh=mondrian_pthresh,  # W33: --mondrian-pthresh passthrough
                 per_kz_models=per_kz_models,  # W35: --per-kz-models passthrough
                 meta_label=meta_label,  # W39: --meta-label passthrough
+                act_rule=act_rule,  # W44: --act-rule passthrough (threshold|ev)
+                ev_mult=ev_mult,  # W44: --ev-mult passthrough (string; "" -> tuned over the grid)
+                ev_tp_r=ev_tp_r,  # W44: --ev-tp-r passthrough (string; "" -> cfg default)
             )
         )
     elif job == "eval":

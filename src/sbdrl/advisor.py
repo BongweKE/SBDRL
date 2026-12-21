@@ -71,7 +71,13 @@ from sbdrl.models.calibration import (
     proba3,
 )
 from sbdrl.models.calibration import predict_set as conformal_predict_set
-from sbdrl.train import WIN_CLASS_IDX, act_rule, meta_gate  # W39: meta_gate for meta-labeling
+from sbdrl.train import (  # W39: meta_gate; W44: ev act rule helpers
+    WIN_CLASS_IDX,
+    act_rule,
+    act_rule_ev,
+    ev_payoff_R,
+    meta_gate,
+)
 
 # The one act rule's acted singleton is the "win" class (+1) in the conformal matrix.
 WIN_LABEL = CONFORMAL_CLASSES[WIN_CLASS_IDX]
@@ -531,10 +537,49 @@ def advise_bars(
         p_cal[scored] = p_raw[scored]
 
     ptg = bundle.get("p_thresh_per_group") or {}  # W35: per-killzone thresholds from the bundle
+    ev_mode = bundle.get("act_rule_mode") == "ev"  # W44: EV act rule from the bundle
+    ev_mult = bundle.get("ev_mult")
+    if ev_mode and ev_mult is None:
+        ev_mult = 1.0  # tuned value ships in the bundle; 1.0 fallback if absent
     if conformal is not None:
         groups = kz if isinstance(conformal, MondrianConformalAdvisor) else None
         sets = conformal_predict_set(conformal, proba3(np.nan_to_num(p_cal), flat_mass), groups)
-        if ptg:
+        if ev_mode:
+            # W44 EV act rule (same as train.py): act iff p_cal*b_e*ev_mult >
+            # (1-p_cal)+cost_R; b_e from the entry-time dist_dol_* feature columns and
+            # the bar direction, cost_R per killzone from the bundle's cost model
+            from sbdrl.eval.costs import cost_R_map, is_pooled_cost_model
+
+            ev_tp_r = float(bundle.get("ev_tp_r") or 2.0)
+            b_cols = bundle.get("ev_payoff_cols") or ("dist_dol_buy_R", "dist_dol_sell_R")
+            b_e = ev_payoff_R(
+                direction,
+                feats[b_cols[0]].to_numpy(dtype=float),
+                feats[b_cols[1]].to_numpy(dtype=float),
+                ev_tp_r,
+            )
+            ev_cm = bundle.get("ev_cost_model")
+            if ev_cm is not None and is_pooled_cost_model(ev_cm):
+                # pooled {SYM: {kz: …}} in bar mode (single-symbol features): per-kz
+                # median across symbols (documented; bar mode is advisory)
+                flat: dict[str, list[float]] = {}
+                for _sym, m in ev_cm.items():
+                    for k2, v in (m or {}).items():
+                        val = v.get("cost_R") if isinstance(v, dict) else v
+                        if val is not None:
+                            flat.setdefault(str(k2), []).append(float(val))
+                cmap = {k2: float(np.median(vs)) for k2, vs in flat.items()}
+            elif ev_cm is not None:
+                cmap = cost_R_map(ev_cm)
+            else:
+                cmap = {}
+            from sbdrl.eval.costs import killzone_cost_series
+
+            cost_arr = killzone_cost_series(
+                pd.Series(kz), cmap, default=float(bundle.get("cost", 0.0))
+            ).to_numpy()
+            act = act_rule_ev(np.nan_to_num(p_cal), b_e, cost_arr, float(ev_mult)) & scored
+        elif ptg:
             th_arr = np.array([ptg.get(str(k), p_thresh) for k in kz], dtype=float)
             act = act_rule(sets, np.nan_to_num(p_cal), th_arr) & scored
         else:
@@ -597,8 +642,16 @@ def advise_bars(
             "conformal singleton {win} AND p_cal >= p_thresh AND meta_p >= meta_tau "
             "(meta-labeling act rule v2, same as train.py)"
             if meta_model is not None
-            else "conformal singleton {win} AND p_cal >= p_thresh (same rule as train.py)"
+            else (
+                "W44 EV: p_cal*b_e*ev_mult > (1-p_cal)+cost_R (same rule as train.py)"
+                if ev_mode
+                else "conformal singleton {win} AND p_cal >= p_thresh (same rule as train.py)"
+            )
         ),
+        # W44: EV act-rule provenance in bar mode
+        "act_rule_mode": "ev" if ev_mode else "threshold",
+        "ev_mult": float(ev_mult) if ev_mode else None,
+        "ev_tp_r": float(bundle.get("ev_tp_r") or 2.0) if ev_mode else None,
         "gate": None,  # bar mode has no run metrics; use `sbdrl advise --run-dir` for those
         "honest_finding": HONEST_FINDING,
     }

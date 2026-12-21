@@ -156,6 +156,42 @@ the per-killzone acted n at the effective alpha in `metrics.json["acted_rule"]["
 (`{kz: {n_events_oos, n_acted, alpha_eff}}` — the same n gate v4's INSUFFICIENT verdict keys on).
 Design note: `docs/research/w43-perkz-alpha-2026-12-19.md`.
 
+### W44: EV act rule (`--act-rule ev`, pipeline-audit 2026-12-19 Q7 / DO-NEXT #1)
+
+`train_advisor(act_rule_mode="ev")` (Modal: `--act-rule ev`) replaces the flat `p_thresh` grid with a
+**per-event expected-value threshold** (pipeline-audit Q7; Elkan, *Foundations of Cost-Sensitive
+Learning*, IJCAI 2001: optimal threshold `p > C/(C+V)`; Kelly 1956: bet iff `p*(b+1) > 1`):
+
+```
+act iff  p_cal * b_e * mult > (1 - p_cal) + cost_R
+```
+
+- `b_e = min(dist_dol_R, tp_r)` — the per-event payoff estimate in R from **entry-time** feature
+  values: `dist_dol_buy_R` for a long event, `dist_dol_sell_R` for a short (the same direction-specific
+  DoL-distance columns `labels.py` uses for the DoL TP; both survive `DROP_COLS`), capped at
+  `tp_r` (`--ev-tp-r`, default `cfg.barrier.tp_r`; label-variant arms pass their variant's tp_r).
+  NaN (no DoL at entry) never acts.
+- `cost_R` — the per-event cost in R from the **per-(symbol, killzone) cost model**
+  (`features_label_summary_POOL.json` / `features_label_summary_<SYM>.json` on the runs dir — the
+  same source the eval job and the gate's `--oos` recompute price at; scalar `cost` fallback when
+  no summary is found, recorded as `ev_cost_source`).
+- `mult` — the single tunable multiplier, default 1.0: `--ev-mult 0.8` pins it; empty = tuned on the
+  pooled purged/embargoed val tails over `EV_MULT_GRID = (0.8, 1.0, 1.2)` exactly like the
+  `(alpha, p_thresh)` grid (same objective — val net R at the per-event cost — same feasibility:
+  `min_act_rate` + coverage band; tie-break fewer acts).
+
+No lookahead: `b_e` and `cost_R` are entry-time values; `ret_R` is never read by the rule (test-pinned).
+The conformal sets are still computed (coverage metrics/feasibility unchanged); the EV inequality
+replaces only the flat `p_cal >= p_thresh` predicate. `mondrian_pthresh` (W33) is rejected in ev
+mode (loud `ValueError` — the rule is already per-event). Default `act_rule_mode="threshold"` is
+the pre-W44 rule, **byte-identical when not passed** (test-pinned: identical grid rows, no `mult`
+key). Recorded per run: `config.json["act_rule_mode" | "ev_mult" | "ev_tp_r" | "ev_cost_source"]`,
+`tuned_ev_mult`, `metrics.json["tuning"]["act_rule" | "ev_mult"]`,
+`metrics.json["acted_rule"]["act_rule_mode" | "ev_mult" | "ev_tp_r"]` + the `act_rule` description
+string, per-fold `ev_mult` in `folds[]`, and the model bundle ships `act_rule_mode`/`ev_mult`/
+`ev_tp_r`/`ev_cost_model`/`ev_payoff_cols` so `advisor.advise_bars` applies the same rule in bar mode.
+Design note: `docs/research/w44-actrule-2026-12-19.md`; results: `docs/analysis/w44/`.
+
 ## Registry & versioning (ADR-0006)
 - Every run → `runs/<run_id>/{config.json, metrics.json, artifacts/}` (`run_id=<exp>-<git_sha>-<ts>`).
 - Final model = one versioned bundle on **HF Hub** `h0d4r1/sbdrl-models/<name>@vX.Y.Z/` containing:
