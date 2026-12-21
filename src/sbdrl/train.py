@@ -145,6 +145,12 @@ import pandas as pd
 from sklearn.metrics import average_precision_score
 
 from sbdrl.config import Config, Paths
+from sbdrl.eval.costs import (
+    cost_R_map,
+    is_pooled_cost_model,
+    killzone_cost_series,
+    pooled_cost_R_map,
+)
 from sbdrl.eval.metrics import (
     classification_metrics,
     coverage_by_group,
@@ -344,6 +350,166 @@ def act_rule(sets: np.ndarray, p_cal: np.ndarray, p_thresh: float | np.ndarray) 
     """
     sets = np.asarray(sets)
     return (sets.sum(axis=1) == 1) & (sets[:, WIN_CLASS_IDX] == 1) & (np.asarray(p_cal) >= p_thresh)
+
+
+# ---------------------------------------------------------------------------
+# W44 EV act rule (pipeline-audit 2026-12-19 Q7 / DO-NEXT #1): mode "ev" —
+# act iff ``p_cal * b_e * mult > (1 - p_cal) + cost_R`` with ``b_e`` the per-event
+# payoff estimate ``min(dist_dol_R, tp_r)`` taken from ENTRY-TIME feature values
+# (``dist_dol_buy_R`` for a long event, ``dist_dol_sell_R`` for a short — the same
+# direction-specific DoL distance columns ``labels.py`` uses for the DoL TP) and
+# ``cost_R`` the per-(symbol, killzone) cost-model value. Elkan (IJCAI 2001) optimal
+# threshold ``p > C/(C+V)``; Kelly (1956) bet iff ``p*(b+1) > 1``. ``mult`` is the
+# single tunable multiplier (default 1.0, tuned on the pooled val tail over
+# :data:`EV_MULT_GRID` unless pinned). NaN ``b_e`` (no DoL at entry) never acts.
+# Mode "threshold" (default) is the pre-W44 rule — byte-identical when not passed.
+# ---------------------------------------------------------------------------
+ACT_RULE_MODES = ("threshold", "ev")
+EV_MULT_GRID: tuple[float, ...] = (0.8, 1.0, 1.2)  # W44: tunable EV-multiplier grid
+
+
+def ev_payoff_R(
+    direction: np.ndarray,
+    dist_dol_buy_R: np.ndarray,
+    dist_dol_sell_R: np.ndarray,
+    tp_r: float,
+) -> np.ndarray:
+    """W44: per-event payoff estimate ``b_e = min(dist_dol_R, tp_r)`` in R.
+
+    ``dist_dol_buy_R`` is the distance to the buy-side DoL (above close) and
+    ``dist_dol_sell_R`` the sell-side one (below), both in R (= ATR units) and both
+    ENTRY-TIME values. A long event (direction +1) targets the buy-side DoL, a short
+    the sell-side one — exactly the ``dol_col`` choice in ``labels.py``. The cap at
+    ``tp_r`` mirrors the ``dol_r`` TP mode. NaN distances propagate (no DoL -> no act).
+    """
+    d = np.where(
+        np.asarray(direction, dtype=float) > 0,
+        np.asarray(dist_dol_buy_R, dtype=float),
+        np.asarray(dist_dol_sell_R, dtype=float),
+    )
+    return np.minimum(d, float(tp_r))
+
+
+def act_rule_ev(
+    p_cal: np.ndarray, b_e: np.ndarray, cost_R: np.ndarray, mult: float = 1.0
+) -> np.ndarray:
+    """W44 EV act rule: act iff ``p_cal * b_e * mult > (1 - p_cal) + cost_R``.
+
+    ``b_e`` (per-event payoff in R, entry-time) and ``cost_R`` (per-event cost in R,
+    per-symbol per-killzone from the cost model) are both entry-time values — no
+    lookahead. NaN ``b_e`` compares False -> never acts (sound default).
+    """
+    p = np.asarray(p_cal, dtype=float)
+    b = np.asarray(b_e, dtype=float)
+    c = np.asarray(cost_R, dtype=float)
+    return (p * b * float(mult)) > ((1.0 - p) + c)
+
+
+def event_payoff_R(X: pd.DataFrame, meta: pd.DataFrame, tp_r: float) -> np.ndarray:
+    """W44: ``b_e`` per event row from the FEATURE frame (entry-time only).
+
+    Requires the ``dist_dol_buy_R`` / ``dist_dol_sell_R`` feature columns (they survive
+    ``DROP_COLS`` — only the raw ``dol_buy``/``dol_sell`` levels are dropped) and the
+    event ``direction`` in ``meta``. Raises loudly if the columns are missing (e.g. an
+    ``extra_drop_cols`` prefix killed them) — the EV rule must never silently degrade.
+    """
+    for col in ("dist_dol_buy_R", "dist_dol_sell_R"):
+        if col not in X.columns:
+            raise ValueError(
+                f"W44 ev act rule needs the entry-time payoff columns in X, missing {col!r} "
+                "(check extra_drop_cols does not drop the dist_dol_ group)"
+            )
+    if "direction" not in meta.columns:
+        raise ValueError("W44 ev act rule needs the event 'direction' column in meta")
+    return ev_payoff_R(
+        meta["direction"].to_numpy(dtype=float),
+        X["dist_dol_buy_R"].to_numpy(dtype=float),
+        X["dist_dol_sell_R"].to_numpy(dtype=float),
+        tp_r,
+    )
+
+
+def _load_cost_model_json(paths: Paths, symbol_hint: str, pooled: bool) -> dict | None:
+    """W44: the cost model from the features-run summary on the runs dir — the SAME
+    source the eval job (and therefore the gate's ``--oos`` recompute) prices at.
+
+    Pooled runs read ``features_label_summary_POOL.json`` (merged ``{SYM: {kz: …}}``);
+    single-symbol runs read ``features_label_summary_<SYM>.json``, falling back to a scan
+    of the other summaries (same fallback the Modal eval job uses). ``None`` when no
+    summary carries a ``cost_model`` — callers then fall back to the scalar ``cost``.
+    """
+    import json
+
+    runs = paths.runs
+    if pooled:
+        p = runs / "features_label_summary_POOL.json"
+        if p.exists():
+            try:
+                return json.loads(p.read_text()).get("cost_model")
+            except Exception:  # noqa: BLE001 - fall through to None
+                return None
+        return None
+    if symbol_hint:
+        p = runs / f"features_label_summary_{symbol_hint}.json"
+        if p.exists():
+            try:
+                return json.loads(p.read_text()).get("cost_model")
+            except Exception:  # noqa: BLE001
+                pass
+    for p in sorted(runs.glob("features_label_summary_*.json")):
+        if p.name.endswith("_POOL.json"):
+            continue
+        try:
+            cm = json.loads(p.read_text()).get("cost_model")
+        except Exception:  # noqa: BLE001
+            continue
+        if cm:
+            return cm
+    return None
+
+
+def event_cost_R(
+    meta: pd.DataFrame, cost_model: dict | None, default_cost: float
+) -> tuple[np.ndarray, str]:
+    """W44: per-event cost in R aligned with ``meta`` rows (positional, pooled-safe).
+
+    Pooled frames price each row at ``cost_model_pool[symbol][killzone]`` (ADR-0014);
+    single-symbol frames at ``cost_model[killzone]``. Rows with a missing/NaN model
+    entry fall back to the scalar ``default_cost`` (the pre-W44 ``cost``). Returns the
+    array plus a source tag for the run record.
+    """
+    kz = killzone_array_pos(meta, np.arange(len(meta)))
+    if cost_model is None:
+        return np.full(len(meta), float(default_cost), dtype=float), "scalar_cost"
+    if is_pooled_cost_model(cost_model) and "symbol" in meta.columns:
+        pool = pooled_cost_R_map(cost_model)
+        sym = meta["symbol"].astype(str).to_numpy()
+        arr = np.array(
+            [float(pool.get(str(s), {}).get(str(k), np.nan)) for s, k in zip(sym, kz, strict=True)],
+            dtype=float,
+        )
+        src = "pooled_by_symbol"
+    else:
+        arr = killzone_cost_series(pd.Series(kz), cost_R_map(cost_model), default=float("nan")).to_numpy()
+        src = "per_killzone"
+    arr = np.where(np.isfinite(arr), arr, float(default_cost))
+    return arr, src
+
+
+def _tuned_act(
+    tuning: dict,
+    sets: np.ndarray,
+    p_cal: np.ndarray,
+    b_e: np.ndarray | None = None,
+    cost_arr: np.ndarray | None = None,
+) -> np.ndarray:
+    """W44: dispatch the tuned act rule — EV mode uses the per-event payoff/cost,
+    threshold mode is the pre-W44 rule verbatim."""
+    if tuning.get("act_rule") == "ev":
+        if b_e is None or cost_arr is None:
+            raise ValueError("ev act rule needs b_e and cost_arr aligned with p_cal")
+        return act_rule_ev(p_cal, b_e, cost_arr, float(tuning["ev_mult"]))
+    return act_rule(sets, p_cal, tuning["p_thresh"])
 
 
 # W39 (lit-review PR #81 top item A — AFML ch.3 meta-labeling act rule v2): the
@@ -630,6 +796,16 @@ def tune_act_rule(
     adaptive_conformal: bool = False,  # W11: ACI refinement over the pooled val tail (off by default)
     aci_gamma: float = 0.02,  # W11: ACI step size
     mondrian_pthresh: bool = False,  # W33: per-killzone p_thresh refinement on the pooled val tail
+    # W44 (pipeline-audit Q7 DO-NEXT #1): EV act rule — mode "ev" replaces the flat
+    # p_thresh grid with the per-event EV inequality act iff p*b_e*mult > (1-p)+cost_R.
+    # ``b_e`` / ``cost_arr`` are the per-event entry-time payoff and cost (aligned with
+    # p_cal); ``ev_mult_fixed`` pins the multiplier (None -> tune over ``ev_mult_grid``).
+    # Default "threshold" = pre-W44 behavior, byte-identical.
+    act_rule_mode: str = "threshold",
+    b_e: np.ndarray | None = None,
+    cost_arr: np.ndarray | None = None,
+    ev_mult_grid: tuple[float, ...] = EV_MULT_GRID,
+    ev_mult_fixed: float | None = None,
 ) -> dict:
     """Grid-search (alpha, p_thresh) for the ONE act rule on a purged/embargoed val tail.
 
@@ -670,6 +846,16 @@ def tune_act_rule(
     ALPHA_EFF_MIN)`` (see ``MondrianConformalAdvisor``). Mondrian validity is per class
     (Barber et al. 2021), so this changes only the per-group coverage target. Recorded in
     ``alpha_kz`` / ``alpha_eff_per_killzone``. Default ``None`` -> ``{}`` = pre-W43 behavior.
+
+    W44 (pipeline-audit Q7 DO-NEXT #1, EV act rule): ``act_rule_mode="ev"`` replaces the flat
+    ``p_thresh`` grid with a per-event EV threshold — act iff
+    ``p_cal * b_e * mult > (1 - p_cal) + cost_R`` — where ``b_e``/``cost_arr`` are the
+    per-event entry-time payoff (``min(dist_dol_R, tp_r)``) and cost (per-symbol per-kz
+    cost model) aligned with the val tail, and ``mult`` is the single tunable multiplier
+    (``ev_mult_fixed`` pins it; otherwise tuned over ``ev_mult_grid`` = (0.8, 1.0, 1.2)).
+    The objective/feasibility (val net R at the per-event cost, act_rate, coverage band)
+    are unchanged; the chosen multiplier is recorded as ``ev_mult``. Default
+    ``act_rule_mode="threshold"`` is the pre-W44 rule, byte-identical.
     """
     p_cal = np.asarray(p_cal, dtype=float)
     y = np.asarray(y)
@@ -686,6 +872,23 @@ def tune_act_rule(
     m_shift = _margin_scalar(alpha_margin)
     if m_shift < 0:
         raise ValueError(f"alpha_margin must be >= 0, got {alpha_margin!r}")
+    # W44: validate the EV act-rule inputs (never silently degrade)
+    if act_rule_mode not in ACT_RULE_MODES:
+        raise ValueError(f"act_rule_mode must be one of {ACT_RULE_MODES}, got {act_rule_mode!r}")
+    ev = act_rule_mode == "ev"
+    if ev:
+        if b_e is None or cost_arr is None:
+            raise ValueError("act_rule_mode='ev' requires b_e and cost_arr aligned with p_cal")
+        b_e = np.asarray(b_e, dtype=float)
+        cost_arr = np.asarray(cost_arr, dtype=float)
+        if len(b_e) != n or len(cost_arr) != n:
+            raise ValueError("b_e / cost_arr must align with the val tail")
+        if mondrian_pthresh:
+            raise ValueError("mondrian_pthresh (W33 per-kz p_thresh) is not compatible with "
+                             "act_rule_mode='ev' — the EV rule is already per-event")
+        mults = [float(ev_mult_fixed)] if ev_mult_fixed is not None else [float(m) for m in ev_mult_grid]
+    else:
+        mults = []
     # W11: the margined quantile targets coverage 1 - alpha + margin on val, so the
     # feasibility band shifts up by the same margin (capped at 1.0)
     band_eff = (
@@ -711,11 +914,24 @@ def tune_act_rule(
             cov = set_coverage(y3, sets)
             cov_g = coverage_by_group(y3, sets, groups) if groups is not None else {}
             n_cal_g = dict(conf.n_cal) if isinstance(conf, MondrianConformalAdvisor) else {}
-            for p_th in p_thresh_grid:
-                act = act_rule(sets, p_cal, float(p_th))
+            # W44: threshold mode iterates the flat p_thresh grid (unchanged); EV mode
+            # iterates the multiplier grid and acts on the per-event EV inequality
+            thresh_iter: list[tuple[float | None, float | None]] = (
+                [(None, m) for m in mults] if ev else [(float(p_th), None) for p_th in p_thresh_grid]
+            )
+            for p_th, mult in thresh_iter:
+                if ev:
+                    assert b_e is not None and cost_arr is not None and mult is not None
+                    act = act_rule_ev(p_cal, b_e, cost_arr, float(mult))
+                    net = float(
+                        np.sum(np.where(act, ret_R, 0.0) - cost_arr * act.astype(float))
+                    )
+                else:
+                    assert p_th is not None
+                    act = act_rule(sets, p_cal, float(p_th))
+                    net = float(np.sum(strategy_pnl_R(np.where(act, 1.0, 0.0), ret_R, cost)))
                 n_act = int(act.sum())
                 act_rate = n_act / n if n else 0.0
-                net = float(np.sum(strategy_pnl_R(np.where(act, 1.0, 0.0), ret_R, cost)))
                 feasible = (act_rate >= min_act_rate) and (band_eff[0] <= cov <= band_eff[1])
                 if groups is not None:
                     # Mondrian feasibility: pooled AND per-group (groups with enough
@@ -725,19 +941,21 @@ def tune_act_rule(
                             band_eff[0] <= c <= band_eff[1]
                         ):
                             feasible = False
-                candidates.append(
-                    {
-                        "alpha": float(alpha),
-                        "p_thresh": float(p_th),
-                        "n_act": n_act,
-                        "act_rate": float(act_rate),
-                        "coverage": float(cov),
-                        "coverage_per_group": cov_g,
-                        "net_R": net,
-                        "feasible": bool(feasible),
-                        "conformal": conf,
-                    }
-                )
+                row: dict = {
+                    "alpha": float(alpha),
+                    "p_thresh": float(p_th) if p_th is not None else None,
+                    "n_act": n_act,
+                    "act_rate": float(act_rate),
+                    "coverage": float(cov),
+                    "coverage_per_group": cov_g,
+                    "net_R": net,
+                    "feasible": bool(feasible),
+                    "conformal": conf,
+                }
+                if ev:  # W44: record the EV multiplier on the grid row (ev mode only)
+                    assert mult is not None
+                    row["mult"] = float(mult)
+                candidates.append(row)
 
     alphas = [float(a) for a in alpha_grid]
     candidates: list[dict] = []
@@ -803,6 +1021,9 @@ def tune_act_rule(
         "alpha": best["alpha"],
         "p_thresh": best["p_thresh"],
         "p_thresh_per_group": p_thresh_per_group,
+        # W44: act-rule mode + tuned/pinned EV multiplier (None in threshold mode)
+        "act_rule": act_rule_mode,
+        "ev_mult": (float(best["mult"]) if best.get("mult") is not None else None) if ev else None,
         "conformal": conformal_best,
         "n_val": int(n),
         "act_rate": best["act_rate"],
@@ -909,9 +1130,22 @@ def train_advisor(
     # meta_model + meta_feature_cols + meta_tau + cost (advisor.py applies the gate).
     meta_label: bool = False,
     meta_tau_grid: tuple[float, ...] = META_TAU_GRID,
+    # W44 (pipeline-audit Q7 DO-NEXT #1): EV act rule. ``act_rule_mode`` "threshold"
+    # (default) = pre-W44 rule, byte-identical; "ev" = act iff p_cal*b_e*mult >
+    # (1-p_cal)+cost_R with b_e = min(dist_dol_R, tp_r) from the entry-time feature
+    # columns and cost_R the per-(symbol,killzone) cost-model value. ``ev_mult`` pins
+    # the multiplier (None -> tuned on the pooled val tail over EV_MULT_GRID);
+    # ``ev_tp_r`` overrides the payoff cap tp_r (None -> cfg.barrier.tp_r; label-variant
+    # arms pass their variant's tp_r). Recorded in config.json ("act_rule", "ev_mult",
+    # "ev_tp_r") and metrics.json (tuning.act_rule / tuning.ev_mult + act_rule record).
+    act_rule_mode: str = "threshold",
+    ev_mult: float | None = None,
+    ev_tp_r: float | None = None,
 ) -> dict:
     if tune_mode not in ("pooled", "per_fold"):
         raise ValueError(f"tune_mode must be 'pooled' or 'per_fold', got {tune_mode!r}")
+    if act_rule_mode not in ACT_RULE_MODES:  # W44
+        raise ValueError(f"act_rule_mode must be one of {ACT_RULE_MODES}, got {act_rule_mode!r}")
     if sizing not in ALL_SIZING_MODES:
         raise ValueError(f"sizing must be one of {ALL_SIZING_MODES}, got {sizing!r}")
     if cal_method not in (*CAL_METHODS, "auto"):
@@ -937,6 +1171,19 @@ def train_advisor(
 
     X, y, meta = load_event_dataset(features_path, labels_path, extra_drop_cols=extra_drop_cols)
     idx = X.index
+    # W44: EV act-rule per-event inputs — b_e from the entry-time dist_dol_* feature
+    # columns, cost_R from the per-(symbol,killzone) cost model (the same source the
+    # eval/gate prices at). Both are ENTRY-TIME values (no lookahead: ret_R is never used).
+    ev_tp_r_eff = float(ev_tp_r) if ev_tp_r is not None else float(cfg.barrier.tp_r)
+    b_all: np.ndarray | None = None
+    cost_arr_all: np.ndarray | None = None
+    ev_cost_src = "none"
+    if act_rule_mode == "ev":
+        b_all = event_payoff_R(X, meta, ev_tp_r_eff)
+        cost_model_json = _load_cost_model_json(
+            paths, cfg.data.symbol, pooled=("symbol" in meta.columns)
+        )
+        cost_arr_all, ev_cost_src = event_cost_R(meta, cost_model_json, cost)
     if run_id:
         # honor an externally supplied run_id (Modal passes <exp>-<git_sha>-<ts>; the container
         # has no .git, so new_run_id() would silently produce 'nogit' — ROUND5 HIGH-3)
@@ -1005,6 +1252,11 @@ def train_advisor(
             "act_rule": "conformal singleton {win} AND p_cal >= p_thresh; (alpha, p_thresh) "
             "tuned on the POOLED purged/embargoed val tails of all folds (tune_mode='pooled'; "
             "'per_fold' keeps the week-4 behavior); identical per fold and in the aggregate",
+            # W44: EV act rule mode + knobs (mode "threshold" = the description above)
+            "act_rule_mode": act_rule_mode,
+            "ev_mult": ev_mult,
+            "ev_tp_r": ev_tp_r_eff if act_rule_mode == "ev" else None,
+            "ev_cost_source": ev_cost_src if act_rule_mode == "ev" else None,
             "extra_drop_cols": list(extra_drop_cols),  # W16 (ADR-0013): prefix drops
             "dataset_revision": dataset_revision_full,
             "data_hash": data_hash,
@@ -1063,6 +1315,8 @@ def train_advisor(
                 # W39 (meta-labeling): direction per val event (the primary's side) —
                 # needed to price the meta-gated val net R when tuning meta_tau
                 "dir_val": meta["direction"].to_numpy()[val_pos],
+                # W44: val positions (to slice the per-event EV payoff/cost arrays)
+                "val_pos": val_pos,
                 # week-7 (ROUND8): killzone per val/test event — the Mondrian grouping key
                 "kz_val": killzone_array_pos(meta, val_pos),
                 "kz_te": killzone_array_pos(meta, te_pos),
@@ -1266,6 +1520,7 @@ def train_advisor(
                 "y_val": y_val_arr,
                 "ret_val": np.asarray(spec["ret_val"], dtype=float),
                 "dir_val": np.asarray(spec["dir_val"], dtype=float),  # W39: meta-label side
+                "val_pos": np.asarray(spec["val_pos"]),  # W44: EV payoff/cost slice positions
                 "cal_brier": cal_brier,
                 "cal_brier_candidates": cal_briers,
                 "cal_method": cal_method_sel,
@@ -1286,6 +1541,14 @@ def train_advisor(
         if fold_cache
         else np.array([])
     )
+    # W44: per-event EV payoff/cost on the pooled val tails (positional slices, aligned
+    # with p_pool/y_pool/ret_pool above; None in threshold mode -> byte-identical)
+    b_pool: np.ndarray | None = None
+    cost_pool: np.ndarray | None = None
+    if act_rule_mode == "ev" and fold_cache:
+        assert b_all is not None and cost_arr_all is not None
+        b_pool = np.concatenate([b_all[fc["val_pos"]] for fc in fold_cache])
+        cost_pool = np.concatenate([cost_arr_all[fc["val_pos"]] for fc in fold_cache])
     # week-7 (ROUND8): Mondrian — per-killzone quantiles on the pooled purged val tails
     groups_pool = (
         np.concatenate([np.asarray(fc["kz_val"]) for fc in fold_cache])
@@ -1312,6 +1575,10 @@ def train_advisor(
             adaptive_conformal=adaptive_conformal,  # W11
             aci_gamma=aci_gamma,  # W11
             mondrian_pthresh=mondrian_pthresh,  # W33
+            act_rule_mode=act_rule_mode,  # W44: ev act rule
+            b_e=b_pool,
+            cost_arr=cost_pool,
+            ev_mult_fixed=ev_mult,
         )
         # record the chosen (alpha, p_thresh) in config.json (ROUND6: one pair, recorded)
         _update_config_json(
@@ -1320,6 +1587,8 @@ def train_advisor(
                 "tuned_alpha": pooled_tuning["alpha"],
                 "tuned_p_thresh": pooled_tuning["p_thresh"],
                 "mondrian": pooled_tuning["mondrian"],
+                # W44: the tuned/pinned EV multiplier (None in threshold mode)
+                "tuned_ev_mult": pooled_tuning["ev_mult"],
                 "tuning": {
                     **{k: v for k, v in pooled_tuning.items() if k not in ("conformal", "grid")},
                     "grid": pooled_tuning["grid"],
@@ -1347,14 +1616,15 @@ def train_advisor(
             pooled_tuning["conformal"], proba3(p_pool, flat_mass), groups_pool
         )
         ptg_pool = pooled_tuning.get("p_thresh_per_group") or {}
-        if ptg_pool and groups_pool is not None:
+        if ptg_pool and groups_pool is not None and act_rule_mode != "ev":
             th_pool = np.array(
                 [ptg_pool.get(str(k), float(pooled_tuning["p_thresh"])) for k in groups_pool],
                 dtype=float,
             )
             act_pool = act_rule(sets_pool, p_pool, th_pool)
         else:
-            act_pool = act_rule(sets_pool, p_pool, pooled_tuning["p_thresh"])
+            # W44: dispatch the tuned act rule (ev mode uses b_pool/cost_pool)
+            act_pool = _tuned_act(pooled_tuning, sets_pool, p_pool, b_pool, cost_pool)
         pos_pool = act_pool.astype(float)  # 0/1 act flag (NOT the direction — ret_R is signed)
         y_meta = ((ret_pool * pos_pool) - cost) > 0.0
         kz_meta_pool = (
@@ -1437,6 +1707,7 @@ def train_advisor(
             conformal = pooled_tuning["conformal"]
             alpha_c = pooled_tuning["alpha"]
             p_th_c = pooled_tuning["p_thresh"]
+            tuning_cur: dict = pooled_tuning  # W44: ev_mult source for the pooled path
         else:  # per_fold (week-4 behavior, kept behind the flag)
             t = tune_act_rule(
                 fc["p_cal_val"],
@@ -1455,10 +1726,19 @@ def train_advisor(
                 adaptive_conformal=adaptive_conformal,  # W11
                 aci_gamma=aci_gamma,  # W11
                 mondrian_pthresh=mondrian_pthresh,  # W33
+                act_rule_mode=act_rule_mode,  # W44: ev act rule (per-fold tuning path)
+                b_e=(b_all[fc["val_pos"]] if (act_rule_mode == "ev" and b_all is not None) else None),
+                cost_arr=(
+                    cost_arr_all[fc["val_pos"]]
+                    if (act_rule_mode == "ev" and cost_arr_all is not None)
+                    else None
+                ),
+                ev_mult_fixed=ev_mult,
             )
             conformal = t["conformal"]
             alpha_c = t["alpha"]
             p_th_c = t["p_thresh"]
+            tuning_cur = t  # W44: ev_mult source for the per-fold path
         # the SAME calibrated proba everywhere: conformal set, act threshold, reported metrics
         # week-7: Mondrian — each OOS event's set uses its KILLZONE's quantile
         kz_te = np.asarray(fc["kz_te"]) if mondrian else None
@@ -1469,9 +1749,20 @@ def train_advisor(
             if tune_mode == "pooled"
             else (t.get("p_thresh_per_group") or {})
         )
-        if ptg and kz_te is not None:
+        if ptg and kz_te is not None and act_rule_mode != "ev":
             th_arr = np.array([ptg.get(str(k), float(p_th_c)) for k in kz_te], dtype=float)
             act = act_rule(sets_te, p_cal_te, th_arr)
+        elif act_rule_mode == "ev":
+            # W44: THE ev act rule — per-event entry-time payoff b_e and cost, tuned/pinned
+            # multiplier from the pooled (or per-fold) tuning
+            assert b_all is not None and cost_arr_all is not None
+            te_pos_fc = np.asarray(fc["te_pos"])  # W44: positions BEFORE the record block
+            act = act_rule_ev(
+                p_cal_te,
+                b_all[te_pos_fc],
+                cost_arr_all[te_pos_fc],
+                float(tuning_cur["ev_mult"]),
+            )
         else:
             act = act_rule(sets_te, p_cal_te, p_th_c)  # THE act rule (per fold) — UNCHANGED
         # W39 (meta-labeling act rule v2): act = primary_act & (meta_p >= meta_tau) —
@@ -1534,6 +1825,8 @@ def train_advisor(
             "n_test": int(len(yte_arr)),
             "alpha": alpha_c,
             "p_thresh": p_th_c,
+            # W44: EV multiplier used by this fold's ev act rule (None in threshold mode)
+            "ev_mult": tuning_cur.get("ev_mult") if act_rule_mode == "ev" else None,
             # W11: per-killzone effective alpha used by this fold's sets (None if pooled advisor)
             "alpha_eff_per_killzone": (
                 {k: float(v) for k, v in conformal.alpha_eff.items()}
@@ -1597,7 +1890,8 @@ def train_advisor(
             sets_pool = conformal_predict_set(
                 pooled_tuning["conformal"], proba3(p_pool, flat_mass), groups_pool
             )
-            act_pool = act_rule(sets_pool, p_pool, pooled_tuning["p_thresh"])
+            # W44: dispatch the tuned act rule (ev mode uses b_pool/cost_pool)
+            act_pool = _tuned_act(pooled_tuning, sets_pool, p_pool, b_pool, cost_pool)
         else:  # per_fold tuning: reference rule on the pooled val tail for the sizing fit
             act_pool = np.asarray(p_pool >= 0.5)
         ret_acted = np.asarray(ret_pool, dtype=float)[act_pool] if len(ret_pool) else np.array([])
@@ -1613,7 +1907,21 @@ def train_advisor(
                     proba3(np.asarray(fc["p_cal_val"], dtype=float), flat_mass),
                     np.asarray(fc["kz_val"]) if mondrian else None,
                 )
-                act_f = act_rule(sets_f, fc["p_cal_val"], pooled_tuning["p_thresh"])
+                act_f = _tuned_act(
+                    pooled_tuning,
+                    sets_f,
+                    fc["p_cal_val"],
+                    (
+                        b_all[fc["val_pos"]]
+                        if (act_rule_mode == "ev" and b_all is not None)
+                        else None
+                    ),
+                    (
+                        cost_arr_all[fc["val_pos"]]
+                        if (act_rule_mode == "ev" and cost_arr_all is not None)
+                        else None
+                    ),
+                )
             else:
                 act_f = np.asarray(fc["p_cal_val"]) >= 0.5
             r_f = np.asarray(fc["ret_val"], dtype=float)[act_f]
@@ -1737,6 +2045,13 @@ def train_advisor(
         f"the POOLED purged/embargoed val tails of all folds (tune_mode={tune_mode!r}); "
         "identical per fold and in the aggregate"
         + (
+            "; W44 EV act rule: act iff p_cal*b_e*ev_mult > (1-p_cal)+cost_R with b_e = "
+            f"min(dist_dol_R, tp_r={ev_tp_r_eff}) and cost_R the per-(symbol,killzone) cost "
+            f"(source {ev_cost_src}), ev_mult={pooled_tuning.get('ev_mult') if pooled_tuning else None}"
+            if act_rule_mode == "ev"
+            else ""
+        )
+        + (
             "; week-7 Mondrian: conformal quantiles are PER KILLZONE on the pooled val tails"
             + (
                 f"; W11: per-killzone alpha_eff = max(alpha - margin, {ALPHA_EFF_MIN}) "
@@ -1778,6 +2093,9 @@ def train_advisor(
                 "alpha_kz": pooled_tuning.get("alpha_kz", {}),
                 "adaptive_conformal": pooled_tuning["adaptive_conformal"],
                 "aci": pooled_tuning["aci"],
+                # W44: act-rule mode + EV multiplier (threshold mode: "threshold"/None)
+                "act_rule": pooled_tuning.get("act_rule", "threshold"),
+                "ev_mult": pooled_tuning.get("ev_mult"),
                 "grid": pooled_tuning["grid"],
             }
             if pooled_tuning is not None
@@ -1829,8 +2147,19 @@ def train_advisor(
             "rule": (
                 "conformal singleton {win} AND p_cal >= p_thresh AND meta_p >= meta_tau"
                 if meta_model is not None
-                else "conformal singleton {win} AND p_cal >= p_thresh"
+                else (
+                    "W44 EV: p_cal*b_e*ev_mult > (1-p_cal)+cost_R (b_e = min(dist_dol_R, tp_r), "
+                    "cost_R per-symbol per-kz cost model)"
+                    if act_rule_mode == "ev"
+                    else "conformal singleton {win} AND p_cal >= p_thresh"
+                )
             ),
+            # W44: act-rule mode + EV knobs on the acted-rule record
+            "act_rule_mode": act_rule_mode,
+            "ev_mult": (
+                pooled_tuning.get("ev_mult") if pooled_tuning is not None else None
+            ),
+            "ev_tp_r": ev_tp_r_eff if act_rule_mode == "ev" else None,
             "n_trades_primary": int(oos_act_primary.sum()),
             "act_rate_primary": float(oos_act_primary[mask].mean()) if mask.any() else 0.0,
             # exact identity when test windows are disjoint (step == test_size); with
@@ -1928,7 +2257,11 @@ def train_advisor(
         "feature_cols": list(X.columns),
         "calibrator": fold_cache[-1]["calibrator"] if fold_cache else None,
         "conformal": pooled_tuning["conformal"] if pooled_tuning else None,
-        "p_thresh": float(pooled_tuning["p_thresh"]) if pooled_tuning else 0.5,
+        "p_thresh": (
+            float(pooled_tuning["p_thresh"])
+            if (pooled_tuning and pooled_tuning["p_thresh"] is not None)
+            else (0.5 if not pooled_tuning else None)  # W44 ev mode: p_thresh unused (None)
+        ),
         "p_thresh_per_group": (pooled_tuning.get("p_thresh_per_group") or {})
         if pooled_tuning
         else {},
@@ -1942,6 +2275,20 @@ def train_advisor(
         "meta_feature_cols": list(META_FEATURE_COLS),
         "meta_tau": float(meta_tau),
         "cost": float(cost),  # per-event cost_R feature value for the meta gate
+        # W44: EV act rule bundle keys (advisor.py applies the same rule in bar mode)
+        "act_rule_mode": act_rule_mode,
+        "ev_mult": (
+            float(pooled_tuning["ev_mult"])
+            if (pooled_tuning is not None and pooled_tuning.get("ev_mult") is not None)
+            else None
+        ),
+        "ev_tp_r": ev_tp_r_eff if act_rule_mode == "ev" else None,
+        "ev_cost_model": (
+            _load_cost_model_json(paths, cfg.data.symbol, pooled=("symbol" in meta.columns))
+            if act_rule_mode == "ev"
+            else None
+        ),
+        "ev_payoff_cols": ("dist_dol_buy_R", "dist_dol_sell_R"),
         "run_id": run_id,
         "exp": exp,
     }
