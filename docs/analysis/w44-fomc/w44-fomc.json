@@ -1,0 +1,1135 @@
+{
+  "title": "W44 part B \u2014 FOMC/news conditioning on the PM INSUFFICIENT cell (gate re-runs on existing OOS parquets only)",
+  "date_utc": "2026-12-21",
+  "branch": "feat/w44-fomc-pm",
+  "base": "origin/main @ 61b70d2",
+  "champion": {
+    "run_id": "pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115",
+    "metrics": "evals/pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115-metrics.json",
+    "oos_parquet": "/home/pro-g/w41-wt/runs/pool-w41-5sym-s15-a4dropall-f427791-20261219-144258-oos.parquet (byte-identical to W37 champion OOS; 2336 rows, index=event_time UTC, 12 cols, NO news_ cols)",
+    "news_join": "19 news_ cols extracted from sbdrl-data processed/features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet at the 2336 (event_time, symbol) keys via a Modal file-pull job; 2336/2336 matched, 0 missing",
+    "news_events": "sbdrl-data processed/news_events.parquet: 108 rows, 2021-01..2023-12, NFP/CPI/PPI only, all 13:30 UTC (08:30 NY); 0 FOMC-named rows"
+  },
+  "gate_command": "scripts/eval_gate.py evals/pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115-metrics.json --profile v2|v4 --exclude-killzones SB_London --oos <arm.parquet>",
+  "diagnostics": {
+    "n_oos": 2336,
+    "news_cols": [
+      "news_minutes_to_next_event",
+      "news_minutes_since_last_event",
+      "news_event_in_killzone",
+      "news_n_events_last_4h",
+      "news_high_impact_within_2h",
+      "news_headline_count_last_1h",
+      "news_headline_count_last_4h",
+      "news_headline_sentiment_last_1h",
+      "news_headline_sentiment_last_4h",
+      "news_fomc_day",
+      "news_ev_fomc",
+      "news_ev_cpi",
+      "news_ev_ppi",
+      "news_ev_nfp",
+      "news_ev_gdp",
+      "news_ev_pce",
+      "news_ev_retail_sales",
+      "news_ev_ism",
+      "news_ev_other"
+    ],
+    "SB_PM_n_events": 610,
+    "SB_PM_n_acted": 30,
+    "SB_PM_buckets": {
+      "fomc_day": [
+        {
+          "bucket": "0",
+          "n_events": 579,
+          "n_acted": 25,
+          "expectancy_R": 0.132290873872583,
+          "cum_R": 3.307271846814575,
+          "ci_lo": -0.6839156541447067,
+          "ci_hi": 1.1858208149510725,
+          "hit_rate": 0.36
+        },
+        {
+          "bucket": "1",
+          "n_events": 31,
+          "n_acted": 5,
+          "expectancy_R": -0.24972912874834807,
+          "cum_R": -1.2486456437417404,
+          "ci_lo": -1.125373134328359,
+          "ci_hi": 0.24005368660067072,
+          "hit_rate": 0.6
+        }
+      ],
+      "fomc_day_ext": [
+        {
+          "bucket": "0",
+          "n_events": 540,
+          "n_acted": 24,
+          "expectancy_R": 0.12596870866619048,
+          "cum_R": 3.0232490079885714,
+          "ci_lo": -0.6909878949695618,
+          "ci_hi": 1.2926955535553373,
+          "hit_rate": 0.3333333333333333
+        },
+        {
+          "bucket": "1",
+          "n_events": 70,
+          "n_acted": 6,
+          "expectancy_R": -0.16077046748595616,
+          "cum_R": -0.964622804915737,
+          "ci_lo": -0.7730241410397685,
+          "ci_hi": 0.2547100706757816,
+          "hit_rate": 0.6666666666666666
+        }
+      ],
+      "hi2h": [
+        {
+          "bucket": "0",
+          "n_events": 610,
+          "n_acted": 30,
+          "expectancy_R": 0.06862087343576112,
+          "cum_R": 2.0586262030728335,
+          "ci_lo": -0.6117987727903615,
+          "ci_hi": 0.9338561755163128,
+          "hit_rate": 0.4
+        }
+      ],
+      "min_to_next": [
+        {
+          "bucket": "<=30",
+          "n_events": 0,
+          "n_acted": 0
+        },
+        {
+          "bucket": "30-120",
+          "n_events": 0,
+          "n_acted": 0
+        },
+        {
+          "bucket": ">120/none",
+          "n_events": 610,
+          "n_acted": 30,
+          "expectancy_R": 0.06862087343576112,
+          "cum_R": 2.0586262030728335,
+          "ci_lo": -0.6117987727903615,
+          "ci_hi": 0.9338561755163128,
+          "hit_rate": 0.4
+        }
+      ],
+      "min_since": [
+        {
+          "bucket": "<=30",
+          "n_events": 0,
+          "n_acted": 0
+        },
+        {
+          "bucket": "30-120",
+          "n_events": 0,
+          "n_acted": 0
+        },
+        {
+          "bucket": ">120/none",
+          "n_events": 610,
+          "n_acted": 30,
+          "expectancy_R": 0.06862087343576112,
+          "cum_R": 2.0586262030728335,
+          "ci_lo": -0.6117987727903615,
+          "ci_hi": 0.9338561755163128,
+          "hit_rate": 0.4
+        }
+      ],
+      "ev_hi_pm30_raw": [
+        {
+          "bucket": "False",
+          "n_events": 610,
+          "n_acted": 30,
+          "expectancy_R": 0.06862087343576112,
+          "cum_R": 2.0586262030728335,
+          "ci_lo": -0.6117987727903615,
+          "ci_hi": 0.9338561755163128,
+          "hit_rate": 0.4
+        }
+      ],
+      "ev_any_pm60_raw": [
+        {
+          "bucket": "False",
+          "n_events": 610,
+          "n_acted": 30,
+          "expectancy_R": 0.06862087343576112,
+          "cum_R": 2.0586262030728335,
+          "ci_lo": -0.6117987727903615,
+          "ci_hi": 0.9338561755163128,
+          "hit_rate": 0.4
+        }
+      ]
+    },
+    "pm_by_dow": [
+      {
+        "bucket": "Friday",
+        "n_events": 100,
+        "n_acted": 3,
+        "expectancy_R": 2.852846336560139,
+        "cum_R": 8.558539009680416,
+        "ci_lo": -1.039344262295082,
+        "ci_hi": 5.874626865670732
+      },
+      {
+        "bucket": "Monday",
+        "n_events": 93,
+        "n_acted": 6,
+        "expectancy_R": -0.6357168680873894,
+        "cum_R": -3.8143012085243364,
+        "ci_lo": -1.0673795855082442,
+        "ci_hi": -0.19981751314488624
+      },
+      {
+        "bucket": "Thursday",
+        "n_events": 148,
+        "n_acted": 7,
+        "expectancy_R": -1.1130832954664622,
+        "cum_R": -7.791583068265235,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": -1.0885036177426688
+      },
+      {
+        "bucket": "Tuesday",
+        "n_events": 92,
+        "n_acted": 3,
+        "expectancy_R": -0.25213369770864075,
+        "cum_R": -0.7564010931259223,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": 0.4943451755307959
+      },
+      {
+        "bucket": "Wednesday",
+        "n_events": 177,
+        "n_acted": 11,
+        "expectancy_R": 0.5329429603007193,
+        "cum_R": 5.862372563307912,
+        "ci_lo": -0.5529173071328585,
+        "ci_hi": 2.479440139006651
+      }
+    ],
+    "pm_by_month": [
+      {
+        "bucket": "1",
+        "n_events": 40,
+        "n_acted": 1
+      },
+      {
+        "bucket": "2",
+        "n_events": 35,
+        "n_acted": 2,
+        "expectancy_R": 7.2079601990045195,
+        "cum_R": 14.415920398009039,
+        "ci_lo": 5.874626865670732,
+        "ci_hi": 8.541293532338306
+      },
+      {
+        "bucket": "3",
+        "n_events": 43,
+        "n_acted": 3,
+        "expectancy_R": -0.6464593433692175,
+        "cum_R": -1.9393780301076524,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": 0.22533936651578879
+      },
+      {
+        "bucket": "4",
+        "n_events": 43,
+        "n_acted": 2,
+        "expectancy_R": -0.6253731343283591,
+        "cum_R": -1.2507462686567181,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": -0.12537313432835906
+      },
+      {
+        "bucket": "5",
+        "n_events": 74,
+        "n_acted": 4,
+        "expectancy_R": -0.7515169230314491,
+        "cum_R": -3.0060676921257965,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": -0.06832615446258723
+      },
+      {
+        "bucket": "6",
+        "n_events": 60,
+        "n_acted": 0
+      },
+      {
+        "bucket": "7",
+        "n_events": 57,
+        "n_acted": 3,
+        "expectancy_R": -0.5762510056476939,
+        "cum_R": -1.7287530169430818,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": -0.3016899413073614
+      },
+      {
+        "bucket": "8",
+        "n_events": 46,
+        "n_acted": 3,
+        "expectancy_R": -0.2246295881094835,
+        "cum_R": -0.6738887643284505,
+        "ci_lo": -1.039344262295082,
+        "ci_hi": 0.19991954138589962
+      },
+      {
+        "bucket": "9",
+        "n_events": 54,
+        "n_acted": 3,
+        "expectancy_R": 0.9609221826348197,
+        "cum_R": 2.882766547904459,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": 3.723256406304767
+      },
+      {
+        "bucket": "10",
+        "n_events": 60,
+        "n_acted": 2,
+        "expectancy_R": -0.3155139793987816,
+        "cum_R": -0.6310279587975632,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": 0.4943451755307958
+      },
+      {
+        "bucket": "11",
+        "n_events": 61,
+        "n_acted": 3,
+        "expectancy_R": -0.18641229636458015,
+        "cum_R": -0.5592368890937405,
+        "ci_lo": -1.039344262295082,
+        "ci_hi": 0.24005368660067072
+      },
+      {
+        "bucket": "12",
+        "n_events": 37,
+        "n_acted": 4,
+        "expectancy_R": -1.1038659163200397,
+        "cum_R": -4.415463665280159,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": -1.0608514803034013
+      }
+    ],
+    "pm_by_year": [
+      {
+        "bucket": "2017",
+        "n_events": 19,
+        "n_acted": 0
+      },
+      {
+        "bucket": "2018",
+        "n_events": 54,
+        "n_acted": 5,
+        "expectancy_R": 0.8251659734116297,
+        "cum_R": 4.125829867058148,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": 4.691832640078295
+      },
+      {
+        "bucket": "2019",
+        "n_events": 29,
+        "n_acted": 3,
+        "expectancy_R": -1.068020552972841,
+        "cum_R": -3.204061658918523,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": -1.039344262295082
+      },
+      {
+        "bucket": "2020",
+        "n_events": 54,
+        "n_acted": 9,
+        "expectancy_R": -0.4789026642388625,
+        "cum_R": -4.310123978149763,
+        "ci_lo": -0.9437037366570036,
+        "ci_hi": -0.021424489170809344
+      },
+      {
+        "bucket": "2021",
+        "n_events": 38,
+        "n_acted": 0
+      },
+      {
+        "bucket": "2022",
+        "n_events": 64,
+        "n_acted": 4,
+        "expectancy_R": -0.44265972386384417,
+        "cum_R": -1.7706388954553767,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": 0.24005368660067072
+      },
+      {
+        "bucket": "2023",
+        "n_events": 89,
+        "n_acted": 5,
+        "expectancy_R": 1.7738260510064834,
+        "cum_R": 8.869130255032417,
+        "ci_lo": -0.2429176723143606,
+        "ci_hi": 4.798941635987749
+      },
+      {
+        "bucket": "2024",
+        "n_events": 74,
+        "n_acted": 0
+      },
+      {
+        "bucket": "2025",
+        "n_events": 102,
+        "n_acted": 3,
+        "expectancy_R": -0.6256162510032858,
+        "cum_R": -1.8768487530098572,
+        "ci_lo": -1.125373134328359,
+        "ci_hi": 0.2840228388260034
+      },
+      {
+        "bucket": "2026",
+        "n_events": 87,
+        "n_acted": 1
+      }
+    ],
+    "pm_fomc_day_by_year": {
+      "2017": {
+        "sum": 0,
+        "count": 19
+      },
+      "2018": {
+        "sum": 0,
+        "count": 54
+      },
+      "2019": {
+        "sum": 0,
+        "count": 29
+      },
+      "2020": {
+        "sum": 0,
+        "count": 54
+      },
+      "2021": {
+        "sum": 9,
+        "count": 38
+      },
+      "2022": {
+        "sum": 13,
+        "count": 64
+      },
+      "2023": {
+        "sum": 9,
+        "count": 89
+      },
+      "2024": {
+        "sum": 0,
+        "count": 74
+      },
+      "2025": {
+        "sum": 0,
+        "count": 102
+      },
+      "2026": {
+        "sum": 0,
+        "count": 87
+      }
+    },
+    "pm_acted_fomc_rows": [
+      {
+        "event_time": "2022-05-04 18:09:00+00:00",
+        "symbol": "ES",
+        "y": "0.0",
+        "ret_R": "-1.0",
+        "pos": "-1.0",
+        "dow": "Wednesday",
+        "year": "2022"
+      },
+      {
+        "event_time": "2022-11-02 18:04:00+00:00",
+        "symbol": "ES",
+        "y": "1.0",
+        "ret_R": "0.29729729729731",
+        "pos": "1.0",
+        "dow": "Wednesday",
+        "year": "2022"
+      },
+      {
+        "event_time": "2022-11-02 18:05:00+00:00",
+        "symbol": "NQ",
+        "y": "1.0",
+        "ret_R": "0.3475274725274725",
+        "pos": "1.0",
+        "dow": "Wednesday",
+        "year": "2022"
+      },
+      {
+        "event_time": "2023-07-26 18:37:00+00:00",
+        "symbol": "NQ",
+        "y": "1.0",
+        "ret_R": "0.47530864197544115",
+        "pos": "1.0",
+        "dow": "Wednesday",
+        "year": "2023"
+      },
+      {
+        "event_time": "2023-07-26 18:49:00+00:00",
+        "symbol": "NQ",
+        "y": "0.0",
+        "ret_R": "-1.0",
+        "pos": "1.0",
+        "dow": "Wednesday",
+        "year": "2023"
+      }
+    ],
+    "SB_AM_n_events": 1107,
+    "SB_AM_n_acted": 247,
+    "SB_AM_buckets": {
+      "fomc_day": [
+        {
+          "bucket": "0",
+          "n_events": 1100,
+          "n_acted": 244,
+          "expectancy_R": 0.30405348050150577,
+          "cum_R": 74.1890492423674,
+          "ci_lo": 0.011896334336047316,
+          "ci_hi": 0.7333088574384369,
+          "hit_rate": 0.7909836065573771
+        },
+        {
+          "bucket": "1",
+          "n_events": 7,
+          "n_acted": 3,
+          "expectancy_R": 0.31553364189922245,
+          "cum_R": 0.9466009256976674,
+          "ci_lo": 0.28067056499614096,
+          "ci_hi": 0.38525979570538565,
+          "hit_rate": 1.0
+        }
+      ],
+      "fomc_day_ext": [
+        {
+          "bucket": "0",
+          "n_events": 1080,
+          "n_acted": 237,
+          "expectancy_R": 0.3040604685427945,
+          "cum_R": 72.06233104464229,
+          "ci_lo": -0.000818789859417154,
+          "ci_hi": 0.7226214457379176,
+          "hit_rate": 0.7890295358649789
+        },
+        {
+          "bucket": "1",
+          "n_events": 27,
+          "n_acted": 10,
+          "expectancy_R": 0.3073319123422796,
+          "cum_R": 3.0733191234227957,
+          "ci_lo": 0.22213675266532612,
+          "ci_hi": 0.485222859261301,
+          "hit_rate": 0.9
+        }
+      ],
+      "hi2h": [
+        {
+          "bucket": "0",
+          "n_events": 1096,
+          "n_acted": 246,
+          "expectancy_R": 0.30409826431668935,
+          "cum_R": 74.80817302190557,
+          "ci_lo": 0.01348858408651497,
+          "ci_hi": 0.7557949044411176,
+          "hit_rate": 0.7926829268292683
+        },
+        {
+          "bucket": "1",
+          "n_events": 11,
+          "n_acted": 1
+        }
+      ],
+      "min_to_next": [
+        {
+          "bucket": "<=30",
+          "n_events": 0,
+          "n_acted": 0
+        },
+        {
+          "bucket": "30-120",
+          "n_events": 0,
+          "n_acted": 0
+        },
+        {
+          "bucket": ">120/none",
+          "n_events": 1107,
+          "n_acted": 247,
+          "expectancy_R": 0.3041929156601826,
+          "cum_R": 75.1356501680651,
+          "ci_lo": 0.015426248369305588,
+          "ci_hi": 0.7472292888314057,
+          "hit_rate": 0.7935222672064778
+        }
+      ],
+      "min_since": [
+        {
+          "bucket": "<=30",
+          "n_events": 0,
+          "n_acted": 0
+        },
+        {
+          "bucket": "30-120",
+          "n_events": 11,
+          "n_acted": 1
+        },
+        {
+          "bucket": ">120/none",
+          "n_events": 1096,
+          "n_acted": 246,
+          "expectancy_R": 0.30409826431668935,
+          "cum_R": 74.80817302190557,
+          "ci_lo": 0.01348858408651497,
+          "ci_hi": 0.7557949044411176,
+          "hit_rate": 0.7926829268292683
+        }
+      ],
+      "ev_hi_pm30_raw": [
+        {
+          "bucket": "False",
+          "n_events": 1107,
+          "n_acted": 247,
+          "expectancy_R": 0.3041929156601826,
+          "cum_R": 75.1356501680651,
+          "ci_lo": 0.015426248369305588,
+          "ci_hi": 0.7472292888314057,
+          "hit_rate": 0.7935222672064778
+        }
+      ],
+      "ev_any_pm60_raw": [
+        {
+          "bucket": "False",
+          "n_events": 1107,
+          "n_acted": 247,
+          "expectancy_R": 0.3041929156601826,
+          "cum_R": 75.1356501680651,
+          "ci_lo": 0.015426248369305588,
+          "ci_hi": 0.7472292888314057,
+          "hit_rate": 0.7935222672064778
+        }
+      ]
+    }
+  },
+  "arms": {
+    "E1_pm_hi_ev_pm30": {
+      "parquet": "/home/pro-g/w44-fomc-scratch/arms/E1_pm_hi_ev_pm30.parquet",
+      "n_dropped_rows": 0,
+      "n_dropped_acted": 0,
+      "n_kept": 2336,
+      "n_acted_kept": 408
+    },
+    "E1_pm_hi_ev_pm30_feat": {
+      "parquet": "/home/pro-g/w44-fomc-scratch/arms/E1_pm_hi_ev_pm30_feat.parquet",
+      "n_dropped_rows": 0,
+      "n_dropped_acted": 0,
+      "n_kept": 2336,
+      "n_acted_kept": 408
+    },
+    "E2_pm_fomc_day": {
+      "parquet": "/home/pro-g/w44-fomc-scratch/arms/E2_pm_fomc_day.parquet",
+      "n_dropped_rows": 31,
+      "n_dropped_acted": 5,
+      "n_kept": 2305,
+      "n_acted_kept": 403
+    },
+    "E3_pm_not_fomc_day": {
+      "parquet": "/home/pro-g/w44-fomc-scratch/arms/E3_pm_not_fomc_day.parquet",
+      "n_dropped_rows": 579,
+      "n_dropped_acted": 25,
+      "n_kept": 1757,
+      "n_acted_kept": 383
+    },
+    "E4_pm_any_ev_pm60": {
+      "parquet": "/home/pro-g/w44-fomc-scratch/arms/E4_pm_any_ev_pm60.parquet",
+      "n_dropped_rows": 0,
+      "n_dropped_acted": 0,
+      "n_kept": 2336,
+      "n_acted_kept": 408
+    },
+    "E4_pm_any_ev_pm60_feat": {
+      "parquet": "/home/pro-g/w44-fomc-scratch/arms/E4_pm_any_ev_pm60_feat.parquet",
+      "n_dropped_rows": 0,
+      "n_dropped_acted": 0,
+      "n_kept": 2336,
+      "n_acted_kept": 408
+    },
+    "E5_pm_fomc_day_ext": {
+      "parquet": "/home/pro-g/w44-fomc-scratch/arms/E5_pm_fomc_day_ext.parquet",
+      "n_dropped_rows": 70,
+      "n_dropped_acted": 6,
+      "n_kept": 2266,
+      "n_acted_kept": 402
+    },
+    "BASE": {
+      "parquet": "/home/pro-g/w44-fomc-scratch/arms/BASE.parquet",
+      "n_dropped_rows": 0,
+      "n_dropped_acted": 0,
+      "n_kept": 2336,
+      "n_acted_kept": 408
+    }
+  },
+  "gate_runs": {
+    "BASE": {
+      "v2": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (18/21 checks passed)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 0,
+        "fails": [
+          "n_trades>=300",
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+          "per_kz_expectancy>=2/3"
+        ],
+        "insufficient": [],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      },
+      "v4": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (19/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 1,
+        "fails": [
+          "n_trades>=300"
+        ],
+        "insufficient": [
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+        ],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      }
+    },
+    "E1_pm_hi_ev_pm30": {
+      "v2": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (18/21 checks passed)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 0,
+        "fails": [
+          "n_trades>=300",
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+          "per_kz_expectancy>=2/3"
+        ],
+        "insufficient": [],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      },
+      "v4": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (19/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 1,
+        "fails": [
+          "n_trades>=300"
+        ],
+        "insufficient": [
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+        ],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      }
+    },
+    "E1_pm_hi_ev_pm30_feat": {
+      "v2": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (18/21 checks passed)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 0,
+        "fails": [],
+        "insufficient": [],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      },
+      "v4": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (19/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 1,
+        "fails": [],
+        "insufficient": [
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+        ],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      }
+    },
+    "E2_pm_fomc_day": {
+      "v2": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (18/21 checks passed)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 0,
+        "fails": [
+          "n_trades>=300",
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+          "per_kz_expectancy>=2/3"
+        ],
+        "insufficient": [],
+        "n_trades": 272,
+        "pooled_expectancy_R": 0.2883930956429399,
+        "pooled_ci_lo": 0.00798003728789643,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 25,
+            "expectancy_R": 0.132290873872583,
+            "ci_lo": -0.6839156541447067
+          }
+        }
+      },
+      "v4": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (19/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 1,
+        "fails": [
+          "n_trades>=300"
+        ],
+        "insufficient": [
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+        ],
+        "n_trades": 272,
+        "pooled_expectancy_R": 0.2883930956429399,
+        "pooled_ci_lo": 0.00798003728789643,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 25,
+            "expectancy_R": 0.132290873872583,
+            "ci_lo": -0.6839156541447067
+          }
+        }
+      }
+    },
+    "E3_pm_not_fomc_day": {
+      "v2": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (17/21 checks passed)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 0,
+        "fails": [
+          "per_kz_ci_lower>max(0.325,base) in >=2/2 kz",
+          "n_trades>=300",
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+          "per_kz_expectancy>=2/3"
+        ],
+        "insufficient": [],
+        "n_trades": 252,
+        "pooled_expectancy_R": 0.293202398906045,
+        "pooled_ci_lo": 0.011391151041536379,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 5,
+            "expectancy_R": -0.24972912874834807,
+            "ci_lo": -1.125373134328359
+          }
+        }
+      },
+      "v4": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (18/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 1,
+        "fails": [
+          "per_kz_ci_lower>max(0.325,base) in >=2/2 kz",
+          "n_trades>=300"
+        ],
+        "insufficient": [
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+        ],
+        "n_trades": 252,
+        "pooled_expectancy_R": 0.293202398906045,
+        "pooled_ci_lo": 0.011391151041536379,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 5,
+            "expectancy_R": -0.24972912874834807,
+            "ci_lo": -1.125373134328359
+          }
+        }
+      }
+    },
+    "E4_pm_any_ev_pm60": {
+      "v2": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (18/21 checks passed)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 0,
+        "fails": [
+          "n_trades>=300",
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+          "per_kz_expectancy>=2/3"
+        ],
+        "insufficient": [],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      },
+      "v4": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (19/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 1,
+        "fails": [
+          "n_trades>=300"
+        ],
+        "insufficient": [
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+        ],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      }
+    },
+    "E4_pm_any_ev_pm60_feat": {
+      "v2": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (18/21 checks passed)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 0,
+        "fails": [],
+        "insufficient": [],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      },
+      "v4": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (19/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 1,
+        "fails": [],
+        "insufficient": [
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+        ],
+        "n_trades": 277,
+        "pooled_expectancy_R": 0.2786796980907506,
+        "pooled_ci_lo": 0.012367700923699548,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 30,
+            "expectancy_R": 0.06862087343576112,
+            "ci_lo": -0.6117987727903615
+          }
+        }
+      }
+    },
+    "E5_pm_fomc_day_ext": {
+      "v2": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (18/21 checks passed)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 0,
+        "fails": [
+          "n_trades>=300",
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)",
+          "per_kz_expectancy>=2/3"
+        ],
+        "insufficient": [],
+        "n_trades": 271,
+        "pooled_expectancy_R": 0.28840922205185854,
+        "pooled_ci_lo": 0.011093936845004903,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 24,
+            "expectancy_R": 0.12596870866619048,
+            "ci_lo": -0.6909878949695618
+          }
+        }
+      },
+      "v4": {
+        "exit_code": 1,
+        "result_line": "RESULT: FAIL (19/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+        "n_pass": 0,
+        "n_fail": 0,
+        "n_insufficient": 1,
+        "fails": [
+          "n_trades>=300"
+        ],
+        "insufficient": [
+          "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+        ],
+        "n_trades": 271,
+        "pooled_expectancy_R": 0.28840922205185854,
+        "pooled_ci_lo": 0.011093936845004903,
+        "per_kz_1R": {
+          "SB_AM": {
+            "n_trades": 247,
+            "expectancy_R": 0.3041929156601826,
+            "ci_lo": 0.015426248369305588
+          },
+          "SB_PM": {
+            "n_trades": 24,
+            "expectancy_R": 0.12596870866619048,
+            "ci_lo": -0.6909878949695618
+          }
+        }
+      }
+    }
+  },
+  "verdict": {
+    "fomc_explains_pm_cell": false,
+    "pm_edge_location": "non-FOMC PM days: expR +0.132 (n=25) vs FOMC-day PM expR -0.250 (n=5, shipped flag 2021-23) / -0.161 (n=6, extended official calendar 2017-2026); AM control flat across fomc_day (+0.304/+0.316)",
+    "e1_e4_noop_reason": "shipped news calendar is 08:30-NY NFP/CPI/PPI 2021-2023 only; no event ever falls within +/-60min of the 14:00-15:00 NY PM window (all 610 PM rows have minutes_to_next>120 and minutes_since>120, hi2h=0); the only PM-relevant news_ feature is news_fomc_day (static 2021-2023 FOMC calendar, statement 14:00 NY = PM open)",
+    "best_arm": "E2 (drop news_fomc_day PM rows): PM expR +0.069->+0.132 but n 30->25 (still <40, v4 INSUFFICIENT; v2 ci_lo -0.684 still <0) and pooled ci_lo slightly worse +0.012->+0.008; n_trades 277->272",
+    "no_filter_lifts_pm": "no row filter on the existing OOS parquet lifts PM ci_lo>0 or n_PM>=40 without wrecking pooled ci; PM cell is a power wall (n=30, day-block CI half-width ~0.8R), not a FOMC artifact",
+    "coverage_gap": "shipped news_fomc_day covers 2021-2023 only (FOMC_ANNOUNCE_DATES_NY); 2017-2020 and 2024-2026 FOMC days unflagged (E5 extended-calendar sensitivity: same verdict)"
+  }
+}
