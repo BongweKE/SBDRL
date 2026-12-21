@@ -1,6 +1,7 @@
 """Feature engineering: ICT/SMC detectors, microstructure, temporal, fracdiff, week-5 ICT layer."""
 
 from sbdrl.features.dl_ssl import DL_FEATURE_COLUMNS, join_dl_sidecar, load_sidecar
+from sbdrl.features.hmm import HMM_FEATURE_COLUMNS, add_hmm_features, hmm_feature_columns
 from sbdrl.features.htf import add_htf_ref_features
 from sbdrl.features.ict import (
     detect_fvg,
@@ -54,6 +55,12 @@ FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "news2_": tuple(NEWS2_FEATURE_COLUMNS),
     "ote_": tuple(OTE_FEATURE_COLUMNS),
     "sess_": tuple(SESS_FEATURE_COLUMNS),
+    # W46 (lit-dl-drl DO-NEXT: regime as input, never a hard filter): the HMM regime
+    # group (features/hmm.py + models/hmm.py) — ``hmm_state0..2`` filtered posteriors,
+    # ``hmm_regime`` (argmax), ``hmm_vol_state`` (highest-variance state). Causal rolling
+    # 60d 1h fit (bars < t only); see docs/features.md §11 and
+    # docs/research/w46-hmm-seedbag-2026-12-19.md.
+    "hmm_": tuple(HMM_FEATURE_COLUMNS),
     "dl_": tuple(DL_FEATURE_COLUMNS),
 }
 
@@ -82,10 +89,13 @@ __all__ = [
     "add_news2_features",
     "add_news2_features_to_pool",
     "add_ote_session_features",
+    "add_hmm_features",
     "NEWS_FEATURE_COLUMNS",
     "NEWS2_FEATURE_COLUMNS",
     "OTE_FEATURE_COLUMNS",
     "SESS_FEATURE_COLUMNS",
+    "HMM_FEATURE_COLUMNS",
+    "hmm_feature_columns",
     "DL_FEATURE_COLUMNS",
     "join_dl_sidecar",
     "load_sidecar",
