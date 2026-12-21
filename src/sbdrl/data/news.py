@@ -383,9 +383,15 @@ def load_ff_calendar_raw(path: Path) -> pd.DataFrame:
         rs = s.rolling("365D", min_periods=5).std().shift(1)
         z_vals[pos] = ((s - rm) / rs).to_numpy(dtype="float64")
     ev["surprise_z"] = pd.Series(z_vals, index=ev.index)
+    # a trailing window with zero std (e.g. a year of unchanged Fed rates) gives
+    # +-inf z — replace with NaN so the clipped relative surprise is used instead
+    ev["surprise_z"] = ev["surprise_z"].replace([np.inf, -np.inf], np.nan)
     ev["surprise"] = ev["surprise_z"].where(
         ev["surprise_z"].notna(), ev["surprise_rel"].clip(-3.0, 3.0)
     )
+    # final guard: the surprise column must always be finite or NaN (never inf)
+    ev["surprise"] = ev["surprise"].where(np.isfinite(ev["surprise"]), np.nan)
+    ev["surprise"] = ev["surprise"].clip(-10.0, 10.0)
     ev = ev.sort_index()
     # dedupe on (time, event name): the FF cache can carry a tentative + a confirmed
     # row for the same release; distinct events sharing one minute are kept.

@@ -81,6 +81,9 @@ def _normalize_events2(events: pd.DataFrame | None) -> pd.DataFrame:
     if "fomc_statement" not in ev.columns:
         ev["fomc_statement"] = False
     ev["surprise"] = pd.to_numeric(ev["surprise"], errors="coerce").astype("float64")
+    # guard: non-finite surprise (inf from a degenerate standardization) is treated as
+    # "no surprise" (NaN -> excluded by the has_s mask in add_news2_features)
+    ev["surprise"] = ev["surprise"].where(np.isfinite(ev["surprise"]), np.nan)
     return ev.sort_index()
 
 

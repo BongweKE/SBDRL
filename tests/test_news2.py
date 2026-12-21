@@ -308,3 +308,24 @@ def test_add_news2_features_to_pool_positional_alignment():
 def test_news2_events_parquet_name_constant():
     assert NEWS2_EVENTS_PARQUET == "news2_events.parquet"
     assert "fomc" in EVENT2_TYPES and "cpi" in EVENT2_TYPES
+
+
+def test_zero_std_surprise_window_stays_finite(tmp_path):
+    # a year of unchanged Fed rates -> trailing 1y std of fomc surprises is 0 ->
+    # the z-score would be +-inf; the builder must fall back to the clipped rel surprise
+    rows = ["DateTime,Currency,Impact,Event,Actual,Forecast,Previous,Detail"]
+    for i in range(8):
+        d = f"2024-{(i % 12) + 1:02d}-{(i % 27) + 1:02d}"
+        rows.append(f"{d}T18:30:00+04:30,USD,High Impact Expected,Federal Funds Rate,5.25%,5.25%,5.25%,x")
+    # one surprise at the end (distinct timestamp)
+    rows.append("2024-12-20T18:30:00+04:30,USD,High Impact Expected,Federal Funds Rate,5.00%,5.25%,5.25%,x")
+    ff_csv = tmp_path / "ff.csv"
+    ff_csv.write_text("\n".join(rows) + "\n")
+    ev = build_news2_events(ff_csv, None)
+    s = ev["surprise"].to_numpy(dtype="float64")
+    assert np.isfinite(s).all() or np.isnan(s).all()
+    assert not np.isinf(s).any()
+    # the surprise event itself carries the clipped relative surprise (-0.0476), not inf
+    sur = ev[ev["actual"] != ev["consensus"]]
+    assert len(sur) >= 1
+    assert np.isfinite(sur["surprise"].to_numpy(dtype="float64")).all()

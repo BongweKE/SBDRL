@@ -2328,9 +2328,18 @@ def news2_join(
     missing = [c for c in NEWS2_FEATURE_COLUMNS if c not in out.columns]
     if missing:
         raise SystemExit(f"news2_ columns missing after join: {missing}")
-    sample = out[list(NEWS2_FEATURE_COLUMNS)].to_numpy(dtype="float64")
-    if not np.isfinite(sample).all():
-        raise SystemExit("news2_ columns contain NaN/inf after join — refusing to write")
+    bad = {}
+    for c in NEWS2_FEATURE_COLUMNS:
+        arr = out[c].to_numpy(dtype="float64")
+        nbad = int((~np.isfinite(arr)).sum())
+        if nbad:
+            first = int(np.flatnonzero(~np.isfinite(arr))[0])
+            bad[c] = {"n_nonfinite": nbad, "first_row": first,
+                      "first_ts": str(out.index[first]), "first_sym": str(out.iloc[first]["symbol"])}
+    if bad:
+        raise SystemExit(f"news2_ columns contain NaN/inf after join — refusing to write: {bad}")
+    if not isinstance(pool.index, pd.DatetimeIndex) or str(pool.index.tz) != "UTC":
+        raise SystemExit(f"pool index not UTC DatetimeIndex: {pool.index.dtype} {pool.index.tz}")
     out_name = out_name or pool_features.replace(".parquet", "_news2.parquet")
     out_path = processed / out_name
     out.to_parquet(out_path)
