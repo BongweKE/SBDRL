@@ -1517,3 +1517,64 @@ def test_variant_combo_tp_mode_R_alias_roundtrips():
         assert spec.window in (45, 60)
         assert spec.sl_mode == "sweep_extreme"
         assert spec.tp_mode in (None, "dol_r")  # None = default fixed-R "2R"
+
+
+# W48 (feat/w48-exit): per-run extra compound cells via env SBDRL_EXTRA_COMBOS — the
+# time-stop (vertical barrier) sweep on the W11 champion cell w45_slsweep_tpdol:
+#   w45_v15_slsweep_tpdol / w45_v30_slsweep_tpdol / w45_v45_slsweep_tpdol = (window 45,
+#   vertical {15,30,45}, sl sweep_extreme, tp dol) and w45_v45_slsweep (tp stays default 2R).
+# Emitted by labels._variant_specs only when every overridden axis' lever is on (window +
+# vertical + barrier here); parsed by labels.extra_combos_from_env with short aliases
+# w/v/sl/tp. With the env unset the matrix is byte-unchanged (ALL_VARIANT_KEYS).
+W48_EXIT_COMBO_KEYS = {
+    "w45_v15_slsweep_tpdol",
+    "w45_v30_slsweep_tpdol",
+    "w45_v45_slsweep_tpdol",
+    "w45_v45_slsweep",
+}
+W48_EXIT_COMBOS_ENV = (
+    "w=45,v=15,sl=sweep_extreme,tp=dol;"
+    "w=45,v=30,sl=sweep_extreme,tp=dol;"
+    "window=45,vertical_bars=45,sl_mode=sweep_extreme,tp_mode=dol;"
+    "w=45,v=45,sl=sweep_extreme"
+)
+
+
+def test_w48_extra_combos_env_roundtrip_and_matrix_cells(monkeypatch):
+    from sbdrl.labels import _variant_specs, extra_combos_from_env
+
+    cfg = Config()
+    monkeypatch.setenv("SBDRL_EXTRA_COMBOS", W48_EXIT_COMBOS_ENV)
+    # parsing: aliases and full field names both work, in order
+    combos = extra_combos_from_env()
+    assert combos == (
+        VariantCombo(window=45, vertical_bars=15, sl_mode="sweep_extreme", tp_mode="dol"),
+        VariantCombo(window=45, vertical_bars=30, sl_mode="sweep_extreme", tp_mode="dol"),
+        VariantCombo(window=45, vertical_bars=45, sl_mode="sweep_extreme", tp_mode="dol"),
+        VariantCombo(window=45, vertical_bars=45, sl_mode="sweep_extreme"),
+    )
+    # suffixes encode/decode round-trip and land in the matrix when the levers are on
+    specs = _variant_specs(_variants_cfg(), 30)
+    assert W48_EXIT_COMBO_KEYS <= set(specs)
+    assert ALL_VARIANT_KEYS <= set(specs)
+    for suf in W48_EXIT_COMBO_KEYS:
+        spec = variant_spec(suf, cfg, 30)
+        assert suffix_for_spec(spec, cfg, 30) == suf
+        assert spec.window == 45 and spec.sl_mode == "sweep_extreme"
+    assert variant_spec("w45_v45_slsweep_tpdol", cfg, 30).vertical_bars == 45
+    assert variant_spec("w45_v45_slsweep_tpdol", cfg, 30).tp_mode == "dol"
+    assert variant_spec("w45_v45_slsweep", cfg, 30).tp_mode is None  # default 2R
+    # levers off (default Config) -> env cells are NOT emitted (default run byte-compatible)
+    specs_off = _variant_specs(Config(), 30)
+    assert set(specs_off) == {""}
+    # a malformed cell raises loudly instead of silently dropping out
+    monkeypatch.setenv("SBDRL_EXTRA_COMBOS", "bogus=1")
+    with pytest.raises(ValueError):
+        extra_combos_from_env()
+    monkeypatch.setenv("SBDRL_EXTRA_COMBOS", "w=abc")
+    with pytest.raises(ValueError):
+        extra_combos_from_env()
+    # env unset -> empty tuple, matrix unchanged
+    monkeypatch.delenv("SBDRL_EXTRA_COMBOS")
+    assert extra_combos_from_env() == ()
+    assert set(_variant_specs(_variants_cfg(), 30)) == ALL_VARIANT_KEYS

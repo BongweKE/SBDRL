@@ -94,14 +94,22 @@ the W40 sweep base. With all levers off (default) nothing changes and
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, replace
+from dataclasses import fields as _dc_fields
 from datetime import time as _dt_time
 
 import numpy as np
 import pandas as pd
 
-from sbdrl.config import BarrierConfig, Config, ConfluenceConfig, VariantsConfig
+from sbdrl.config import (
+    BarrierConfig,
+    Config,
+    ConfluenceConfig,
+    VariantCombo,
+    VariantsConfig,
+)
 
 __all__ = [
     "EXIT_CAP_NY_DEFAULT",
@@ -984,6 +992,54 @@ def _combo_axis_families(combo, cfg: Config, base_window: int) -> set[str]:
     return fams
 
 
+# W48 (feat/w48-exit): per-run extra compound cells via env ``SBDRL_EXTRA_COMBOS`` — lets a
+# Modal features/labels run emit cells not listed in ``VariantsConfig.extra_combos`` without
+# a code change (e.g. the time-stop sweep ``w45_v{15,30,45}_slsweep_tpdol``). Format:
+# ``;``-separated combos, each a comma-separated ``key=value`` list over ``VariantCombo``
+# fields; short aliases ``w``=window, ``v``=vertical_bars, ``sl``=sl_mode, ``tp``=tp_mode.
+# Example: ``w=45,v=45,sl=sweep_extreme,tp=dol`` -> suffix ``w45_v45_slsweep_tpdol``
+# (base window 30, default vertical 60). The same axis-lever gating as config
+# ``extra_combos`` applies in ``_variant_specs``.
+_EXTRA_COMBO_ALIASES = {"w": "window", "v": "vertical_bars", "sl": "sl_mode", "tp": "tp_mode"}
+_EXTRA_COMBO_INT_KEYS = {"window", "vertical_bars", "min_separation"}
+_EXTRA_COMBO_FLOAT_KEYS = {"tp_r", "min_dol_r", "min_dol_range_pts"}
+
+
+def extra_combos_from_env() -> tuple[VariantCombo, ...]:
+    """Parse ``SBDRL_EXTRA_COMBOS`` into :class:`VariantCombo` cells (empty tuple when unset).
+
+    Raises ``ValueError`` on an unknown key or a bad value — a malformed cell must never
+    silently drop out of the variant matrix.
+    """
+    raw = os.environ.get("SBDRL_EXTRA_COMBOS", "").strip()
+    if not raw:
+        return ()
+    valid = {f.name for f in _dc_fields(VariantCombo)}
+    combos: list[VariantCombo] = []
+    for part in raw.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        kwargs: dict = {}
+        for kv in part.split(","):
+            key, sep, val = kv.partition("=")
+            key = _EXTRA_COMBO_ALIASES.get(key.strip(), key.strip())
+            val = val.strip()
+            if not sep or key not in valid:
+                raise ValueError(f"SBDRL_EXTRA_COMBOS: bad key=value {kv!r} in cell {part!r}")
+            try:
+                if key in _EXTRA_COMBO_INT_KEYS:
+                    kwargs[key] = int(val)
+                elif key in _EXTRA_COMBO_FLOAT_KEYS:
+                    kwargs[key] = float(val)
+                else:
+                    kwargs[key] = val
+            except ValueError as e:
+                raise ValueError(f"SBDRL_EXTRA_COMBOS: bad value in {kv!r} (cell {part!r})") from e
+        combos.append(VariantCombo(**kwargs))
+    return tuple(combos)
+
+
 def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
     """The full variant matrix for one features run: ``{suffix: VariantSpec}``.
 
@@ -1108,7 +1164,8 @@ def _variant_specs(cfg: Config, base_window: int) -> dict[str, VariantSpec]:
                         dol_range_pool=pool,
                     )
                 )
-    for combo in v.extra_combos:  # arbitrary compound cells (W11: window x barrier + sep5)
+    # arbitrary compound cells (W11: window x barrier + sep5) + W48 per-run env cells
+    for combo in (*v.extra_combos, *extra_combos_from_env()):
         fams = _combo_axis_families(combo, cfg, base_window)
         if any(not getattr(v, _COMBO_AXIS_FLAG[f]) for f in fams):
             continue  # combo overrides an axis whose lever is off in this run
