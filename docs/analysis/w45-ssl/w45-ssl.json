@@ -1,0 +1,84 @@
+{
+  "date": "2026-12-21",
+  "branch": "feat/w45-ssl",
+  "pr": 109,
+  "sha": "41f754e",
+  "design_doc": "docs/research/w45-ssl-2026-12-19.md",
+  "ssl_pretrain": {
+    "tag": "w45",
+    "checkpoint": "/models/ssl-w45/encoder.pt (sbdrl-models volume)",
+    "loss_curve_file": "/runs/ssl_pretrain_w45.json",
+    "epochs": 30,
+    "loss_first": 0.9289210897006642,
+    "loss_last": 0.8608545958141884,
+    "loss_mean_last3": 0.8612311025289774,
+    "n_bars": {"ES": 3645280, "NQ": 3622049, "NAS100USD": 575656, "GC": 371350, "SI": 361357},
+    "config": {"window": 256, "patch": 16, "mask_ratio": 0.4, "d_model": 64, "n_layers": 4, "n_heads": 4, "batch_size": 512, "lr": 0.001, "stride": 16, "seed": 42},
+    "dataset_revision": "syncster-data/historical-market-data@eff0dac55d843b3b83caec819efa213021a3e3e5",
+    "gpu": "L40S",
+    "exit": 0
+  },
+  "ssl_embed": {
+    "sidecar": "/data/processed/dl_emb_w45.parquet",
+    "n_rows": 8575692,
+    "finite_all": true,
+    "sec": 337.6,
+    "exit": 0
+  },
+  "ssl_join": {
+    "out_features": "features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2_dlv3.parquet",
+    "n_rows": 8575692,
+    "n_cols_in": 238,
+    "n_cols_out": 302,
+    "dl_finite_all": true,
+    "dl_nan": 0,
+    "pre_existing_cols_identical": true,
+    "exit": 0
+  },
+  "arms": {
+    "base_flags": "--symbol POOL --dataset syncster-data/historical-market-data --gpu L40S --train-days 365 --step-days 15 --val-folds 8 --min-train-events 30 --alpha-margin 0.12 --min-act-rate 0.20 --cal-method shrink --cal-mondrian; labels labels_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet (2531 events); eval --matrix-size 95 --symbol POOL; gates v2+v4 --exclude-killzones SB_London --oos <oos.parquet> (N=95)",
+    "X1_news_only_plus_dl": {
+      "run_id": "pool-w45-x1-dl-41f754e-20261221-150311",
+      "features_file": "features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2_dlv3.parquet",
+      "extra_drop_cols": ["htf_", "ote_", "sess_"],
+      "n_features": 191, "v2": "16/21", "v4": "16/20 (+1 INSUFFICIENT)",
+      "n_trades": 266, "am_pm": [251, 15],
+      "pooled_expR": 0.20641688910232986, "pooled_ci_lo": -0.08310300063390398,
+      "AM_expR": 0.2619971105939128, "AM_ci_lo": -0.04900158954865321,
+      "PM_expR": -0.7236254838568238, "PM_ci_lo": -1.0178461945902177,
+      "pr_auc": 0.6281, "pr_auc_ci": [0.5868097471721757, 0.6718722903953712],
+      "pbo": 0.083, "dsr": 0.9424951854661101, "ece": 0.042000554964841126, "breakeven_R": 2.6334565444173363
+    },
+    "X2_control_news_only_no_dl": {
+      "run_id": "pool-w45-x2-ctrl-41f754e-20261221-151040",
+      "extra_drop_cols": ["htf_", "ote_", "sess_", "dl_"],
+      "n_features": 127, "v2": "18/21", "v4": "19/20 (+1 INSUFFICIENT)",
+      "n_trades": 287, "am_pm": [254, 33],
+      "pooled_expR": 0.27466322072124083, "pooled_ci_lo": 0.003887433025840353,
+      "AM_expR": 0.3164425855476318, "AM_ci_lo": 0.038473676509736654,
+      "PM_expR": -0.046911284306132575, "PM_ci_lo": -0.6744895877458603,
+      "pr_auc": 0.6604, "pr_auc_ci": [0.6194909826909369, 0.6997869159002266],
+      "pbo": 0.008, "dsr": 0.9997346751930688, "ece": 0.04395321401476644, "breakeven_R": 3.5046312997858045
+    },
+    "X3_full_plus_dl": {
+      "run_id": "pool-w45-x3-full-41f754e-20261221-151801",
+      "extra_drop_cols": [],
+      "n_features": 255, "v2": "16/21", "v4": "16/20 (+1 INSUFFICIENT)",
+      "n_trades": 295, "am_pm": [278, 17],
+      "pooled_expR": 0.1901830874060278, "pooled_ci_lo": -0.0453600262909361,
+      "AM_expR": 0.2015204211461397, "AM_ci_lo": -0.04234950329788713,
+      "PM_expR": 0.0047843356559632766, "PM_ci_lo": -0.5541740591852715,
+      "pr_auc": 0.698, "pr_auc_ci": [0.6591196241527917, 0.7359165300177026],
+      "pbo": 0.004, "dsr": 0.9999976036908712, "ece": 0.04094952879845565, "breakeven_R": 2.6161717617054534
+    },
+    "champion_ref_W37": {
+      "run_id": "pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115",
+      "n_features": 108, "v2": "18/21", "v4": "19/20 (+1 INSUFFICIENT)",
+      "n_trades": 277, "am_pm": [247, 30],
+      "pooled_expR": 0.278, "pooled_ci_lo": 0.012,
+      "AM_expR": 0.304, "AM_ci_lo": 0.014, "PM_expR": 0.069, "PM_ci_lo": -0.612,
+      "pr_auc_ci_lo": 0.619, "pbo": 0.009, "dsr": 0.9998, "ece": 0.0487, "breakeven_R": 3.48
+    }
+  },
+  "verdict": "dl_ does NOT lift pooled ci_lo or PR-AUC ci_lo over the news-only control (X1 vs X2: -0.083 vs +0.004 pooled ci_lo; 0.587 vs 0.619 PR-AUC ci_lo; 266 vs 287 n; PBO 0.083 vs 0.008). NOT a promotion candidate; champion unchanged. dl_ stays registered+ablatable (kill rule: redundant with engineered features at n=2531, consistent with lit review section 1.0)."
+}
