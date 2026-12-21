@@ -61,7 +61,7 @@ cost_model_pool[symbol][killzone]):
 
 W45 (lit-dl-drl DO-NEXT #2, docs/research/w45-ssl-2026-12-19.md) — self-supervised masked-
 patch pretraining + frozen-encoder dl_ embeddings as a new ablatable feature group:
-      modal run modal_app/app.py --job ssl-pretrain --gpu L40S --ssl-tag w45 [--push]
+      modal run modal_app/app.py --job ssl-pretrain --gpu L40S --ssl-tag w45 [--push]   # dataset: --ssl-dataset (default syncster)
       modal run modal_app/app.py --job ssl-embed --gpu L40S --ssl-tag w45
       modal run modal_app/app.py --job ssl-join \
           --join-pool features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet
@@ -1956,6 +1956,7 @@ def main(
     force: bool = False,  # W40: --job ingest-news --force rebuilds the processed news parquets
     # W45 SSL jobs (lit-dl-drl DO-NEXT #2; all lowercase — modal CLI lowercases params)
     ssl_tag: str = SSL_DEFAULT_TAG,  # --ssl-tag w45: checkpoint tag for ssl-pretrain/ssl-embed
+    ssl_dataset: str = SYNCSTER_HF_REPO,  # --ssl-dataset: HF dataset for the ssl jobs (default: syncster futures)
     ssl_symbols: str = "",  # --ssl-symbols ES,NQ,... (empty -> SSL_DEFAULT_SYMBOLS, the 5sym pool)
     ssl_epochs: int = 10,  # --ssl-epochs pretrain epochs
     ssl_window: int = 256,  # --ssl-window embedding window bars
@@ -2124,7 +2125,7 @@ def main(
         print(
             ssl_pretrain.with_options(**opts).remote(
                 symbols=ssl_symbols or SSL_DEFAULT_SYMBOLS,
-                dataset=dataset,
+                dataset=ssl_dataset,
                 revision=revision or None,
                 tag=ssl_tag,
                 gpu=gpu,
@@ -2152,7 +2153,7 @@ def main(
         print(
             ssl_embed.with_options(gpu=GPU_CHOICES[gpu], timeout=SSL_EMBED_TIMEOUT_S).remote(
                 symbols=ssl_symbols or SSL_DEFAULT_SYMBOLS,
-                dataset=dataset,
+                dataset=ssl_dataset,
                 revision=revision or None,
                 tag=ssl_tag,
                 gpu=gpu,

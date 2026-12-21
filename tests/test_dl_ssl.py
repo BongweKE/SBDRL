@@ -353,7 +353,8 @@ def test_modal_cli_ssl_jobs_passthrough():
     head = main_block[: main_block.index("):\n")]
     main_params = set(re.findall(r"^    (\w+):", head, flags=re.M))
     for flag in ("ssl_tag", "ssl_symbols", "ssl_epochs", "ssl_window", "ssl_stride",
-                 "ssl_batch", "ssl_timeout_s", "ssl_events_only", "dl_sidecar", "join_pool", "out_tag"):
+                 "ssl_batch", "ssl_timeout_s", "ssl_events_only", "dl_sidecar", "join_pool", "out_tag",
+                 "ssl_dataset"):
         assert flag in main_params, f"entrypoint missing --{flag.replace('_', '-')}"
         assert flag == flag.lower()
     # the three jobs are dispatched
@@ -370,6 +371,7 @@ def test_modal_cli_ssl_jobs_passthrough():
     j = src.index("ssl_embed.with_options(")
     blk2 = src[j : j + 1500]
     assert "tag=ssl_tag" in blk2 and "sidecar=dl_sidecar" in blk2 and "events_only=ssl_events_only" in blk2
+    assert "dataset=ssl_dataset" in blk2 and "dataset=ssl_dataset" in blk
     k = src.index("ssl_join.remote(")
     blk3 = src[k : k + 800]
     assert "sidecar=dl_sidecar" in blk3 and "out_tag=out_tag" in blk3 and "pool_features=join_pool" in blk3
