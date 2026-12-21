@@ -349,6 +349,34 @@ All groups are covered by known-answer tests (fib/CE/DoL/prev-session arithmetic
 boundaries), the zero-NaN test, and future-mutation leak tests standalone AND through
 `pipeline.build_features` (`tests/test_ote_features.py`).
 
+## 10. `dl_` group — frozen SSL-encoder embeddings (`features/dl_ssl.py`, W45)
+
+New ablatable group registered in `FEATURE_GROUPS` as `"dl_"` = `dl_emb_0..63` (64 float32
+columns) — ablate train-side with `--extra-drop-cols dl_` (prefix match in
+`train.select_feature_cols`; the X2 control arm). The embeddings come from a **frozen
+self-supervised masked-patch encoder** (`models/ssl.py`, PatchTST-style: 256-bar window →
+16 patches of 16 → d_model 64, 4-layer transformer, pretrained by masked-patch
+reconstruction on the FULL 1m history of the 5 pool symbols — no labels, no lookahead).
+Design: `docs/research/w45-ssl-2026-12-19.md`; results: `docs/analysis/w45-ssl/`.
+
+- **Causality (ADR-0009)**: the embedding at time `t` is the encoder output over the
+  right-aligned window `[t−255, t]` only. Bars `> t` never contribute → future-mutation
+  invariant (test-pinned at the numpy level AND through the real torch encoder in
+  `tests/test_dl_ssl.py`). Windows are instance-normalized per window (RevIN-style), so no
+  full-sample statistics leak across time.
+- **Delivery path (sidecar, not a pool rebuild)**: Modal jobs `ssl-pretrain` (GPU checkpoint →
+  `/models/ssl-<tag>/encoder.pt` + HF) and `ssl-embed` (GPU batched pass over all pool bars →
+  `/data/processed/dl_emb_<tag>.parquet` keyed by `(event_time, symbol)`), then `ssl-join`
+  (CPU glue) left-joins the sidecar onto the existing pool parquet
+  (`features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet` →
+  `..._dlv3.parquet`, 239 → 303 cols) with `validate="one_to_one"`, asserting the
+  pre-existing columns are bit-identical and the `dl_` block is finite on every row
+  (zero-NaN + completeness). Train on the v3 parquet via `--features-file`; the pooled
+  `(event_time, symbol)` alignment in `train.load_event_dataset` is unchanged.
+- **Zero-NaN policy**: channels sanitized (`ohlcv_channels`), embeddings asserted finite at
+  embed time, `load_sidecar` rejects non-finite/duplicate keys, `join_dl_sidecar` raises on
+  NaN or missing keys (`require_complete=True`).
+
 ## Engineering notes
 - Detectors are pure functions of OHLCV, unit-tested with known answers + future-mutation
   leak tests; feature matrix cached to `data/processed/features.parquet`.

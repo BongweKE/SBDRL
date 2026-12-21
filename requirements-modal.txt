@@ -33,3 +33,7 @@ joblib==1.6.0
 duckdb==2.0.1
 # xgboost intentionally omitted (its wheel pulls nvidia-nccl-cu13, 206 MB); LightGBM is primary
 # NOTE: no hf_transfer — HF_HUB_ENABLE_HF_TRANSFER was removed (downloads go through requests)
+
+# --- image-ssl ---   (W45: added on top of image-train for the SSL image — masked-patch
+# PatchTST-style encoder, L40S sm_89; the default PyPI linux wheel is the cu124 build)
+torch==2.6.0

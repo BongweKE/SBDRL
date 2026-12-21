@@ -1,5 +1,6 @@
 """Feature engineering: ICT/SMC detectors, microstructure, temporal, fracdiff, week-5 ICT layer."""
 
+from sbdrl.features.dl_ssl import DL_FEATURE_COLUMNS, join_dl_sidecar, load_sidecar
 from sbdrl.features.htf import add_htf_ref_features
 from sbdrl.features.ict import (
     detect_fvg,
@@ -35,10 +36,15 @@ from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context, add_o
 # flags) and ``sess_`` (previous day / NY / London / Asia session and current-week-open
 # reference distances, ATR-normalized) — see docs/features.md §9 and
 # docs/research/ote-session-features-2026-12-19.md.
+# W45: the frozen-SSL-encoder embedding group (features/dl_ssl.py) — ``dl_`` = dl_emb_0..63,
+# joined from the dl_emb_<tag>.parquet sidecar by the Modal ssl-join glue onto the pool
+# parquet (features_pool_..._dlv3.parquet); ablate with --extra-drop-cols dl_ (X2 control).
+# See docs/features.md §10 and docs/research/w45-ssl-2026-12-19.md.
 FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "news_": tuple(NEWS_FEATURE_COLUMNS),
     "ote_": tuple(OTE_FEATURE_COLUMNS),
     "sess_": tuple(SESS_FEATURE_COLUMNS),
+    "dl_": tuple(DL_FEATURE_COLUMNS),
 }
 
 __all__ = [
@@ -67,5 +73,8 @@ __all__ = [
     "NEWS_FEATURE_COLUMNS",
     "OTE_FEATURE_COLUMNS",
     "SESS_FEATURE_COLUMNS",
+    "DL_FEATURE_COLUMNS",
+    "join_dl_sidecar",
+    "load_sidecar",
     "FEATURE_GROUPS",
 ]

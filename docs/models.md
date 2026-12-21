@@ -192,6 +192,28 @@ string, per-fold `ev_mult` in `folds[]`, and the model bundle ships `act_rule_mo
 `ev_tp_r`/`ev_cost_model`/`ev_payoff_cols` so `advisor.advise_bars` applies the same rule in bar mode.
 Design note: `docs/research/w44-actrule-2026-12-19.md`; results: `docs/analysis/w44/`.
 
+### W45: frozen SSL encoder as a feature group (`dl_`, lit-dl-drl DO-NEXT #2)
+
+The GBM signal is unchanged (ADR-0002); W45 adds a **self-supervised sequence encoder whose
+frozen per-window embeddings enter the GBM as a new ablatable feature group `dl_`**
+(`dl_emb_0..63`, registered in `FEATURE_GROUPS`, dropped with `--extra-drop-cols dl_`).
+`src/sbdrl/models/ssl.py` holds the model: PatchTST-style masked-patch autoencoder (window
+256 bars → 16 patches of 16 bars → patch projection to d_model=64 + CLS → 4-layer pre-norm
+TransformerEncoder → LayerNorm; reconstruction head for pretraining; **embedding = the
+normalized CLS token**). Pretraining is masked-patch reconstruction (40% of patches masked,
+MSE on masked positions only) on the FULL 1m history of the 5 pool symbols (~8.6M bars,
+self-supervised — no labels), per-window instance normalization (RevIN-style, causal).
+Leakage contract: the embedding at `t` uses only the right-aligned window `[t−255, t]` —
+future-mutation invariant (test-pinned). Modal jobs: `ssl-pretrain` (GPU →
+`/models/ssl-<tag>/encoder.pt` + loss curve JSON, optional HF push), `ssl-embed` (GPU →
+sidecar `dl_emb_<tag>.parquet` keyed `(event_time, symbol)`), `ssl-join` (CPU glue →
+`features_pool_..._dlv3.parquet` = pool + `dl_`, zero-NaN asserted). Zero-NaN policy
+enforced at channel construction, embed time, sidecar load, and join. torch is pinned only in
+the Modal SSL image (`requirements-modal.txt` `image-ssl` section); the package imports
+without torch (lazy import) so CI/local CPU are unaffected. Design:
+`docs/research/w45-ssl-2026-12-19.md`; arms + verdict: `docs/analysis/w45-ssl/`;
+tests: `tests/test_dl_ssl.py`.
+
 ## Registry & versioning (ADR-0006)
 - Every run → `runs/<run_id>/{config.json, metrics.json, artifacts/}` (`run_id=<exp>-<git_sha>-<ts>`).
 - Final model = one versioned bundle on **HF Hub** `h0d4r1/sbdrl-models/<name>@vX.Y.Z/` containing:
