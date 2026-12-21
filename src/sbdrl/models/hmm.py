@@ -97,7 +97,10 @@ class GaussianHMM:
         """(T, K) log emission matrix."""
         assert self.means_ is not None and self.vars_ is not None
         return np.stack(
-            [_log_gauss(x, float(self.means_[j]), float(self.vars_[j])) for j in range(self.n_states)],
+            [
+                _log_gauss(x, float(self.means_[j]), float(self.vars_[j]))
+                for j in range(self.n_states)
+            ],
             axis=1,
         )
 
@@ -151,9 +154,12 @@ class GaussianHMM:
         k = self.n_states
         if len(x) < 3 * k:
             # degenerate short window: still produce a valid (uninformative) model
-            self.means_ = np.linspace(float(np.min(x)) if len(x) else 0.0,
-                                      float(np.max(x)) if len(x) else 0.0, k)
-            self.vars_ = np.full(k, max(float(np.var(x)) if len(x) > 1 else self.var_floor, self.var_floor))
+            self.means_ = np.linspace(
+                float(np.min(x)) if len(x) else 0.0, float(np.max(x)) if len(x) else 0.0, k
+            )
+            self.vars_ = np.full(
+                k, max(float(np.var(x)) if len(x) > 1 else self.var_floor, self.var_floor)
+            )
             self.transmat_ = np.full((k, k), 1.0 / k)
             self.startprob_ = np.full(k, 1.0 / k)
             self.loglik_ = float("nan")
@@ -290,8 +296,10 @@ def rolling_hmm_posteriors(
         # one forward-filter step with the ACTIVE params (causal: x up to t only)
         assert model.transmat_ is not None and model.means_ is not None and model.vars_ is not None
         log_b_t = np.array(
-            [_log_gauss(np.array([x_h[t]]), float(model.means_[j]), float(model.vars_[j]))[0]
-             for j in range(k)]
+            [
+                _log_gauss(np.array([x_h[t]]), float(model.means_[j]), float(model.vars_[j]))[0]
+                for j in range(k)
+            ]
         )
         a = (alpha_prev @ model.transmat_) * np.exp(log_b_t)
         s = a.sum()
@@ -310,5 +318,7 @@ def rolling_hmm_posteriors(
     post_df = post_df.shift(1)  # visible only AFTER the 1h bar closes
     out = post_df.reindex(index, method="ffill")
     # zero-NaN fallback for 1m bars before the first completed 1h bar
-    out = out.fillna({f"hmm_state{j}": 1.0 / k for j in range(k)} | {"hmm_regime": 0.0, "hmm_vol_state": 0.0})
+    out = out.fillna(
+        {f"hmm_state{j}": 1.0 / k for j in range(k)} | {"hmm_regime": 0.0, "hmm_vol_state": 0.0}
+    )
     return out[cols]

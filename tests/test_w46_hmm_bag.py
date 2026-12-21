@@ -49,9 +49,7 @@ def _bars_frame(n_days: int = 40, seed: int = 7, start: str = "2024-01-01") -> p
 # ---------------------------------------------------------------------------
 def test_hmm_fit_recovers_regimes_and_probs_sum_to_one():
     rng = np.random.default_rng(3)
-    x = np.concatenate(
-        [rng.normal(0.0, 0.0003, 800), rng.normal(0.0001, 0.002, 800)]
-    )
+    x = np.concatenate([rng.normal(0.0, 0.0003, 800), rng.normal(0.0001, 0.002, 800)])
     m = GaussianHMM(n_states=3, n_iter=40).fit(x)
     assert m.means_.shape == (3,) and m.vars_.shape == (3,)
     # canonical state order: means ascending
@@ -141,9 +139,7 @@ def test_rolling_hmm_pooled_symbols_are_independent():
     mut.loc[mask, "Close"] = mut.loc[mask, "Close"] * (1.0 + rng.normal(0, 0.01, int(mask.sum())))
     out2 = add_hmm_features(mut, **kw)
     bbb = pool["symbol"].to_numpy() == "BBB"
-    np.testing.assert_array_equal(
-        out.to_numpy(dtype=float)[bbb], out2.to_numpy(dtype=float)[bbb]
-    )
+    np.testing.assert_array_equal(out.to_numpy(dtype=float)[bbb], out2.to_numpy(dtype=float)[bbb])
 
 
 def test_feature_groups_hmm_registered_and_prefix_drop():
@@ -287,9 +283,7 @@ def test_seed_bag_default_is_byte_identical(tmp_path):
     p_explicit = _oos_proba(r_explicit, paths)
     assert list(p_default.columns) == list(p_explicit.columns)
     for c in ("proba_raw", "proba_cal", "act", "pos"):
-        np.testing.assert_array_equal(
-            p_default[c].to_numpy(), p_explicit[c].to_numpy(), err_msg=c
-        )
+        np.testing.assert_array_equal(p_default[c].to_numpy(), p_explicit[c].to_numpy(), err_msg=c)
     m1, m2 = r_default["metrics"], r_explicit["metrics"]
     assert m1["oos_classification"] == m2["oos_classification"]
     assert m1["acted_rule"]["n_trades"] == m2["acted_rule"]["n_trades"]
@@ -351,8 +345,9 @@ def test_train_advisor_hmm_regimes_adds_group(tmp_path):
 
 def test_rolling_hmm_posteriors_direct_unit():
     df = _bars_frame(n_days=30)
-    out = rolling_hmm_posteriors(df.index, df["Close"], n_states=2, window_days=10,
-                                 refit_every_days=3, min_history_days=5)
+    out = rolling_hmm_posteriors(
+        df.index, df["Close"], n_states=2, window_days=10, refit_every_days=3, min_history_days=5
+    )
     assert list(out.columns) == list(hmm_feature_columns(2))
     assert np.isfinite(out.to_numpy(dtype=float)).all()
     assert np.allclose(out[["hmm_state0", "hmm_state1"]].sum(axis=1), 1.0)
