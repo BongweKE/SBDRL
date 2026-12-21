@@ -795,6 +795,7 @@ def train(
     revision: str | None = None,
     symbol: str = "SPXUSD",
     alpha_margin: float = 0.05,
+    alpha_kz: str = "",  # W43: per-killzone conformal alpha, e.g. "SB_PM=0.15,SB_AM=0.10"
     min_act_rate: float = 0.10,
     adaptive_conformal: bool = False,
     min_data_in_leaf: int = 10,
@@ -931,6 +932,7 @@ def train(
         min_train_events=min_train_events,
         val_folds=val_folds,
         alpha_margin=alpha_margin,
+        alpha_kz=alpha_kz,  # W43: per-killzone conformal alpha passthrough (validated in train_advisor)
         min_act_rate=min_act_rate,  # W13: act-rate floor passthrough (n_trades>=300 gate)
         adaptive_conformal=adaptive_conformal,
         lgbm_params={"min_data_in_leaf": min_data_in_leaf},
@@ -1483,6 +1485,7 @@ def main(
     val_folds: int = 5,
     matrix_size: int = 1,
     alpha_margin: float = 0.05,
+    alpha_kz: str = "",  # W43: --alpha-kz passthrough, e.g. "SB_PM=0.15,SB_AM=0.10"
     min_act_rate: float = 0.10,
     adaptive_conformal: bool = False,
     min_data_in_leaf: int = 10,
@@ -1591,6 +1594,7 @@ def main(
                 revision=revision,
                 symbol=symbol,
                 alpha_margin=alpha_margin,
+                alpha_kz=alpha_kz,  # W43: --alpha-kz passthrough (per-killzone conformal alpha)
                 min_act_rate=min_act_rate,  # W13: --min-act-rate passthrough
                 adaptive_conformal=adaptive_conformal,
                 min_data_in_leaf=min_data_in_leaf,

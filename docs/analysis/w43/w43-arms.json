@@ -1,0 +1,280 @@
+{
+ "wave": "W43",
+ "date": "2026-12-19",
+ "branch": "feat/w43-perkz-alpha",
+ "sha": "6cce537",
+ "pr": 99,
+ "gate": "v2+v4, --exclude-killzones SB_London --oos recompute, N=95 (--matrix-size 95)",
+ "base_config": "--symbol POOL --dataset syncster-data/historical-market-data --gpu L40S --train-days 365 --step-days 15 --val-folds 8 --min-train-events 30 --alpha-margin 0.12 --min-act-rate 0.20 --cal-method shrink --cal-mondrian; news-only --extra-drop-cols htf_,ote_,sess_",
+ "reference_champion": {
+  "run_id": "pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115",
+  "v2": "18/21",
+  "v4": "19/20",
+  "n": {
+   "AM": 247,
+   "PM": 30
+  },
+  "pooled": [
+   "+0.278",
+   "+0.012"
+  ],
+  "AM": [
+   "+0.304",
+   "+0.014"
+  ],
+  "PM": [
+   "+0.069",
+   "-0.612"
+  ],
+  "ece": 0.0487,
+  "pbo": 0.009,
+  "dsr": 0.9998,
+  "breakeven_R": 3.48,
+  "v4_insufficient": "SB_PM n=30<40"
+ },
+ "arms": {
+  "C1 7sym news-only": {
+   "run_id": "pool-w43-7sym-c1-news-6cce537-20261219-170538",
+   "v2": "15/21",
+   "v4": "15/20checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+   "n_trades_excl_london": 335,
+   "pooled_exp": -0.12918900358031785,
+   "pooled_ci_lo": -0.2884989969485281,
+   "ece": 0.027933415430523887,
+   "pbo": 0.054,
+   "dsr": 0.8979989392938952,
+   "breakeven_R": 0.5554184741036318,
+   "per_kz": {
+    "SB_AM": {
+     "exp": -0.13108567749266495,
+     "ci_lo": -0.2976080535740418,
+     "n": 315,
+     "verdict": "fail"
+    },
+    "SB_PM": {
+     "exp": -0.09931638946085082,
+     "ci_lo": -0.780107208224325,
+     "n": 20,
+     "verdict": "INSUFFICIENT"
+    }
+   },
+   "v4_insufficient": [
+    "20",
+    "40"
+   ],
+   "exp": "pool-w43-7sym-c1-news",
+   "pool": "7sym",
+   "alpha_kz": {},
+   "extra_drop_cols": [
+    "htf_",
+    "ote_",
+    "sess_"
+   ],
+   "n_feats": 129,
+   "n_events": 3107,
+   "tuned": [
+    0.2,
+    0.5
+   ]
+  },
+  "C2 PM=0.15": {
+   "run_id": "pool-w43-5sym-c2-pm15-6cce537-20261219-165843",
+   "v2": "18/21",
+   "v4": "19/20checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+   "n_trades_excl_london": 264,
+   "pooled_exp": 0.31727111529218566,
+   "pooled_ci_lo": 0.03310187232449092,
+   "ece": 0.04395321401476644,
+   "pbo": 0.003,
+   "dsr": 0.9999033003483461,
+   "breakeven_R": 3.8580320221157423,
+   "per_kz": {
+    "SB_AM": {
+     "exp": 0.3164425855476318,
+     "ci_lo": 0.038473676509736654,
+     "n": 254,
+     "verdict": "PASS"
+    },
+    "SB_PM": {
+     "exp": 0.33831577080385306,
+     "ci_lo": -0.944794015235554,
+     "n": 10,
+     "verdict": "INSUFFICIENT"
+    }
+   },
+   "v4_insufficient": [
+    "10",
+    "40"
+   ],
+   "exp": "pool-w43-5sym-c2-pm15",
+   "pool": "5sym",
+   "alpha_kz": {
+    "SB_PM": 0.15
+   },
+   "extra_drop_cols": [
+    "htf_",
+    "ote_",
+    "sess_"
+   ],
+   "n_feats": 127,
+   "n_events": 2531,
+   "tuned": [
+    0.2,
+    0.5
+   ],
+   "alpha_eff": {
+    "SB_PM": 0.03
+   }
+  },
+  "C3 PM=0.12": {
+   "run_id": "pool-w43-5sym-c3-pm12-6cce537-20261219-165844",
+   "v2": "17/21",
+   "v4": "18/20checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+   "n_trades_excl_london": 260,
+   "pooled_exp": 0.33913476193237374,
+   "pooled_ci_lo": 0.05222230929913443,
+   "ece": 0.04395321401476644,
+   "pbo": 0.004,
+   "dsr": 0.9999084072010893,
+   "breakeven_R": 4.051961632154816,
+   "per_kz": {
+    "SB_AM": {
+     "exp": 0.3164425855476318,
+     "ci_lo": 0.038473676509736654,
+     "n": 254,
+     "verdict": "PASS"
+    },
+    "SB_PM": {
+     "exp": 1.299770228886448,
+     "ci_lo": -0.6262563277347547,
+     "n": 6,
+     "verdict": "INSUFFICIENT"
+    }
+   },
+   "v4_insufficient": [
+    "6",
+    "40"
+   ],
+   "exp": "pool-w43-5sym-c3-pm12",
+   "pool": "5sym",
+   "alpha_kz": {
+    "SB_PM": 0.12
+   },
+   "extra_drop_cols": [
+    "htf_",
+    "ote_",
+    "sess_"
+   ],
+   "n_feats": 127,
+   "n_events": 2531,
+   "tuned": [
+    0.2,
+    0.5
+   ],
+   "alpha_eff": {
+    "SB_PM": 0.02
+   }
+  },
+  "C4 PM=0.15,AM=0.08": {
+   "run_id": "pool-w43-5sym-c4-pm15am08-6cce537-20261219-165843",
+   "v2": "15/21",
+   "v4": "15/20checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+   "n_trades_excl_london": 104,
+   "pooled_exp": 0.07910701850238887,
+   "pooled_ci_lo": -0.15135186364885114,
+   "ece": 0.04395321401476644,
+   "pbo": 0.05,
+   "dsr": 0.9602270408635537,
+   "breakeven_R": 1.623244830407311,
+   "per_kz": {
+    "SB_AM": {
+     "exp": 0.05153161932138206,
+     "ci_lo": -0.16863139971952548,
+     "n": 94,
+     "verdict": "fail"
+    },
+    "SB_PM": {
+     "exp": 0.33831577080385306,
+     "ci_lo": -0.944794015235554,
+     "n": 10,
+     "verdict": "INSUFFICIENT"
+    }
+   },
+   "v4_insufficient": [
+    "10",
+    "40"
+   ],
+   "exp": "pool-w43-5sym-c4-pm15am08",
+   "pool": "5sym",
+   "alpha_kz": {
+    "SB_PM": 0.15,
+    "SB_AM": 0.08
+   },
+   "extra_drop_cols": [
+    "htf_",
+    "ote_",
+    "sess_"
+   ],
+   "n_feats": 127,
+   "n_events": 2531,
+   "tuned": [
+    0.2,
+    0.5
+   ],
+   "alpha_eff": {
+    "SB_PM": 0.03,
+    "SB_AM": 0.02
+   }
+  },
+  "C5 pure-SB control": {
+   "run_id": "pool-w43-5sym-c5-puresb-6cce537-20261219-165844",
+   "v2": "14/21",
+   "v4": "14/20checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)",
+   "n_trades_excl_london": 255,
+   "pooled_exp": 0.009251489580428039,
+   "pooled_ci_lo": -0.12897174372043588,
+   "ece": 0.03634077599587141,
+   "pbo": 0.045,
+   "dsr": 0.8800672707990571,
+   "breakeven_R": 1.0726170013487444,
+   "per_kz": {
+    "SB_AM": {
+     "exp": 0.04292468516452678,
+     "ci_lo": -0.10348731534347717,
+     "n": 240,
+     "verdict": "fail"
+    },
+    "SB_PM": {
+     "exp": -0.5295196397651517,
+     "ci_lo": -0.9158131720348651,
+     "n": 15,
+     "verdict": "INSUFFICIENT"
+    }
+   },
+   "v4_insufficient": [
+    "15",
+    "40"
+   ],
+   "exp": "pool-w43-5sym-c5-puresb",
+   "pool": "5sym",
+   "alpha_kz": {},
+   "extra_drop_cols": [
+    "htf_",
+    "ote_",
+    "sess_",
+    "illiq_",
+    "vwap_",
+    "ofi",
+    "vol_pctile_",
+    "signed_vol_",
+    "poc_"
+   ],
+   "n_feats": 119,
+   "n_events": 2531,
+   "tuned": [
+    0.2,
+    0.5
+   ]
+  }
+ }
+}
