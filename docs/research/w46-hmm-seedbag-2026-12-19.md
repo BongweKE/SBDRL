@@ -120,6 +120,23 @@ new architecture), and no eval gate/threshold changed (v2/v4 profiles used as-is
 rule, a MADR ADR is required only for gate changes here; if the council wants the HMM feature
 contract versioned, that is a follow-up `docs/adrs/0018-*.md`.
 
-## 5. Results
+## 5. Results (2026-12-21, PR #111, sha dfe5c8a)
 
-Filled after the Modal arms — see `docs/analysis/w46-hmm/`.
+Full table + raw gate outputs: `docs/analysis/w46-hmm/arms.md` (+ `pool-w46-*/gate-v{2,4}.txt`).
+Arms H1–H4 trained on Modal (L40S, ~8 min each) on the pool v2 parquet, news-only cell,
+gated v2+v4 excl SB_London, N=95:
+
+| arm | v2 / v4 | gate n | pooled ci_lo | PR-AUC ci_lo | ECE | PBO |
+|---|---|---|---|---|---|---|
+| H4 control | FAIL 18/21 / 19/20 (AM PASS) | 287 | **+0.0039** | 0.6195 | 0.0440 | 0.008 |
+| H1 `--hmm-regimes 3` | FAIL 15/21 / 15/20 | 284 | −0.1095 | 0.6240 | 0.0553 FAIL | 0.017 |
+| H2 `--seed-bag 5` | FAIL 16/21 / 16/20 | 294 | −0.0620 | 0.6299 | 0.0451 | 0.012 |
+| H3 both | FAIL 16/21 / 16/20 | 294 | −0.0718 | **0.6359** | 0.0458 | 0.013 |
+
+**Verdict: neither lever lifts the pooled expectancy ci_lo (only the control is > 0) and no
+arm reaches n ≥ 300 or a v4 20/20 (PM INSUFFICIENT n=26–33 in all arms) → neither is a
+promotion candidate; champion unchanged.** Both levers DO lift pooled PR-AUC ci_lo
+(+0.004…+0.016, H3 best) — ranking skill up at fixed n, not converted into traded expectancy
+by the current act rule (matches the audit Q6 caveat: ensembling shrinks p̂ variance, not the
+outcome CI). H1 alone degrades ECE (0.0553 > 0.05). Queued follow-ups: seed-bag B=10,
+alpha_kz ≥ 0.30 (above the alpha_eff floor), both aimed at the n≥300 / PM power wall.
