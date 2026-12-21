@@ -1,0 +1,363 @@
+{
+ "wave": "w46",
+ "date_utc": "2026-12-21",
+ "branch": "feat/w46-alpha",
+ "code_sha": "a5ab2e3232635110b96fc15c0249cba69847d9e6 (origin/main, PR #109 merged; NO code changes \u2014 docs/analysis/w46/ only)",
+ "question": "Does per-kz conformal alpha ABOVE the alpha_eff floor (alpha_kz>=0.30 > grid 0.2 + margin 0.12) ADD acts toward n_trades>=300 (and PM n>=40 out of ADR-0016 INSUFFICIENT) without breaking pooled ci_lo>0 / coverage / v4 20/20? W43 showed overrides BELOW the floor remove acts.",
+ "base": {
+  "features_file": "features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet (239 cols) on sbdrl-data/processed",
+  "labels_file": "labels_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet (2531 events)",
+  "extra_drop_cols": "htf_,ote_,sess_,dl_ (news-only cell, 127 feats; dl_ ablated per W45-ssl X2)",
+  "train_flags": "--dataset syncster-data/historical-market-data --symbol POOL --gpu L40S --train-days 365 --step-days 15 --val-folds 8 --min-train-events 30 --alpha-margin 0.12 --min-act-rate 0.20 --cal-method shrink --cal-mondrian (DEFAULT threshold act rule; alpha-kz inert under ev)",
+  "eval": "--job eval --matrix-size 95 --symbol POOL (P1-P3 on Modal; P4-P6 locally via docs/analysis/w46/scripts/eval_local.py after the Modal workspace spend limit tripped)",
+  "gate": "scripts/eval_gate.py runs/<run_id>-metrics.json --profile v2|v4 --exclude-killzones SB_London --oos runs/<run_id>-oos.parquet (N=95)"
+ },
+ "champion_ref": {
+  "run_id": "pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115",
+  "v2": "18/21",
+  "v4": "19/20 (+1 INS PM n=30<40)",
+  "n": "277 (247/30)",
+  "pooled": "+0.278 (+0.012)",
+  "pm": "+0.069 (-0.612)"
+ },
+ "arms": [
+  {
+   "arm": "P1",
+   "run_id": "pool-w46-p1-am030-a5ab2e3-20261221-162138",
+   "alpha_kz_flag": "SB_AM=0.30",
+   "intent": "AM alpha_kz above the floor",
+   "alpha_kz": {
+    "SB_AM": 0.3
+   },
+   "alpha_eff_per_killzone": {
+    "default": 0.18,
+    "SB_AM": 0.18,
+    "SB_London": 0.18,
+    "SB_PM": 0.18
+   },
+   "tuned_rule": {
+    "alpha": 0.3,
+    "p_thresh": 0.5,
+    "constraints_met": false
+   },
+   "min_act_rate": 0.2,
+   "n_features": 127,
+   "n_events": 2531,
+   "v2": "13/21",
+   "v4": "13/21",
+   "n_trades": 520,
+   "n_am": 435,
+   "n_pm": 85,
+   "pooled_exp": 0.06264891764936556,
+   "pooled_ci_lo": -0.12137320448811975,
+   "am_exp": 0.11661613618353725,
+   "am_ci_lo": -0.07614851554592654,
+   "pm_exp": -0.21353625955492475,
+   "pm_ci_lo": -0.5543976305597305,
+   "pr_auc_ci_lo": 0.6194909826909369,
+   "ece": 0.04395321401476644,
+   "pbo": 0.065,
+   "dsr_N95": 0.9743136850151286,
+   "breakeven_R": 1.5341318974493734,
+   "coverage_oos": 0.7799657534246576,
+   "val_net_R": 476.7535449163472,
+   "v4_pm_verdict": null,
+   "v2_fails": [
+    "[FAIL] expectancy_ci_lower>0 @per-kz cost value=-0.12137320448811975 :: expectancy CI lower -0.12137320448811975 at per-kz realistic cost must be > 0",
+    "[FAIL] per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0) value=0.11661613618353725 :: SB_AM at the realistic per-kz cost: expectancy_R 0.11661613618353725 must be >= 0.05R and CI lower -0.07614851554592654 must be > 0",
+    "[FAIL] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=-0.21353625955492475 :: SB_PM at the realistic per-kz cost: expectancy_R -0.21353625955492475 must be >= 0.05R and CI lower -0.5543976305597305 must be > 0",
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0): 0/2 killzones pass, need >= 2 (>= 2/3 of the 2 present after --exclude-killzones); SB_AM: exp=0.11661613618353725 ci_lo=-0.07614851554592654 fail; SB_PM: exp=-0.21353625955492475 ci_lo=-0.5543976305597305 fail",
+    "[FAIL] conformal_coverage_oos in [0.85,0.95] value=0.7799657534246576 :: OOS conformal coverage 0.7799657534246576 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_AM in [0.85,0.95] value=0.7741644083107497 :: per-killzone OOS coverage SB_AM 0.7741644083107497 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_London in [0.85,0.95] value=0.7883683360258481 :: per-killzone OOS coverage SB_London 0.7883683360258481 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_PM in [0.85,0.95] value=0.7819672131147541 :: per-killzone OOS coverage SB_PM 0.7819672131147541 must be in [0.85, 0.95]"
+   ],
+   "v4_insufficient": [
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0), v4 three-valued (ADR-0016): 0 PASS / 2 FAIL / 0 INSUFFICIENT \u2014 INSUFFICIENT excluded from the ratio: 0/2 = 0.000 of the gating killzones pass, need >= 2 (>= 2/3 of the 2 gating killzones, and >= 1 PASS); SB_AM: exp=0.11661613618353725 ci_lo=-0.07614851554592654 n=435 fail; SB_PM: exp=-0.21353625955492475 ci_lo=-0.5543976305597305 n=85 fail"
+   ]
+  },
+  {
+   "arm": "P2",
+   "run_id": "pool-w46-p2-pm040-a5ab2e3-20261221-162915",
+   "alpha_kz_flag": "SB_PM=0.40",
+   "intent": "PM alpha_kz above the floor",
+   "alpha_kz": {
+    "SB_PM": 0.4
+   },
+   "alpha_eff_per_killzone": {
+    "default": 0.22999999999999998,
+    "SB_AM": 0.22999999999999998,
+    "SB_London": 0.22999999999999998,
+    "SB_PM": 0.28
+   },
+   "tuned_rule": {
+    "alpha": 0.35,
+    "p_thresh": 0.5,
+    "constraints_met": false
+   },
+   "min_act_rate": 0.2,
+   "n_features": 127,
+   "n_events": 2531,
+   "v2": "13/21",
+   "v4": "13/21",
+   "n_trades": 602,
+   "n_am": 514,
+   "n_pm": 88,
+   "pooled_exp": 0.050698344067981696,
+   "pooled_ci_lo": -0.1045279091517778,
+   "am_exp": 0.0752758359473893,
+   "am_ci_lo": -0.09415947137988485,
+   "pm_exp": -0.0928565516821945,
+   "pm_ci_lo": -0.4976446516450659,
+   "pr_auc_ci_lo": 0.6194909826909369,
+   "ece": 0.04395321401476644,
+   "pbo": 0.063,
+   "dsr_N95": 0.9452183333971271,
+   "breakeven_R": 1.4700726733267122,
+   "coverage_oos": 0.71875,
+   "val_net_R": 478.82559795246067,
+   "v4_pm_verdict": null,
+   "v2_fails": [
+    "[FAIL] expectancy_ci_lower>0 @per-kz cost value=-0.1045279091517778 :: expectancy CI lower -0.1045279091517778 at per-kz realistic cost must be > 0",
+    "[FAIL] per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0) value=0.0752758359473893 :: SB_AM at the realistic per-kz cost: expectancy_R 0.0752758359473893 must be >= 0.05R and CI lower -0.09415947137988485 must be > 0",
+    "[FAIL] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=-0.0928565516821945 :: SB_PM at the realistic per-kz cost: expectancy_R -0.0928565516821945 must be >= 0.05R and CI lower -0.4976446516450659 must be > 0",
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0): 0/2 killzones pass, need >= 2 (>= 2/3 of the 2 present after --exclude-killzones); SB_AM: exp=0.0752758359473893 ci_lo=-0.09415947137988485 fail; SB_PM: exp=-0.0928565516821945 ci_lo=-0.4976446516450659 fail",
+    "[FAIL] conformal_coverage_oos in [0.85,0.95] value=0.71875 :: OOS conformal coverage 0.71875 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_AM in [0.85,0.95] value=0.7299006323396567 :: per-killzone OOS coverage SB_AM 0.7299006323396567 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_London in [0.85,0.95] value=0.7415185783521809 :: per-killzone OOS coverage SB_London 0.7415185783521809 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_PM in [0.85,0.95] value=0.6754098360655738 :: per-killzone OOS coverage SB_PM 0.6754098360655738 must be in [0.85, 0.95]"
+   ],
+   "v4_insufficient": [
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0), v4 three-valued (ADR-0016): 0 PASS / 2 FAIL / 0 INSUFFICIENT \u2014 INSUFFICIENT excluded from the ratio: 0/2 = 0.000 of the gating killzones pass, need >= 2 (>= 2/3 of the 2 gating killzones, and >= 1 PASS); SB_AM: exp=0.0752758359473893 ci_lo=-0.09415947137988485 n=514 fail; SB_PM: exp=-0.0928565516821945 ci_lo=-0.4976446516450659 n=88 fail"
+   ]
+  },
+  {
+   "arm": "P3",
+   "run_id": "pool-w46-p3-am030pm040-a5ab2e3-20261221-164304",
+   "alpha_kz_flag": "SB_AM=0.30,SB_PM=0.40",
+   "intent": "both above the floor",
+   "alpha_kz": {
+    "SB_AM": 0.3,
+    "SB_PM": 0.4
+   },
+   "alpha_eff_per_killzone": {
+    "default": 0.08000000000000002,
+    "SB_AM": 0.18,
+    "SB_London": 0.08000000000000002,
+    "SB_PM": 0.28
+   },
+   "tuned_rule": {
+    "alpha": 0.2,
+    "p_thresh": 0.5,
+    "constraints_met": false
+   },
+   "min_act_rate": 0.2,
+   "n_features": 127,
+   "n_events": 2531,
+   "v2": "14/21",
+   "v4": "14/21",
+   "n_trades": 523,
+   "n_am": 435,
+   "n_pm": 88,
+   "pooled_exp": 0.08137025371282136,
+   "pooled_ci_lo": -0.1060055257688088,
+   "am_exp": 0.11661613618353725,
+   "am_ci_lo": -0.07614851554592654,
+   "pm_exp": -0.0928565516821945,
+   "pm_ci_lo": -0.4976446516450659,
+   "pr_auc_ci_lo": 0.6194909826909369,
+   "ece": 0.04395321401476644,
+   "pbo": 0.053,
+   "dsr_N95": 0.968369384930885,
+   "breakeven_R": 1.6947749467923146,
+   "coverage_oos": 0.7778253424657534,
+   "val_net_R": 478.1727495728238,
+   "v4_pm_verdict": null,
+   "v2_fails": [
+    "[FAIL] expectancy_ci_lower>0 @per-kz cost value=-0.1060055257688088 :: expectancy CI lower -0.1060055257688088 at per-kz realistic cost must be > 0",
+    "[FAIL] per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0) value=0.11661613618353725 :: SB_AM at the realistic per-kz cost: expectancy_R 0.11661613618353725 must be >= 0.05R and CI lower -0.07614851554592654 must be > 0",
+    "[FAIL] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=-0.0928565516821945 :: SB_PM at the realistic per-kz cost: expectancy_R -0.0928565516821945 must be >= 0.05R and CI lower -0.4976446516450659 must be > 0",
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0): 0/2 killzones pass, need >= 2 (>= 2/3 of the 2 present after --exclude-killzones); SB_AM: exp=0.11661613618353725 ci_lo=-0.07614851554592654 fail; SB_PM: exp=-0.0928565516821945 ci_lo=-0.4976446516450659 fail",
+    "[FAIL] conformal_coverage_oos in [0.85,0.95] value=0.7778253424657534 :: OOS conformal coverage 0.7778253424657534 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_AM in [0.85,0.95] value=0.7741644083107497 :: per-killzone OOS coverage SB_AM 0.7741644083107497 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_PM in [0.85,0.95] value=0.6754098360655738 :: per-killzone OOS coverage SB_PM 0.6754098360655738 must be in [0.85, 0.95]"
+   ],
+   "v4_insufficient": [
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0), v4 three-valued (ADR-0016): 0 PASS / 2 FAIL / 0 INSUFFICIENT \u2014 INSUFFICIENT excluded from the ratio: 0/2 = 0.000 of the gating killzones pass, need >= 2 (>= 2/3 of the 2 gating killzones, and >= 1 PASS); SB_AM: exp=0.11661613618353725 ci_lo=-0.07614851554592654 n=435 fail; SB_PM: exp=-0.0928565516821945 ci_lo=-0.4976446516450659 n=88 fail"
+   ]
+  },
+  {
+   "arm": "P4",
+   "run_id": "pool-w46-p4-am035pm045-a5ab2e3-20261221-165655",
+   "alpha_kz_flag": "SB_AM=0.35,SB_PM=0.45",
+   "intent": "both higher (alpha_eff 0.23/0.33)",
+   "alpha_kz": {
+    "SB_AM": 0.35,
+    "SB_PM": 0.45
+   },
+   "alpha_eff_per_killzone": {
+    "default": 0.08000000000000002,
+    "SB_AM": 0.22999999999999998,
+    "SB_London": 0.08000000000000002,
+    "SB_PM": 0.33
+   },
+   "tuned_rule": {
+    "alpha": 0.2,
+    "p_thresh": 0.5,
+    "constraints_met": false
+   },
+   "min_act_rate": 0.2,
+   "n_features": 127,
+   "n_events": 2531,
+   "v2": "14/21",
+   "v4": "14/21",
+   "n_trades": 571,
+   "n_am": 514,
+   "n_pm": 57,
+   "pooled_exp": 0.052164206983976696,
+   "pooled_ci_lo": -0.10614262211419398,
+   "am_exp": 0.0752758359473893,
+   "am_ci_lo": -0.09415947137988485,
+   "pm_exp": -0.15624592086153372,
+   "pm_ci_lo": -0.5338766885305463,
+   "pr_auc_ci_lo": 0.6194909826909369,
+   "ece": 0.04395321401476644,
+   "pbo": 0.077,
+   "dsr_N95": 0.9176372969971303,
+   "breakeven_R": 1.5164699060705775,
+   "coverage_oos": 0.7367294520547946,
+   "val_net_R": 502.3913253026944,
+   "v4_pm_verdict": null,
+   "v2_fails": [
+    "[FAIL] expectancy_ci_lower>0 @per-kz cost value=-0.10614262211419398 :: expectancy CI lower -0.10614262211419398 at per-kz realistic cost must be > 0",
+    "[FAIL] per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0) value=0.0752758359473893 :: SB_AM at the realistic per-kz cost: expectancy_R 0.0752758359473893 must be >= 0.05R and CI lower -0.09415947137988485 must be > 0",
+    "[FAIL] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=-0.15624592086153372 :: SB_PM at the realistic per-kz cost: expectancy_R -0.15624592086153372 must be >= 0.05R and CI lower -0.5338766885305463 must be > 0",
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0): 0/2 killzones pass, need >= 2 (>= 2/3 of the 2 present after --exclude-killzones); SB_AM: exp=0.0752758359473893 ci_lo=-0.09415947137988485 fail; SB_PM: exp=-0.15624592086153372 ci_lo=-0.5338766885305463 fail",
+    "[FAIL] conformal_coverage_oos in [0.85,0.95] value=0.7367294520547946 :: OOS conformal coverage 0.7367294520547946 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_AM in [0.85,0.95] value=0.7299006323396567 :: per-killzone OOS coverage SB_AM 0.7299006323396567 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_PM in [0.85,0.95] value=0.5983606557377049 :: per-killzone OOS coverage SB_PM 0.5983606557377049 must be in [0.85, 0.95]"
+   ],
+   "v4_insufficient": [
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0), v4 three-valued (ADR-0016): 0 PASS / 2 FAIL / 0 INSUFFICIENT \u2014 INSUFFICIENT excluded from the ratio: 0/2 = 0.000 of the gating killzones pass, need >= 2 (>= 2/3 of the 2 gating killzones, and >= 1 PASS); SB_AM: exp=0.0752758359473893 ci_lo=-0.09415947137988485 n=514 fail; SB_PM: exp=-0.15624592086153372 ci_lo=-0.5338766885305463 n=57 fail"
+   ]
+  },
+  {
+   "arm": "P5",
+   "run_id": "pool-w46-p5-p3-minact010-a5ab2e3-20261221-170409",
+   "alpha_kz_flag": "SB_AM=0.30,SB_PM=0.40 + --min-act-rate 0.10",
+   "intent": "P3 + relaxed min-act floor (floor-bind test)",
+   "alpha_kz": {
+    "SB_AM": 0.3,
+    "SB_PM": 0.4
+   },
+   "alpha_eff_per_killzone": {
+    "default": 0.08000000000000002,
+    "SB_AM": 0.18,
+    "SB_London": 0.08000000000000002,
+    "SB_PM": 0.28
+   },
+   "tuned_rule": {
+    "alpha": 0.2,
+    "p_thresh": 0.5,
+    "constraints_met": false
+   },
+   "min_act_rate": 0.1,
+   "n_features": 127,
+   "n_events": 2531,
+   "v2": "14/21",
+   "v4": "14/21",
+   "n_trades": 523,
+   "n_am": 435,
+   "n_pm": 88,
+   "pooled_exp": 0.08137025371282136,
+   "pooled_ci_lo": -0.1060055257688088,
+   "am_exp": 0.11661613618353725,
+   "am_ci_lo": -0.07614851554592654,
+   "pm_exp": -0.0928565516821945,
+   "pm_ci_lo": -0.4976446516450659,
+   "pr_auc_ci_lo": 0.6194909826909369,
+   "ece": 0.04395321401476644,
+   "pbo": 0.053,
+   "dsr_N95": 0.968369384930885,
+   "breakeven_R": 1.6947749467923146,
+   "coverage_oos": 0.7778253424657534,
+   "val_net_R": 478.1727495728238,
+   "v4_pm_verdict": null,
+   "v2_fails": [
+    "[FAIL] expectancy_ci_lower>0 @per-kz cost value=-0.1060055257688088 :: expectancy CI lower -0.1060055257688088 at per-kz realistic cost must be > 0",
+    "[FAIL] per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0) value=0.11661613618353725 :: SB_AM at the realistic per-kz cost: expectancy_R 0.11661613618353725 must be >= 0.05R and CI lower -0.07614851554592654 must be > 0",
+    "[FAIL] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=-0.0928565516821945 :: SB_PM at the realistic per-kz cost: expectancy_R -0.0928565516821945 must be >= 0.05R and CI lower -0.4976446516450659 must be > 0",
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0): 0/2 killzones pass, need >= 2 (>= 2/3 of the 2 present after --exclude-killzones); SB_AM: exp=0.11661613618353725 ci_lo=-0.07614851554592654 fail; SB_PM: exp=-0.0928565516821945 ci_lo=-0.4976446516450659 fail",
+    "[FAIL] conformal_coverage_oos in [0.85,0.95] value=0.7778253424657534 :: OOS conformal coverage 0.7778253424657534 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_AM in [0.85,0.95] value=0.7741644083107497 :: per-killzone OOS coverage SB_AM 0.7741644083107497 must be in [0.85, 0.95]",
+    "[FAIL] coverage_per_kz.SB_PM in [0.85,0.95] value=0.6754098360655738 :: per-killzone OOS coverage SB_PM 0.6754098360655738 must be in [0.85, 0.95]"
+   ],
+   "v4_insufficient": [
+    "[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0), v4 three-valued (ADR-0016): 0 PASS / 2 FAIL / 0 INSUFFICIENT \u2014 INSUFFICIENT excluded from the ratio: 0/2 = 0.000 of the gating killzones pass, need >= 2 (>= 2/3 of the 2 gating killzones, and >= 1 PASS); SB_AM: exp=0.11661613618353725 ci_lo=-0.07614851554592654 n=435 fail; SB_PM: exp=-0.0928565516821945 ci_lo=-0.4976446516450659 n=88 fail"
+   ]
+  },
+  {
+   "arm": "P6",
+   "run_id": "pool-w46-p6-ctrl-a5ab2e3-20261221-171124",
+   "alpha_kz_flag": "(none)",
+   "intent": "control: base cell, no alpha-kz, same sha \u2014 reproduction",
+   "alpha_kz": {},
+   "alpha_eff_per_killzone": {
+    "default": 0.08000000000000002,
+    "SB_AM": 0.08000000000000002,
+    "SB_London": 0.08000000000000002,
+    "SB_PM": 0.08000000000000002
+   },
+   "tuned_rule": {
+    "alpha": 0.2,
+    "p_thresh": 0.5,
+    "constraints_met": false
+   },
+   "min_act_rate": 0.2,
+   "n_features": 127,
+   "n_events": 2531,
+   "v2": "18/21",
+   "v4": "19/20",
+   "n_trades": 287,
+   "n_am": 254,
+   "n_pm": 33,
+   "pooled_exp": 0.27466322072124083,
+   "pooled_ci_lo": 0.003887433025840353,
+   "am_exp": 0.3164425855476318,
+   "am_ci_lo": 0.038473676509736654,
+   "pm_exp": -0.046911284306132575,
+   "pm_ci_lo": -0.6744895877458603,
+   "pr_auc_ci_lo": 0.6194909826909369,
+   "ece": 0.04395321401476644,
+   "pbo": 0.008,
+   "dsr_N95": 0.9997346751930688,
+   "breakeven_R": 3.5046312997858045,
+   "coverage_oos": 0.882277397260274,
+   "val_net_R": 331.7125683868023,
+   "v4_pm_verdict": null,
+   "v2_fails": [
+    "[FAIL] n_trades>=300 value=287 :: n_trades 287 at realistic cost must be >= 300",
+    "[FAIL] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=-0.046911284306132575 :: SB_PM at the realistic per-kz cost: expectancy_R -0.046911284306132575 must be >= 0.05R and CI lower -0.6744895877458603 must be > 0",
+    "[FAIL] per_kz_expectancy>=2/3 value=1 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0): 1/2 killzones pass, need >= 2 (>= 2/3 of the 2 present after --exclude-killzones); SB_AM: exp=0.3164425855476318 ci_lo=0.038473676509736654 PASS; SB_PM: exp=-0.046911284306132575 ci_lo=-0.6744895877458603 fail"
+   ],
+   "v4_insufficient": [
+    "[INSUFFICIENT] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=-0.046911284306132575 :: SB_PM at the realistic per-kz cost: expectancy_R -0.046911284306132575 must be >= 0.05R and CI lower -0.6744895877458603 must be > 0; verdict=INSUFFICIENT (n_kz=33 < MIN_N_KZ=40 on the filtered OOS set \u2014 too few trades to gate; reported, NOT gating; ADR-0016)",
+    "[PASS] per_kz_expectancy>=2/3 value=1 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0), v4 three-valued (ADR-0016): 1 PASS / 0 FAIL / 1 INSUFFICIENT \u2014 INSUFFICIENT excluded from the ratio: 1/1 = 1.000 of the gating killzones pass, need >= 1 (>= 2/3 of the 1 gating killzones, and >= 1 PASS); INSUFFICIENT (not gating): SB_PM; SB_AM: exp=0.3164425855476318 ci_lo=0.038473676509736654 n=254 PASS; SB_PM: exp=-0.046911284306132575 ci_lo=-0.6744895877458603 n=33 INSUFFICIENT",
+    "RESULT: FAIL (19/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)"
+   ]
+  }
+ ],
+ "verdict": {
+  "n300_with_ci_lo_pos_v4_20of20": "NO \u2014 P1-P5 all reach n>=300 (520-602) but pooled ci_lo flips NEGATIVE (-0.105..-0.121); P6 keeps ci_lo +0.004 but n=287<300. No arm scores v4 20/20.",
+  "pm_out_of_insufficient": "YES on n: PM n=57-88 (>=40) in all alpha arms, so the v4 PM line flips INSUFFICIENT->FAIL. NO on ci_lo>0: PM expectancy is negative in every arm (-0.047..-0.214, ci_lo -0.50..-0.67).",
+  "mechanism": "Direction CONFIRMED (W43 prediction): alpha_kz above the floor ADDS acts (total 287->520-602, PM 33->57-88). But the marginal acts are low-quality: pooled exp falls +0.275->+0.05..+0.08, ci_lo goes negative, and the narrower sets undercover (OOS coverage 0.60-0.78 vs the 0.85-0.95 band) -> v2 13-14/21. Side finding: a single-kz override (P1/P2) makes the tuner extend the GLOBAL alpha grid (0.30/0.35 up to alpha_grid_extend_max=0.35), raising alpha_eff for ALL killzones (0.18/0.23); P3-P5 keep global 0.2/0.08. P5 = P3 exactly: the min-act floor does NOT bind (constraints_met=False -> fallback max val net R at alpha=0.2,p=0.5 either way).",
+  "promotion_candidate": "NO \u2014 promotion requires v2>=18/21 AND fixing a failing check. Only P6 keeps 18/21 (and fixes nothing: 287<300). All alpha arms drop to 13-14/21. Champion unchanged: pool-w37-5sym-shrink-mon-s15-375a56f-20261218-212115.",
+  "control_reproduction": "P6 on sha a5ab2e3 reproduces the W45-ssl X2 control exactly (v2 18/21, v4 19/20 + PM INSUFFICIENT n=33<40, n=287 (254/33), pooled +0.275 (+0.004), AM +0.316 (+0.038), PM -0.047 (-0.674), PBO 0.008, DSR 0.9997, ECE 0.0440, breakeven 3.50R) \u2014 same-sha reproduction confirmed on the v2 pool with dl_ dropped."
+ },
+ "gotchas": [
+  "modal run client-side DeserializationError ('numpy' not available in .venv-modal) after PR #109: fixed by pip-installing numpy into the CLIENT venv only (.venv-modal) \u2014 no repo/image change; server-side run had completed.",
+  "Modal workspace ciforicraf-ai hit its spend limit after the P3 eval; P4-P6 --job eval ran locally via docs/analysis/w46/scripts/eval_local.py (byte-equivalent replication of modal_app evaluate() on local runs/ dirs).",
+  "modal volume get flattens basenames into cwd \u2014 download per-run into per-run dirs (/tmp/w46-vol/<run_id>/) then assemble runs/<run_id>-{metrics.json,config.json} + runs/<run_id>-oos.parquet.",
+  "run_arms.sh must exit after the 'eval' branch or it re-runs all trains (set -e + unconditional train section)."
+ ]
+}
