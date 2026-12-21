@@ -2126,7 +2126,7 @@ def main(
             ssl_pretrain.with_options(**opts).remote(
                 symbols=ssl_symbols or SSL_DEFAULT_SYMBOLS,
                 dataset=ssl_dataset,
-                revision=revision or None,
+                revision="",  # resolved inside from --ssl-dataset meta
                 tag=ssl_tag,
                 gpu=gpu,
                 window=ssl_window,
@@ -2154,7 +2154,7 @@ def main(
             ssl_embed.with_options(gpu=GPU_CHOICES[gpu], timeout=SSL_EMBED_TIMEOUT_S).remote(
                 symbols=ssl_symbols or SSL_DEFAULT_SYMBOLS,
                 dataset=ssl_dataset,
-                revision=revision or None,
+                revision="",  # resolved inside from --ssl-dataset meta
                 tag=ssl_tag,
                 gpu=gpu,
                 window=ssl_window,
