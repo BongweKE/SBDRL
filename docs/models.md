@@ -192,6 +192,32 @@ string, per-fold `ev_mult` in `folds[]`, and the model bundle ships `act_rule_mo
 `ev_tp_r`/`ev_cost_model`/`ev_payoff_cols` so `advisor.advise_bars` applies the same rule in bar mode.
 Design note: `docs/research/w44-actrule-2026-12-19.md`; results: `docs/analysis/w44/`.
 
+### W48: per-killzone act threshold (`--p-thresh-kz SB_PM=0.70,...`)
+
+`train_advisor(p_thresh_kz=...)` (Modal: `--p-thresh-kz "SB_PM=0.70"`, lowercase entrypoint param)
+adds a **static per-killzone override of the tuned global `p_thresh`** in threshold act-rule mode
+(W47-diag D1b: PM acts with p_cal 0.5–0.7 are significantly negative, −0.64R, ci_lo −0.95, while
+PM ≥ 0.7 is +0.58R). The per-event threshold is
+
+```
+p_thresh_event = p_thresh_kz.get(killzone, p_thresh)
+```
+
+applied at every act-rule site — the `(alpha, p_thresh)` tuning grid (per grid point), the W33
+`mondrian_pthresh` per-group refinement (the static W48 override wins), the pooled-val meta/sizing
+fits, and every OOS fold; `advisor.load_run_advice` / `advise_bars` apply the same rule (bundle key
+`p_thresh_kz`, shipped only when non-empty). The killzone is an **entry-time** label, so the
+override introduces **no lookahead** (test-pinned). Validation lives in
+`sbdrl.models.calibration.parse_p_thresh_kz` (generic `_parse_kz_float_map` shared with W43
+`parse_alpha_kz`): unknown killzone -> `ValueError`; value must be in the **open** interval
+`(0, 1)`; empty -> `{}` = **byte-identical pre-W48 behavior** (scalar `p_thresh` path, test-pinned).
+Inert in `act_rule_mode="ev"` (the EV rule is already per-event). Precedence when composed with
+W33: `p_thresh_kz` (static) > `p_thresh_per_group` (tuned) > global `p_thresh`. This is a
+**model/tuning knob, not a gate change** — `scripts/eval_gate.py` is untouched, so no ADR.
+Recorded per run: `config.json["p_thresh_kz"]`, `metrics.json["tuning"]["p_thresh_kz"]` +
+`metrics.json["acted_rule"]["p_thresh_kz"]`, provenance `p_thresh_kz`, and the model bundle.
+Design note: `docs/research/w48-pmthresh-2026-12-19.md`; results: `docs/analysis/w48/`.
+
 ### W45: frozen SSL encoder as a feature group (`dl_`, lit-dl-drl DO-NEXT #2)
 
 The GBM signal is unchanged (ADR-0002); W45 adds a **self-supervised sequence encoder whose

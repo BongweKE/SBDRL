@@ -145,6 +145,19 @@ W46 (lit-dl-drl DO-NEXT "regime as input, never a hard filter" + pipeline-audit 
   conformal (the calibrator is fit on the bagged raw val proba of the expanding tail;
   Var(mean) = sigma^2*(rho+(1-rho)/B), Breiman 1996 — the sqrt(B) CI lever of audit Q6).
   Recorded in config.json ("seed_bag", "seed_bag_seeds") and metrics.json.
+
+W48 (per-killzone act threshold, ``--p-thresh-kz "SB_PM=0.70"``; W47-diag D1b — PM acts
+below p_cal ~0.7 are significantly negative):
+- **``p_thresh_kz``** (default None -> {} = byte-identical): in threshold act-rule mode
+  an event in killzone g acts iff the conformal set is the singleton {win} AND
+  ``p_cal >= p_thresh_kz.get(g, p_thresh)`` — the per-event threshold is
+  ``p_thresh_kz.get(kz, p_thresh)`` (see :func:`p_thresh_per_event`). Applied at every
+  act-rule site: the tuning grid (per grid point), the W33 per-group refinement
+  (override wins), the pooled-val meta/sizing fits, and the OOS folds; advisor.py
+  applies the same rule. The killzone is an entry-time label -> NO lookahead. Inert in
+  ``act_rule_mode="ev"`` (already per-event). Parsed/validated by
+  :func:`sbdrl.models.calibration.parse_p_thresh_kz`; recorded in config.json
+  ("p_thresh_kz"), metrics.json (tuning + acted_rule), and the model bundle.
 """
 
 from __future__ import annotations
@@ -195,6 +208,7 @@ from sbdrl.models.calibration import (
     fit_calibrator,
     fit_group_calibrators,
     parse_alpha_kz,
+    parse_p_thresh_kz,
     proba3,
     set_coverage,
 )
@@ -368,6 +382,28 @@ def act_rule(sets: np.ndarray, p_cal: np.ndarray, p_thresh: float | np.ndarray) 
     return (sets.sum(axis=1) == 1) & (sets[:, WIN_CLASS_IDX] == 1) & (np.asarray(p_cal) >= p_thresh)
 
 
+def p_thresh_per_event(
+    p_thresh: float, p_thresh_kz: dict[str, float], kz: np.ndarray
+) -> np.ndarray | float:
+    """W48 (per-killzone act threshold): the per-event act threshold is
+    ``p_thresh_kz.get(kz_i, p_thresh)`` — a per-killzone override of the tuned
+    global ``p_thresh`` (e.g. ``p_thresh_kz={"SB_PM": 0.70}`` requires
+    ``p_cal >= 0.70`` in SB_PM, W47-diag D1b: PM acts below p_cal ~0.7 are
+    significantly negative).
+
+    ``p_thresh_kz={}`` (default) returns the SCALAR ``p_thresh`` unchanged, so
+    ``act_rule(sets, p_cal, p_thresh_per_event(...))`` is byte-identical to the
+    pre-W48 call. The killzone is an entry-time label (a column of the event
+    frame), so the override introduces NO lookahead.
+    """
+    if not p_thresh_kz:
+        return float(p_thresh)
+    kz = np.asarray(kz).astype(str)
+    return np.array(
+        [float(p_thresh_kz.get(str(k), float(p_thresh))) for k in kz], dtype=float
+    )
+
+
 # ---------------------------------------------------------------------------
 # W44 EV act rule (pipeline-audit 2026-12-19 Q7 / DO-NEXT #1): mode "ev" —
 # act iff ``p_cal * b_e * mult > (1 - p_cal) + cost_R`` with ``b_e`` the per-event
@@ -518,14 +554,22 @@ def _tuned_act(
     p_cal: np.ndarray,
     b_e: np.ndarray | None = None,
     cost_arr: np.ndarray | None = None,
+    kz: np.ndarray | None = None,
+    p_thresh_kz: dict[str, float] | None = None,
 ) -> np.ndarray:
     """W44: dispatch the tuned act rule — EV mode uses the per-event payoff/cost,
-    threshold mode is the pre-W44 rule verbatim."""
+    threshold mode is the pre-W44 rule verbatim. W48: in threshold mode the
+    per-killzone ``p_thresh_kz`` override applies when ``kz`` is given
+    (``p_thresh_kz.get(kz_i, p_thresh)`` per event); ``p_thresh_kz={}`` ->
+    byte-identical pre-W48 behavior."""
     if tuning.get("act_rule") == "ev":
         if b_e is None or cost_arr is None:
             raise ValueError("ev act rule needs b_e and cost_arr aligned with p_cal")
         return act_rule_ev(p_cal, b_e, cost_arr, float(tuning["ev_mult"]))
-    return act_rule(sets, p_cal, tuning["p_thresh"])
+    th = tuning["p_thresh"]
+    if p_thresh_kz and kz is not None:
+        th = p_thresh_per_event(float(th), p_thresh_kz, kz)
+    return act_rule(sets, p_cal, th)
 
 
 # W39 (lit-review PR #81 top item A — AFML ch.3 meta-labeling act rule v2): the
@@ -807,6 +851,17 @@ def _norm_alpha_kz(alpha_kz: dict | str | None) -> dict[str, float]:
     return parse_alpha_kz(alpha_kz)
 
 
+def _norm_p_thresh_kz(p_thresh_kz: dict | str | None) -> dict[str, float]:
+    """W48: normalize the per-killzone ACT-threshold knob (dict or CLI string).
+
+    ``None``/``""``/``{}`` -> ``{}`` (pre-W48 behavior: every killzone uses the
+    tuned global ``p_thresh``). Unknown killzone keys or thresholds outside
+    ``(0, 1)`` raise ``ValueError`` via
+    :func:`sbdrl.models.calibration.parse_p_thresh_kz` — never silently ignored.
+    """
+    return parse_p_thresh_kz(p_thresh_kz)
+
+
 def tune_act_rule(
     p_cal: np.ndarray,
     y: np.ndarray,
@@ -825,6 +880,7 @@ def tune_act_rule(
     adaptive_conformal: bool = False,  # W11: ACI refinement over the pooled val tail (off by default)
     aci_gamma: float = 0.02,  # W11: ACI step size
     mondrian_pthresh: bool = False,  # W33: per-killzone p_thresh refinement on the pooled val tail
+    p_thresh_kz: dict | str | None = None,  # W48: per-killzone ACT-threshold override
     # W44 (pipeline-audit Q7 DO-NEXT #1): EV act rule — mode "ev" replaces the flat
     # p_thresh grid with the per-event EV inequality act iff p*b_e*mult > (1-p)+cost_R.
     # ``b_e`` / ``cost_arr`` are the per-event entry-time payoff and cost (aligned with
@@ -885,6 +941,13 @@ def tune_act_rule(
     The objective/feasibility (val net R at the per-event cost, act_rate, coverage band)
     are unchanged; the chosen multiplier is recorded as ``ev_mult``. Default
     ``act_rule_mode="threshold"`` is the pre-W44 rule, byte-identical.
+
+    W48 (per-killzone act threshold): ``p_thresh_kz`` (dict or CLI string, e.g.
+    ``"SB_PM=0.70"``) overrides the grid ``p_thresh`` PER KILLZONE at every grid
+    point in threshold mode — the per-event threshold is
+    ``p_thresh_kz.get(group, p_thresh)`` (W47-diag D1b). It is inert in EV mode
+    (the EV rule is already per-event) and defaults to ``{}`` = byte-identical
+    pre-W48 tuning. Recorded in the returned dict as ``p_thresh_kz``.
     """
     p_cal = np.asarray(p_cal, dtype=float)
     y = np.asarray(y)
@@ -898,6 +961,7 @@ def tune_act_rule(
         if len(groups) != n:
             raise ValueError("groups must align with the val tail")
     alpha_kz_map = _norm_alpha_kz(alpha_kz)  # W43: validate (unknown kz / bad alpha -> ValueError)
+    p_thresh_kz_map = _norm_p_thresh_kz(p_thresh_kz)  # W48: validate (unknown kz / bad p -> ValueError)
     m_shift = _margin_scalar(alpha_margin)
     if m_shift < 0:
         raise ValueError(f"alpha_margin must be >= 0, got {alpha_margin!r}")
@@ -957,7 +1021,14 @@ def tune_act_rule(
                     )
                 else:
                     assert p_th is not None
-                    act = act_rule(sets, p_cal, float(p_th))
+                    # W48: per-killzone act-threshold override at every grid point
+                    # (inert when groups is None or p_thresh_kz is empty)
+                    th = (
+                        p_thresh_per_event(float(p_th), p_thresh_kz_map, groups)
+                        if groups is not None
+                        else float(p_th)
+                    )
+                    act = act_rule(sets, p_cal, th)
                     net = float(np.sum(strategy_pnl_R(np.where(act, 1.0, 0.0), ret_R, cost)))
                 n_act = int(act.sum())
                 act_rate = n_act / n if n else 0.0
@@ -1039,7 +1110,9 @@ def tune_act_rule(
                 continue
             best_g, best_net = float(best["p_thresh"]), -np.inf
             for p_th in p_thresh_grid:
-                act_g = act_rule(sets_best[m], p_cal[m], float(p_th))
+                # W48: the static per-kz override wins over the grid value for group g
+                th_g = p_thresh_kz_map.get(str(g), float(p_th))
+                act_g = act_rule(sets_best[m], p_cal[m], th_g)
                 if act_g.sum() == 0 or act_g.mean() < min_act_rate * 0.5:
                     continue
                 net_g = float(np.sum(strategy_pnl_R(np.where(act_g, 1.0, 0.0), ret_R[m], cost)))
@@ -1077,6 +1150,8 @@ def tune_act_rule(
         "alpha_eff_min": float(ALPHA_EFF_MIN),
         # W43 (per-kz alpha): requested per-killzone base-alpha override ({} = pre-W43)
         "alpha_kz": {k: float(v) for k, v in alpha_kz_map.items()},
+        # W48 (per-kz act threshold): requested per-killzone p_thresh override ({} = pre-W48)
+        "p_thresh_kz": {k: float(v) for k, v in p_thresh_kz_map.items()},
         "adaptive_conformal": bool(adaptive_conformal),
         "aci": aci_record,
         "grid": [{k: v for k, v in c.items() if k != "conformal"} for c in candidates],
@@ -1119,6 +1194,15 @@ def train_advisor(
     # Default None -> {} = byte-identical pre-W43 behavior. Recorded in config.json
     # ("alpha_kz") and metrics.json tuning ("alpha_kz", "alpha_eff_per_killzone") + acted_rule.
     alpha_kz: dict | str | None = None,
+    # W48 (per-kz act threshold): {killzone: p_thresh} or CLI string "SB_PM=0.70" — in
+    # threshold act-rule mode an event in killzone g acts iff singleton {win} AND
+    # p_cal >= p_thresh_kz.get(g, p_thresh) (W47-diag D1b: PM acts below p_cal ~0.7 are
+    # significantly negative). Applied at every act-rule site (tuning grid, pooled val,
+    # OOS folds) and in advisor.py; killzone is entry-time -> no lookahead. Inert in
+    # act_rule_mode="ev" (already per-event). Default None -> {} = byte-identical
+    # pre-W48 behavior. Recorded in config.json ("p_thresh_kz"), metrics.json tuning
+    # ("p_thresh_kz") + acted_rule, and the model bundle ("p_thresh_kz" when non-empty).
+    p_thresh_kz: dict | str | None = None,
     adaptive_conformal: bool = False,  # W11: ACI refinement over the pooled val tail (default OFF)
     aci_gamma: float = 0.02,  # W11: ACI step size when adaptive_conformal=True
     lgbm_params: dict[str, Any] | None = None,  # ablation PIN overrides for DEFAULT_LGBM_PARAMS
@@ -1200,6 +1284,8 @@ def train_advisor(
         raise ValueError(f"seed_bag must be in 1..50, got {seed_bag!r}")
     # W43: normalize + validate the per-killzone conformal alpha (unknown kz / bad alpha -> ValueError)
     alpha_kz_map = _norm_alpha_kz(alpha_kz)
+    # W48: normalize + validate the per-killzone act threshold (unknown kz / bad p -> ValueError)
+    p_thresh_kz_map = _norm_p_thresh_kz(p_thresh_kz)
     if embargo_bars is None:
         embargo_bars = cfg.walkforward.embargo_bars  # default = label vertical horizon
     if not alpha_grid:
@@ -1288,6 +1374,8 @@ def train_advisor(
             "alpha_margin": alpha_margin if isinstance(alpha_margin, dict) else float(alpha_margin),
             # W43 (per-kz alpha): requested per-killzone base-alpha override ({} = pre-W43)
             "alpha_kz": {k: float(v) for k, v in alpha_kz_map.items()},
+            # W48 (per-kz act threshold): requested per-killzone p_thresh override ({} = pre-W48)
+            "p_thresh_kz": {k: float(v) for k, v in p_thresh_kz_map.items()},
             "adaptive_conformal": adaptive_conformal,
             "aci_gamma": aci_gamma,
             "alpha_eff_min": ALPHA_EFF_MIN,
@@ -1669,6 +1757,11 @@ def train_advisor(
         if (mondrian and fold_cache)
         else None
     )
+    # W48: killzone per pooled val event (for the per-kz act-threshold override) — built
+    # regardless of mondrian; used ONLY when p_thresh_kz_map is non-empty (else untouched)
+    kz_pool = (
+        np.concatenate([np.asarray(fc["kz_val"]) for fc in fold_cache]) if fold_cache else None
+    )
     if tune_mode == "pooled":
         if not fold_cache:
             raise ValueError("tune_mode='pooled' but no usable WFO fold was built")
@@ -1686,6 +1779,7 @@ def train_advisor(
             min_group_cal=min_group_cal,
             alpha_margin=alpha_margin,  # W11
             alpha_kz=alpha_kz_map,  # W43: per-killzone base-alpha override
+            p_thresh_kz=p_thresh_kz_map,  # W48: per-killzone act-threshold override
             adaptive_conformal=adaptive_conformal,  # W11
             aci_gamma=aci_gamma,  # W11
             mondrian_pthresh=mondrian_pthresh,  # W33
@@ -1730,15 +1824,25 @@ def train_advisor(
             pooled_tuning["conformal"], proba3(p_pool, flat_mass), groups_pool
         )
         ptg_pool = pooled_tuning.get("p_thresh_per_group") or {}
-        if ptg_pool and groups_pool is not None and act_rule_mode != "ev":
+        if (ptg_pool or p_thresh_kz_map) and kz_pool is not None and act_rule_mode != "ev":
+            # W33 + W48 per-killzone thresholds; precedence: the static W48 override
+            # p_thresh_kz wins over the tuned W33 per-group value, which wins over global
             th_pool = np.array(
-                [ptg_pool.get(str(k), float(pooled_tuning["p_thresh"])) for k in groups_pool],
+                [
+                    p_thresh_kz_map.get(
+                        str(k), ptg_pool.get(str(k), float(pooled_tuning["p_thresh"]))
+                    )
+                    for k in kz_pool
+                ],
                 dtype=float,
             )
             act_pool = act_rule(sets_pool, p_pool, th_pool)
         else:
             # W44: dispatch the tuned act rule (ev mode uses b_pool/cost_pool)
-            act_pool = _tuned_act(pooled_tuning, sets_pool, p_pool, b_pool, cost_pool)
+            act_pool = _tuned_act(
+                pooled_tuning, sets_pool, p_pool, b_pool, cost_pool, kz=kz_pool,
+                p_thresh_kz=p_thresh_kz_map,
+            )
         pos_pool = act_pool.astype(float)  # 0/1 act flag (NOT the direction — ret_R is signed)
         y_meta = ((ret_pool * pos_pool) - cost) > 0.0
         kz_meta_pool = (
@@ -1848,6 +1952,7 @@ def train_advisor(
                 min_group_cal=min_group_cal,
                 alpha_margin=alpha_margin,  # W11
                 alpha_kz=alpha_kz_map,  # W43: per-killzone base-alpha override
+                p_thresh_kz=p_thresh_kz_map,  # W48: per-kz act-threshold override (per-fold path)
                 adaptive_conformal=adaptive_conformal,  # W11
                 aci_gamma=aci_gamma,  # W11
                 mondrian_pthresh=mondrian_pthresh,  # W33
@@ -1874,8 +1979,17 @@ def train_advisor(
             if tune_mode == "pooled"
             else (t.get("p_thresh_per_group") or {})
         )
-        if ptg and kz_te is not None and act_rule_mode != "ev":
-            th_arr = np.array([ptg.get(str(k), float(p_th_c)) for k in kz_te], dtype=float)
+        kz_te_all = np.asarray(fc["kz_te"])  # W48: killzone per OOS event (entry-time label)
+        if (ptg or p_thresh_kz_map) and act_rule_mode != "ev":
+            # W33 + W48 per-killzone thresholds on OOS; precedence: static W48
+            # p_thresh_kz override > tuned W33 per-group > global tuned p_thresh
+            th_arr = np.array(
+                [
+                    p_thresh_kz_map.get(str(k), ptg.get(str(k), float(p_th_c)))
+                    for k in kz_te_all
+                ],
+                dtype=float,
+            )
             act = act_rule(sets_te, p_cal_te, th_arr)
         elif act_rule_mode == "ev":
             # W44: THE ev act rule — per-event entry-time payoff b_e and cost, tuned/pinned
@@ -2016,7 +2130,10 @@ def train_advisor(
                 pooled_tuning["conformal"], proba3(p_pool, flat_mass), groups_pool
             )
             # W44: dispatch the tuned act rule (ev mode uses b_pool/cost_pool)
-            act_pool = _tuned_act(pooled_tuning, sets_pool, p_pool, b_pool, cost_pool)
+            act_pool = _tuned_act(
+                pooled_tuning, sets_pool, p_pool, b_pool, cost_pool,
+                kz=kz_pool, p_thresh_kz=p_thresh_kz_map,
+            )
         else:  # per_fold tuning: reference rule on the pooled val tail for the sizing fit
             act_pool = np.asarray(p_pool >= 0.5)
         ret_acted = np.asarray(ret_pool, dtype=float)[act_pool] if len(ret_pool) else np.array([])
@@ -2046,6 +2163,8 @@ def train_advisor(
                         if (act_rule_mode == "ev" and cost_arr_all is not None)
                         else None
                     ),
+                    kz=np.asarray(fc["kz_val"]),  # W48: per-kz act-threshold override
+                    p_thresh_kz=p_thresh_kz_map,
                 )
             else:
                 act_f = np.asarray(fc["p_cal_val"]) >= 0.5
@@ -2216,6 +2335,8 @@ def train_advisor(
                 "alpha_eff_min": pooled_tuning["alpha_eff_min"],
                 # W43 (per-kz alpha): requested per-killzone base-alpha override ({} = pre-W43)
                 "alpha_kz": pooled_tuning.get("alpha_kz", {}),
+                # W48 (per-kz act threshold): requested per-killzone p_thresh override ({} = pre-W48)
+                "p_thresh_kz": pooled_tuning.get("p_thresh_kz", {}),
                 "adaptive_conformal": pooled_tuning["adaptive_conformal"],
                 "aci": pooled_tuning["aci"],
                 # W44: act-rule mode + EV multiplier (threshold mode: "threshold"/None)
@@ -2278,6 +2399,12 @@ def train_advisor(
                     if act_rule_mode == "ev"
                     else "conformal singleton {win} AND p_cal >= p_thresh"
                 )
+            ),
+            # W48: per-killzone act-threshold override actually applied ({} = pre-W48)
+            "p_thresh_kz": (
+                {k: float(v) for k, v in pooled_tuning.get("p_thresh_kz", {}).items()}
+                if pooled_tuning is not None
+                else {}
             ),
             # W44: act-rule mode + EV knobs on the acted-rule record
             "act_rule_mode": act_rule_mode,
@@ -2393,6 +2520,9 @@ def train_advisor(
         "p_thresh_per_group": (pooled_tuning.get("p_thresh_per_group") or {})
         if pooled_tuning
         else {},
+        # W48: per-killzone act-threshold override — only present when non-empty, so a
+        # default ({} ) bundle is key-identical to pre-W48 (same convention as W46 knobs)
+        **({"p_thresh_kz": {k: float(v) for k, v in p_thresh_kz_map.items()}} if p_thresh_kz_map else {}),
         "alpha": float(pooled_tuning["alpha"]) if pooled_tuning else None,
         "flat_mass": float(flat_mass),
         "cal_mondrian": bool(cal_mondrian),

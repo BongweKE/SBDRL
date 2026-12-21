@@ -68,15 +68,17 @@ from sbdrl.models.calibration import (
     CONFORMAL_CLASSES,
     MondrianConformalAdvisor,
     apply_calibrator,
+    parse_p_thresh_kz,
     proba3,
 )
 from sbdrl.models.calibration import predict_set as conformal_predict_set
-from sbdrl.train import (  # W39: meta_gate; W44: ev act rule helpers
+from sbdrl.train import (  # W39: meta_gate; W44: ev act rule helpers; W48: p_thresh_per_event
     WIN_CLASS_IDX,
     act_rule,
     act_rule_ev,
     ev_payoff_R,
     meta_gate,
+    p_thresh_per_event,
 )
 
 # The one act rule's acted singleton is the "win" class (+1) in the conformal matrix.
@@ -197,6 +199,9 @@ def summarize_provenance(metrics: dict, config: dict) -> dict:
         "cum_R": trading.get("cum_R"),
         "tuned_alpha": config.get("tuned_alpha", tuning.get("alpha")),
         "tuned_p_thresh": config.get("tuned_p_thresh", tuning.get("p_thresh")),
+        # W48: per-killzone act-threshold override ({} = pre-W48) — advisor applies
+        # p_thresh_kz.get(killzone, tuned_p_thresh) per event
+        "p_thresh_kz": config.get("p_thresh_kz") or tuning.get("p_thresh_kz") or {},
         "act_rule": metrics.get("act_rule"),
         "gate": gate_verdict(metrics),
         "honest_finding": HONEST_FINDING,
@@ -359,7 +364,9 @@ def load_run_advice(
     p_cal, conformal_set, acted, tier}`` (+ ``size`` when the run was trained with a
     sizing mode — W15-a3/W40 size passthrough). ``acted``/``tier`` re-derive from the stored act
     flags + the run's tuned ``p_thresh`` with the SAME act rule semantics (tier A exactly
-    where the run acted). ``conformal_set`` is exact for acted events ([win]) and a sound
+    where the run acted; W48: per-event ``p_thresh_kz.get(killzone, p_thresh)`` when the
+    run was trained with ``--p-thresh-kz``). ``conformal_set`` is exact for acted events
+    ([win]) and a sound
     superset otherwise (see module docstring). The provenance block carries the run's
     confidence metrics + edge-gate verdict. ``killzone`` (e.g. ``"SB_AM"``) / ``killzones``
     (e.g. ``["SB_AM", "SB_PM"]`` or ``"SB_AM,SB_PM"``) filter rows — W13: for ES runs use
@@ -372,6 +379,10 @@ def load_run_advice(
     if p_thresh is None:
         p_thresh = 0.5
     p_thresh = float(p_thresh)
+    # W48: per-killzone act-threshold override from the run's config/tuning ({} = pre-W48)
+    p_thresh_kz = parse_p_thresh_kz(
+        config.get("p_thresh_kz") or (metrics.get("tuning") or {}).get("p_thresh_kz") or {}
+    )
     flat_mass = float(config.get("flat_mass", 0.0))
     ks = _resolve_killzones(killzone, killzones)
 
@@ -382,7 +393,13 @@ def load_run_advice(
     p_cal = df["proba_cal"].to_numpy(dtype=float)
     p_raw = df["proba_raw"].to_numpy(dtype=float)
     direction = np.where(acted, df["direction"].to_numpy(dtype=float), 0.0).astype(int)
-    tiers = [tier_of(bool(a), float(p), p_thresh) for a, p in zip(acted, p_cal, strict=True)]
+    # W48: per-event threshold p_thresh_kz.get(killzone, p_thresh) (scalar when {})
+    th_ev = p_thresh_per_event(p_thresh, p_thresh_kz, df["killzone"].astype(str).to_numpy())
+    th_list = [th_ev] * len(df) if isinstance(th_ev, float) else list(th_ev)
+    tiers = [
+        tier_of(bool(a), float(p), float(th))
+        for a, p, th in zip(acted, p_cal, th_list, strict=True)
+    ]
     superset = _superset_labels(flat_mass)
     sets = [[WIN_LABEL] if a else list(superset) for a in acted]
 
@@ -411,6 +428,7 @@ def load_run_advice(
     provenance["killzone_filter"] = killzone
     provenance["killzones_filter"] = ks
     provenance["p_thresh"] = p_thresh
+    provenance["p_thresh_kz"] = p_thresh_kz  # W48: per-killzone act-threshold override
     provenance["flat_mass"] = flat_mass
     provenance["n_advice_rows"] = int(len(advice))
     # W40: sizing passthrough record (mode from metrics.json["sizing"] + the size column)
@@ -459,11 +477,14 @@ def advise_bars(
     killzone: str | None = None,
     killzones: list[str] | tuple[str, ...] | str | None = None,
     p_thresh: float | None = None,
+    p_thresh_kz: dict | str | None = None,
     include_outside: bool = False,
 ) -> AdviceSheet:
     """Bar-level historic mode: score killzone bars of a features parquet with a saved
     model bundle (joblib in the models dir) and emit per-bar advice under the SAME act
-    rule (conformal singleton {win} AND ``p_cal >= p_thresh``).
+    rule (conformal singleton {win} AND ``p_cal >= p_thresh``; W48: per-event
+    ``p_thresh_kz.get(killzone, p_thresh)`` when the bundle/arg carries a per-killzone
+    override).
 
     - ``model_path`` bundle keys: ``models`` (list of fold models) + ``feature_cols`` are
       required; ``calibrator``, ``conformal`` (pooled or Mondrian advisor), ``p_thresh`` and
@@ -494,6 +515,11 @@ def advise_bars(
     if p_thresh is None:
         p_thresh = float(bundle.get("p_thresh", 0.5))
     p_thresh = float(p_thresh)
+    # W48: per-killzone act-threshold override — explicit arg wins, else the bundle key
+    # (absent/{} in pre-W48 bundles = byte-identical); validated via parse_p_thresh_kz
+    ptk = parse_p_thresh_kz(
+        p_thresh_kz if p_thresh_kz is not None else (bundle.get("p_thresh_kz") or {})
+    )
 
     kz, in_sb = _bar_killzones(feats)
     ks = _resolve_killzones(killzone, killzones)
@@ -579,8 +605,12 @@ def advise_bars(
                 pd.Series(kz), cmap, default=float(bundle.get("cost", 0.0))
             ).to_numpy()
             act = act_rule_ev(np.nan_to_num(p_cal), b_e, cost_arr, float(ev_mult)) & scored
-        elif ptg:
-            th_arr = np.array([ptg.get(str(k), p_thresh) for k in kz], dtype=float)
+        elif ptg or ptk:
+            # W33 + W48 per-killzone thresholds; precedence: the static W48
+            # p_thresh_kz override wins over the tuned W33 per-group value
+            th_arr = np.array(
+                [ptk.get(str(k), ptg.get(str(k), p_thresh)) for k in kz], dtype=float
+            )
             act = act_rule(sets, np.nan_to_num(p_cal), th_arr) & scored
         else:
             act = act_rule(sets, np.nan_to_num(p_cal), p_thresh) & scored
@@ -602,7 +632,14 @@ def advise_bars(
         mg = meta_gate(meta_model, np.nan_to_num(p_cal), sets.sum(axis=1), cost_b, kz, meta_tau)
         act = act & mg
 
-    tiers = [tier_of(bool(a), float(p), p_thresh) for a, p in zip(act, p_cal, strict=True)]
+    # W48: tier thresholds use the same per-kz override (scalar p_thresh when {} =
+    # byte-identical pre-W48 tiers)
+    th_ev = p_thresh_per_event(p_thresh, ptk, kz) if ptk else p_thresh
+    th_list = [th_ev] * len(feats) if isinstance(th_ev, float) else list(th_ev)
+    tiers = [
+        tier_of(bool(a), float(p), float(th))
+        for a, p, th in zip(act, p_cal, th_list, strict=True)
+    ]
     out_mask = scored | include_outside
     advice = pd.DataFrame(
         {

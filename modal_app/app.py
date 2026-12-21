@@ -76,6 +76,15 @@ seed-bag, docs/research/w46-hmm-seedbag-2026-12-19.md) — train passthrough fla
       # --hmm-regimes K>0: causal hmm_ regime features computed train-side from the
       #   features parquet's Close column (no pool rebuild); --seed-bag B: average the
       #   calibrated probas across B seeds before conformal. Both default off.
+
+W48 (per-killzone act threshold, docs/analysis/w47-diag D1b — PM acts below p_cal ~0.7
+are significantly negative) — train passthrough flag (lowercase — modal CLI lowercases
+params):
+      modal run modal_app/app.py --job train --exp <exp> --gpu L40S --symbol POOL \
+          ... [--p-thresh-kz SB_PM=0.70]
+      # --p-thresh-kz "SB_PM=0.70": in threshold act-rule mode an event in killzone g
+      #   acts iff singleton {win} AND p_cal >= p_thresh_kz.get(g, p_thresh); empty =
+      #   off (byte-identical). Recorded in config.json / metrics.json / model bundle.
 """
 
 from __future__ import annotations
@@ -859,6 +868,7 @@ def train(
     ev_tp_r: str = "",  # W44: payoff cap tp_r for label-variant arms, e.g. "1.5" (empty -> cfg default)
     hmm_regimes: int = 0,  # W46: 0=off | 2..6 — compute the causal hmm_ regime group train-side
     seed_bag: int = 1,  # W46: seed-bag ensemble B (avg calibrated probas across B seeds pre-conformal)
+    p_thresh_kz: str = "",  # W48: per-killzone act threshold, e.g. "SB_PM=0.70" (empty = off)
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -1017,6 +1027,7 @@ def train(
         ev_tp_r=ev_tp_r_f,  # W44: --ev-tp-r passthrough (payoff cap for label variants)
         hmm_regimes=hmm_regimes,  # W46: --hmm-regimes passthrough (causal hmm_ regime group)
         seed_bag=seed_bag,  # W46: --seed-bag passthrough (avg calibrated probas over B seeds)
+        p_thresh_kz=p_thresh_kz,  # W48: --p-thresh-kz passthrough (per-killzone act threshold)
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -2009,6 +2020,7 @@ def main(
     news2_events_file: str = NEWS2_EVENTS_PARQUET,  # processed news2 events parquet name
     hmm_regimes: int = 0,  # W46: --hmm-regimes passthrough to --job train (0=off | 2..6)
     seed_bag: int = 1,  # W46: --seed-bag passthrough to --job train (B seeds, avg cal probas)
+    p_thresh_kz: str = "",  # W48: --p-thresh-kz passthrough to --job train, e.g. "SB_PM=0.70"
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
@@ -2128,6 +2140,7 @@ def main(
                 ev_tp_r=ev_tp_r,  # W44: --ev-tp-r passthrough (string; "" -> cfg default)
                 hmm_regimes=hmm_regimes,  # W46: --hmm-regimes passthrough (hmm_ regime group)
                 seed_bag=seed_bag,  # W46: --seed-bag passthrough (seed-bag ensemble B)
+                p_thresh_kz=p_thresh_kz,  # W48: --p-thresh-kz passthrough (per-kz act threshold)
             )
         )
     elif job == "eval":

@@ -86,6 +86,10 @@ W43 (per-killzone conformal alpha, e.g. ``--alpha-kz SB_PM=0.15``):
 - :func:`parse_alpha_kz` — parses/validates the CLI string into
   ``{killzone: alpha}`` (unknown killzone or alpha outside ``(0, 0.5)`` ->
   ``ValueError``; empty -> ``{}`` = pre-W43 behavior).
+- Both per-killzone CLI knobs share the generic
+  :func:`_parse_kz_float_map` parser; W48 adds :func:`parse_p_thresh_kz`
+  (``--p-thresh-kz "SB_PM=0.70"`` -> ``{"SB_PM": 0.70}``, values in ``(0, 1)``)
+  for the per-killzone ACT-threshold override in the train.py act rule.
 - :class:`MondrianConformalAdvisor` ``alpha_kz`` field — a per-group BASE alpha
   override applied before the W11 margin: ``alpha_eff_g = max(alpha_kz[g] -
   margin_g, ALPHA_EFF_MIN)``. Mondrian validity is per class (Barber et al.
@@ -130,15 +134,22 @@ ALPHA_EFF_MIN: float = 0.02
 ALPHA_KZ_MAX: float = 0.5
 
 
-def parse_alpha_kz(raw: str | dict | None) -> dict[str, float]:
-    """W43: parse ``--alpha-kz "SB_PM=0.15,SB_AM=0.10"`` into ``{"SB_PM": 0.15, ...}``.
+def _parse_kz_float_map(
+    raw: str | dict | None,
+    flag: str,
+    noun: str,
+    lo: float,
+    hi: float,
+    example: str,
+) -> dict[str, float]:
+    """Generic ``--<flag> "KZ=value,..."`` parser shared by the per-killzone knobs
+    (W43 ``--alpha-kz``, W48 ``--p-thresh-kz``).
 
-    Empty/None -> ``{}`` (the default: byte-identical pre-W43 behavior — every
-    group uses the global ``alpha``). Validation: each key must be a known
-    killzone (``sbdrl.labels.KILLZONE_COLS``) and each value a float in the
-    OPEN interval ``(0, ALPHA_KZ_MAX)``; anything else raises ``ValueError``
-    (unknown killzone -> error, never silently ignored). A dict input is
-    validated the same way and returned as ``{str(k): float(v)}``.
+    Empty/None/``{}`` -> ``{}`` (the default: byte-identical pre-knob behavior).
+    Validation: each key must be a known killzone (``sbdrl.labels.KILLZONE_COLS``)
+    and each value a float in the OPEN interval ``(lo, hi)``; anything else raises
+    ``ValueError`` (unknown killzone -> error, never silently ignored). A dict
+    input is validated the same way and returned as ``{str(k): float(v)}``.
     """
     from sbdrl.labels import KILLZONE_COLS
 
@@ -154,8 +165,7 @@ def parse_alpha_kz(raw: str | dict | None) -> dict[str, float]:
                 continue
             if "=" not in part:
                 raise ValueError(
-                    f"bad --alpha-kz item {part!r}: expected '<KILLZONE>=<alpha>' "
-                    f"(e.g. 'SB_PM=0.15,SB_AM=0.10')"
+                    f"bad {flag} item {part!r}: expected '<KILLZONE>=<{noun}>' (e.g. '{example}')"
                 )
             kz, _, val = part.partition("=")
             items.append((kz.strip(), val.strip()))
@@ -163,24 +173,54 @@ def parse_alpha_kz(raw: str | dict | None) -> dict[str, float]:
     elif isinstance(raw, dict):
         raw_dict = {str(k): v for k, v in raw.items()}
     else:
-        raise ValueError(f"--alpha-kz must be a string or dict, got {type(raw).__name__}")
+        raise ValueError(f"{flag} must be a string or dict, got {type(raw).__name__}")
     out: dict[str, float] = {}
     for kz, val in raw_dict.items():
         if kz not in KILLZONE_COLS:
-            raise ValueError(
-                f"unknown killzone {kz!r} in --alpha-kz (known: {list(KILLZONE_COLS)})"
-            )
+            raise ValueError(f"unknown killzone {kz!r} in {flag} (known: {list(KILLZONE_COLS)})")
         try:
             a = float(val)
         except (TypeError, ValueError) as e:
-            raise ValueError(f"bad alpha {val!r} for killzone {kz!r} in --alpha-kz: {e}") from e
-        if not 0.0 < a < ALPHA_KZ_MAX:
+            raise ValueError(f"bad {noun} {val!r} for killzone {kz!r} in {flag}: {e}") from e
+        if not lo < a < hi:
             raise ValueError(
-                f"--alpha-kz alpha for {kz!r} must be in the open interval "
-                f"(0, {ALPHA_KZ_MAX}), got {a}"
+                f"{flag} {noun} for {kz!r} must be in the open interval ({lo}, {hi}), got {a}"
             )
         out[kz] = a
     return out
+
+
+def parse_alpha_kz(raw: str | dict | None) -> dict[str, float]:
+    """W43: parse ``--alpha-kz "SB_PM=0.15,SB_AM=0.10"`` into ``{"SB_PM": 0.15, ...}``.
+
+    Empty/None -> ``{}`` (the default: byte-identical pre-W43 behavior — every
+    group uses the global ``alpha``). Validation: each key must be a known
+    killzone (``sbdrl.labels.KILLZONE_COLS``) and each value a float in the
+    OPEN interval ``(0, ALPHA_KZ_MAX)``; anything else raises ``ValueError``
+    (unknown killzone -> error, never silently ignored). A dict input is
+    validated the same way and returned as ``{str(k): float(v)}``.
+    """
+    return _parse_kz_float_map(
+        raw, "--alpha-kz", "alpha", 0.0, ALPHA_KZ_MAX, "SB_PM=0.15,SB_AM=0.10"
+    )
+
+
+def parse_p_thresh_kz(raw: str | dict | None) -> dict[str, float]:
+    """W48: parse ``--p-thresh-kz "SB_PM=0.70"`` into ``{"SB_PM": 0.70}``.
+
+    Per-killzone ACT-threshold override for the ONE act rule (threshold mode):
+    an event in killzone ``g`` acts iff the conformal set is the singleton
+    ``{win}`` AND ``p_cal >= p_thresh_kz.get(g, p_thresh)`` — the per-event
+    threshold is ``p_thresh_kz.get(kz, p_thresh)``. Empty/None -> ``{}``
+    (the default: byte-identical pre-W48 behavior — every killzone uses the
+    tuned global ``p_thresh``). Validation: each key must be a known killzone
+    (``sbdrl.labels.KILLZONE_COLS``) and each value a float in the OPEN
+    interval ``(0, 1)``; anything else raises ``ValueError``. The killzone is
+    an ENTRY-TIME label, so the override introduces no lookahead.
+    """
+    return _parse_kz_float_map(
+        raw, "--p-thresh-kz", "p_thresh", 0.0, 1.0, "SB_PM=0.70"
+    )
 
 
 def proba3(p_long: np.ndarray, flat_mass: float = 0.0) -> np.ndarray:
