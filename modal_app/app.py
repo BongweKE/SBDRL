@@ -474,6 +474,19 @@ ASHRAQ_NEWS_REPO = "ashraq/financial-news"
 ASHRAQ_NEWS_REVISION = "7fedd76a179cb2b6e1230a0d095c5a290ed4c2f0"
 ASHRAQ_NEWS_FILE = "data/train-00000-of-00001-8ec327f23bbe0948.parquet"
 
+# ---- W46 ingest-news2 pins (extended macro-event calendar; see the job block at EOF) ----
+# Ehsanrs2/Forex_Factory_Calendar (MIT): 83,427 rows 2007-01-01 -> 2025-04-07, intraday
+# times with explicit UTC offsets + actual/forecast/previous + impact.
+FF_NEWS2_REPO = "Ehsanrs2/Forex_Factory_Calendar"
+FF_NEWS2_REVISION = "5cf3d34732b7995b3bc455139495257e64b2e1b4"
+FF_NEWS2_FILE = "forex_factory_cache.csv"
+# XOOMAR/us-economic-release-calendar (US public domain): schedule-only UTC tail
+# 2021 -> 2028-02 (fills 2025-04 -> 2026-10 where the FF snapshot ends; no actuals there).
+XOOMAR_NEWS2_REPO = "XOOMAR/us-economic-release-calendar"
+XOOMAR_NEWS2_REVISION = "7e4ae2088cec74375b082e19d9ab9b4ee324201a"
+XOOMAR_NEWS2_FILE = "us-economic-release-calendar.csv"
+NEWS2_EVENTS_PARQUET = "news2_events.parquet"
+
 
 @app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU, IO-bound (142 MB parquet)
 def ingest_news(
@@ -1967,6 +1980,16 @@ def main(
     dl_sidecar: str = "",  # --dl-sidecar sidecar parquet name (default dl_emb_<tag>.parquet)
     join_pool: str = "",  # --join-pool pool features parquet for --job ssl-join
     out_tag: str = "dlv3",  # --out-tag output suffix for --job ssl-join (v3 pool = v2 + dl_)
+    # W46 news2 jobs (all lowercase — modal CLI lowercases params)
+    ff_dataset: str = FF_NEWS2_REPO,  # --job ingest-news2: FF calendar dataset
+    ff_revision: str = FF_NEWS2_REVISION,  # pinned FF revision
+    ff_file: str = FF_NEWS2_FILE,  # calendar CSV inside the FF repo
+    xoomar_dataset: str = XOOMAR_NEWS2_REPO,  # --job ingest-news2: schedule-tail dataset
+    xoomar_revision: str = XOOMAR_NEWS2_REVISION,
+    xoomar_file: str = XOOMAR_NEWS2_FILE,
+    news2_pool: str = "",  # --job news2-join: pool features parquet to extend (default: 5sym v2)
+    news2_out: str = "",  # --job news2-join: output parquet name (default: <pool>_news2.parquet)
+    news2_events_file: str = NEWS2_EVENTS_PARQUET,  # processed news2 events parquet name
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
@@ -2006,6 +2029,31 @@ def main(
         print(
             ingest_news.remote(
                 dataset, revision, ASHRAQ_NEWS_REPO, ASHRAQ_NEWS_REVISION, ASHRAQ_NEWS_FILE, force
+            )
+        )
+    elif job == "ingest-news2":
+        # W46: extended ForexFactory calendar + XOOMAR schedule tail -> /data/raw +
+        # processed/news2_events.parquet on /data/processed (consumed by --job news2-join
+        # and by build_features via load_cached_news2_events)
+        print(
+            ingest_news2.remote(
+                ff_dataset,
+                ff_revision,
+                ff_file,
+                xoomar_dataset,
+                xoomar_revision,
+                xoomar_file,
+                force,
+            )
+        )
+    elif job == "news2-join":
+        # W46: join the news2_ feature group onto an existing pool features parquet (CPU)
+        print(
+            news2_join.remote(
+                news2_pool
+                or "features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet",
+                news2_out,
+                news2_events_file,
             )
         )
     elif job == "eda":
@@ -2180,6 +2228,132 @@ def main(
     else:
         raise SystemExit(
             f"unknown job {job!r} "
-            "(ingest|ingest-news|eda|features|features-pool|gpu-check|train|eval|ts-eval|ts-bias|"
-            "ts-arms|meta-train|kz-control|gap930|ssl-pretrain|ssl-embed|ssl-join)"
+            "(ingest|ingest-news|ingest-news2|news2-join|eda|features|features-pool|gpu-check|"
+            "train|eval|ts-eval|ts-bias|ts-arms|meta-train|kz-control|gap930|"
+            "ssl-pretrain|ssl-embed|ssl-join)"
         )
+
+
+# ---- ingest-news2 / news2-join job block (W46: extended macro calendar -> news2_ group)
+# Ehsanrs2/Forex_Factory_Calendar (MIT, pinned rev) carries intraday times (explicit UTC
+# offsets) + impact + actual/forecast/previous 2007 -> 2025-04; XOOMAR (US public domain)
+# fills the schedule-only tail to 2028. USD high/medium events only. Downloads land in
+# /data/raw; the UTC processed parquet /data/processed/news2_events.parquet is consumed by
+# --job news2-join and by build_features via sbdrl.data.news.load_cached_news2_events.
+# Run:  modal run modal_app/app.py --job ingest-news2 [--force]
+#       modal run modal_app/app.py --job news2-join [--news2-pool features_pool_..._v2.parquet]
+
+
+@app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU, IO-bound (68 MB CSV)
+def ingest_news2(
+    ff_dataset: str = FF_NEWS2_REPO,
+    ff_revision: str = FF_NEWS2_REVISION,
+    ff_file: str = FF_NEWS2_FILE,
+    xoomar_dataset: str = XOOMAR_NEWS2_REPO,
+    xoomar_revision: str = XOOMAR_NEWS2_REVISION,
+    xoomar_file: str = XOOMAR_NEWS2_FILE,
+    force: bool = False,
+) -> dict:
+    """W46: download the FF calendar CSV + XOOMAR tail CSV to /data/raw and write the UTC
+    processed ``/data/processed/news2_events.parquet`` (index ``event_time_utc``; columns
+    ``event, currency, impact, event_type, fomc_statement, actual, consensus, forecast,
+    previous, surprise_rel, surprise_z, surprise, source``). IDEMPOTENT — an existing
+    non-empty output is kept unless ``force=True``."""
+    import sys
+    from dataclasses import replace
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import DataConfig, Paths
+    from sbdrl.data.news import ingest_news2_files
+
+    paths = replace(
+        Paths(),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+        runs=Path("/runs"),
+        models=Path("/models"),
+    )
+    summary = ingest_news2_files(
+        DataConfig(),
+        paths,
+        ff_dataset=ff_dataset,
+        ff_revision=ff_revision,
+        ff_file=ff_file,
+        xoomar_dataset=xoomar_dataset,
+        xoomar_revision=xoomar_revision,
+        xoomar_file=xoomar_file,
+        force=force,
+    )
+    summary["ff_dataset_revision"] = f"{ff_dataset}@{ff_revision}"
+    summary["xoomar_dataset_revision"] = f"{xoomar_dataset}@{xoomar_revision}"
+    modal.Volume.from_name("sbdrl-data").commit()
+    return summary
+
+
+@app.function(**_common(None, BASE_IMAGE, timeout=1800))  # CPU; pool join, no retrain
+def news2_join(
+    pool_features: str = "features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet",
+    out_name: str = "",
+    events_file: str = NEWS2_EVENTS_PARQUET,
+) -> dict:
+    """W46: join the ``news2_`` feature group onto an existing pool features parquet.
+
+    Reads ``/data/processed/<pool_features>`` + ``/data/processed/<events_file>``, computes
+    the causal news2_ columns per symbol block (positional — the pooled index has duplicate
+    timestamps across symbols), asserts the new columns are present and finite (no NaN),
+    and writes ``/data/processed/<out_name>`` (default ``<pool_features>`` with
+    ``.parquet`` -> ``_news2.parquet``). Train the N1/N2 arms on the joined parquet with
+    ``--features-file <out_name>``; ablate the group with ``--extra-drop-cols news2_``.
+    """
+    import sys
+    from pathlib import Path
+
+    import numpy as np
+    import pandas as pd
+
+    sys.path.insert(0, "/root")
+    from sbdrl.features.news2 import NEWS2_FEATURE_COLUMNS, add_news2_features_to_pool
+
+    processed = Path("/data/processed")
+    pf = processed / pool_features
+    if not pf.exists():
+        raise SystemExit(f"missing {pf} — pass --news2-pool <existing pool parquet>")
+    ev_path = processed / events_file
+    if not ev_path.exists():
+        raise SystemExit(f"missing {ev_path} — run --job ingest-news2 first")
+    pool = pd.read_parquet(pf)
+    events = pd.read_parquet(ev_path)
+    out = add_news2_features_to_pool(pool, events)
+    missing = [c for c in NEWS2_FEATURE_COLUMNS if c not in out.columns]
+    if missing:
+        raise SystemExit(f"news2_ columns missing after join: {missing}")
+    bad = {}
+    for c in NEWS2_FEATURE_COLUMNS:
+        arr = out[c].to_numpy(dtype="float64")
+        nbad = int((~np.isfinite(arr)).sum())
+        if nbad:
+            first = int(np.flatnonzero(~np.isfinite(arr))[0])
+            bad[c] = {"n_nonfinite": nbad, "first_row": first,
+                      "first_ts": str(out.index[first]), "first_sym": str(out.iloc[first]["symbol"])}
+    if bad:
+        raise SystemExit(f"news2_ columns contain NaN/inf after join — refusing to write: {bad}")
+    if not isinstance(pool.index, pd.DatetimeIndex) or str(pool.index.tz) != "UTC":
+        raise SystemExit(f"pool index not UTC DatetimeIndex: {pool.index.dtype} {pool.index.tz}")
+    out_name = out_name or pool_features.replace(".parquet", "_news2.parquet")
+    out_path = processed / out_name
+    out.to_parquet(out_path)
+    summary = {
+        "pool_features": pool_features,
+        "out_features": out_name,
+        "out_path": str(out_path),
+        "rows": int(len(out)),
+        "cols_before": int(pool.shape[1]),
+        "cols_after": int(out.shape[1]),
+        "news2_cols": list(NEWS2_FEATURE_COLUMNS),
+        "news2_finite": True,
+        "events_rows": int(len(events)),
+        "events_span": [str(events.index.min()), str(events.index.max())],
+    }
+    modal.Volume.from_name("sbdrl-data").commit()
+    return summary

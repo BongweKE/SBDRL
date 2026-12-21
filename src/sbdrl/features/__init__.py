@@ -22,6 +22,11 @@ from sbdrl.features.ict_ext import (
 )
 from sbdrl.features.microstructure import add_microstructure_features, session_segments
 from sbdrl.features.news import NEWS_FEATURE_COLUMNS, add_news_features
+from sbdrl.features.news2 import (
+    NEWS2_FEATURE_COLUMNS,
+    add_news2_features,
+    add_news2_features_to_pool,
+)
 from sbdrl.features.ote import (
     OTE_FEATURE_COLUMNS,
     SESS_FEATURE_COLUMNS,
@@ -40,8 +45,13 @@ from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context, add_o
 # joined from the dl_emb_<tag>.parquet sidecar by the Modal ssl-join glue onto the pool
 # parquet (features_pool_..._dlv3.parquet); ablate with --extra-drop-cols dl_ (X2 control).
 # See docs/features.md §10 and docs/research/w45-ssl-2026-12-19.md.
+# W46: the extended ForexFactory calendar group (features/news2.py, data/news.py
+# ingest-news2) — ``news2_`` = schedule + surprise + FOMC features on the intraday-timestamped
+# USD high/medium calendar 2007->2028 (news.csv only covered 08:30 NFP/CPI/PPI 2021-23);
+# ablate with --extra-drop-cols news2_ INDEPENDENTLY of news_ (docs/research/w46-news2-2026-12-19.md).
 FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "news_": tuple(NEWS_FEATURE_COLUMNS),
+    "news2_": tuple(NEWS2_FEATURE_COLUMNS),
     "ote_": tuple(OTE_FEATURE_COLUMNS),
     "sess_": tuple(SESS_FEATURE_COLUMNS),
     "dl_": tuple(DL_FEATURE_COLUMNS),
@@ -69,8 +79,11 @@ __all__ = [
     "add_overnight_features",
     "add_fracdiff_returns",
     "add_news_features",
+    "add_news2_features",
+    "add_news2_features_to_pool",
     "add_ote_session_features",
     "NEWS_FEATURE_COLUMNS",
+    "NEWS2_FEATURE_COLUMNS",
     "OTE_FEATURE_COLUMNS",
     "SESS_FEATURE_COLUMNS",
     "DL_FEATURE_COLUMNS",
