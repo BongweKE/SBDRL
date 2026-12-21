@@ -58,6 +58,16 @@ cost_model_pool[symbol][killzone]):
           --features-file features_pool_w45_slsweep_tpdol.parquet \
           --labels-file labels_pool_w45_slsweep_tpdol.parquet [--step-days 15 ...]
       modal run modal_app/app.py --job eval --run-id <run_id> --matrix-size 69 --symbol POOL
+
+W45 (lit-dl-drl DO-NEXT #2, docs/research/w45-ssl-2026-12-19.md) — self-supervised masked-
+patch pretraining + frozen-encoder dl_ embeddings as a new ablatable feature group:
+      modal run modal_app/app.py --job ssl-pretrain --gpu L40S --ssl-tag w45 [--push]
+      modal run modal_app/app.py --job ssl-embed --gpu L40S --ssl-tag w45
+      modal run modal_app/app.py --job ssl-join \
+          --join-pool features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet
+      # then train arms on the joined pool (features_pool_..._v2_dlv3.parquet), e.g.
+      # X1 news-only+dl_: --extra-drop-cols htf_,ote_,sess_ ; X2 control: + dl_ ;
+      # X3 full+d_l: no drops. Ablate dl_ with --extra-drop-cols dl_.
 """
 
 from __future__ import annotations
@@ -195,6 +205,17 @@ TS_BIAS_TIMEOUT_S = 3600
 # parquet / the cached bars (1800 s cap each, ~$0.065/run at the CPU rate).
 KZ_CONTROL_TIMEOUT_S = 1800
 GAP930_TIMEOUT_S = 1800
+# W45 (lit-dl-drl DO-NEXT #2): ssl-pretrain is the GPU-heavy one-off (masked-patch
+# pretraining on the full 1m history of the pool symbols, ~30-60 min on L40S -> cap 90 min,
+# ~$3.00 max at $1.99/h); ssl-embed (batched frozen-encoder pass over all pool bars) and
+# ssl-join (sidecar -> pool parquet glue, CPU) are capped at 1 h each.
+SSL_PRETRAIN_TIMEOUT_S = 5400
+SSL_EMBED_TIMEOUT_S = 3600
+SSL_JOIN_TIMEOUT_S = 3600
+# Default W45 SSL geometry (docs/research/w45-ssl-2026-12-19.md): window 256 bars, patch 16,
+# mask 40%, d_model 64, 4 layers; pretrain windows strided by one patch (non-overlapping).
+SSL_DEFAULT_SYMBOLS = "ES,NQ,NAS100USD,GC,SI"  # the 5sym pool
+SSL_DEFAULT_TAG = "w45"
 # Commit the checkpoint (models Volume) every N folds inside the fold loop — NOT only at
 # function exit, otherwise a timeout kill loses everything since the last commit
 # (ROUND5 CRITICAL-2). N is configurable via env; default 10.
@@ -239,6 +260,10 @@ def _image(extra_pips: list[str]) -> modal.Image:
 
 BASE_IMAGE = _image([])  # ingest / eda / eval / gpu-check (light, CPU)
 TRAIN_IMAGE = _image(TRAIN_PIPS)  # train — heavy, built on demand
+# W45 (lit-dl-drl DO-NEXT #2): SSL image = train image + torch (requirements-modal.txt
+# "image-ssl" section) for the masked-patch encoder jobs (ssl-pretrain / ssl-embed).
+SSL_PIPS = _REQS.get("image-ssl", [])
+SSL_IMAGE = _image(TRAIN_PIPS + SSL_PIPS)
 
 VOLUMES = {
     "/data": modal.Volume.from_name("sbdrl-data", create_if_missing=True),
@@ -1459,6 +1484,398 @@ def gap930(
     return summary
 
 
+# ---- W45 SSL block (lit-dl-drl DO-NEXT #2, docs/research/w45-ssl-2026-12-19.md) ------
+# Three jobs:
+#   ssl-pretrain  (GPU, SSL_IMAGE) — masked-patch PatchTST-style pretraining on the FULL 1m
+#                 history of the pool symbols (self-supervised, no labels); checkpoint ->
+#                 /models/ssl-<tag>/encoder.pt (+ optional HF push), loss curve ->
+#                 /runs/ssl_pretrain_<tag>.json
+#   ssl-embed     (GPU, SSL_IMAGE) — frozen-encoder embeddings for every bar of the pool
+#                 symbols (right-aligned window [t-255, t]); sidecar ->
+#                 /data/processed/dl_emb_<tag>.parquet keyed by (event_time, symbol)
+#   ssl-join      (CPU, BASE_IMAGE) — features-job glue: join the sidecar onto the existing
+#                 pool parquet -> NEW /data/processed/features_pool_..._<out_tag>.parquet
+#                 (zero-NaN asserted, pre-existing columns bit-identical) + /runs report
+#
+# Run:
+#   modal run modal_app/app.py --job ssl-pretrain --gpu L40S --ssl-tag w45 [--push]
+#   modal run modal_app/app.py --job ssl-embed --gpu L40S --ssl-tag w45
+#   modal run modal_app/app.py --job ssl-join --join-pool features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet
+#   modal run modal_app/app.py --job train --exp pool-w45-x1-dl --gpu L40S --symbol POOL \
+#       --dataset syncster-data/historical-market-data \
+#       --features-file features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2_dlv3.parquet \
+#       --labels-file labels_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet ...
+
+
+def _ssl_load_frames(symbols: list[str], dataset: str, revision: str, paths) -> dict:
+    """Load the cached full-history 1m OHLCV frames per symbol (ingest on cache miss)."""
+    import sys
+    from dataclasses import replace
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import DataConfig
+    from sbdrl.data.loaders import ingest_symbol, load_cached
+
+    meta = _dataset_meta(dataset, "")
+    years = tuple(meta.get("years", (2016, 2026)))
+    frames: dict = {}
+    for sym in symbols:
+        df = load_cached(sym, years, paths)
+        if df is None:
+            print(f"[ssl] no cache for {sym} — ingesting {dataset}@{revision}")
+            cfg = replace(
+                DataConfig(),
+                hf_base_url=_hf_base(dataset, revision),
+                symbol=sym,
+                years=years,
+                source_format=meta["format"],
+                source_file=meta.get("symbols", {}).get(sym, ""),
+            )
+            df = ingest_symbol(cfg, paths, years=years)
+            modal.Volume.from_name("sbdrl-data").commit()
+        print(f"[ssl] {sym}: {len(df):,} bars ({df.index[0]} .. {df.index[-1]})")
+        frames[sym] = df
+    return frames
+
+
+@app.function(**_common(None, SSL_IMAGE, timeout=SSL_PRETRAIN_TIMEOUT_S))
+def ssl_pretrain(
+    symbols: str = SSL_DEFAULT_SYMBOLS,
+    dataset: str = SYNCSTER_HF_REPO,
+    revision: str | None = None,
+    tag: str = SSL_DEFAULT_TAG,
+    gpu: str = "L40S",
+    window: int = 256,
+    patch: int = 16,
+    mask_ratio: float = 0.4,
+    d_model: int = 64,
+    n_layers: int = 4,
+    n_heads: int = 4,
+    epochs: int = 10,
+    batch_size: int = 512,
+    lr: float = 1e-3,
+    stride: int = 16,
+    seed: int = 42,
+    push: bool = False,
+    sha: str = "",
+    timeout_s: int = SSL_PRETRAIN_TIMEOUT_S,
+) -> dict:
+    """W45: self-supervised masked-patch pretraining on the full 1m history (GPU job).
+
+    Trains the PatchTST-style encoder (src/sbdrl/models/ssl.py) on ALL bars of the pool
+    symbols — no labels, right-aligned windows only (no lookahead). Writes the checkpoint to
+    /models/ssl-<tag>/encoder.pt and the loss curve + config to /runs/ssl_pretrain_<tag>.json;
+    with ``push=True`` also uploads the checkpoint dir to h0d4r1/sbdrl-models@ssl-<tag>/
+    (needs the sbdrl-hf-write secret mounted by the entrypoint).
+    """
+    import json
+    import sys
+    from dataclasses import replace
+    from pathlib import Path
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import Paths
+    from sbdrl.models import ssl as ssl_mod
+
+    if gpu not in GPU_CHOICES:
+        raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
+    gpu_info = _assert_gpu_visible(gpu)
+    _print_cost(timeout_s, gpu)
+    meta = _dataset_meta(dataset, "")
+    revision = revision or meta["revision"]
+    syms = [s.strip() for s in symbols.split(",") if s.strip()]
+    if not syms:
+        raise SystemExit("--symbols empty")
+    paths = replace(
+        Paths(),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+        runs=Path("/runs"),
+        models=Path("/models"),
+    )
+    device = "cuda" if ssl_mod._torch().cuda.is_available() else "cpu"
+    print(f"[ssl-pretrain] tag={tag} symbols={syms} device={device} gpu={gpu_info.get('nvidia_smi', gpu)}")
+    frames = _ssl_load_frames(syms, dataset, revision, paths)
+
+    model, history = ssl_mod.pretrain_ssl(
+        frames,
+        window=window,
+        patch=patch,
+        mask_ratio=mask_ratio,
+        d_model=d_model,
+        n_layers=n_layers,
+        n_heads=n_heads,
+        epochs=epochs,
+        batch_size=batch_size,
+        lr=lr,
+        stride=stride,
+        seed=seed,
+        device=device,
+    )
+    ckpt_dir = paths.models / f"ssl-{tag}"
+    ckpt_path = ckpt_dir / "encoder.pt"
+    ssl_mod.save_ssl_checkpoint(
+        ckpt_path,
+        model,
+        {
+            "tag": tag,
+            "symbols": syms,
+            "dataset_revision": f"{dataset}@{revision}",
+            "git_sha": sha,
+            "window": window,
+            "patch": patch,
+            "mask_ratio": mask_ratio,
+            "epochs": epochs,
+            "loss_first": history[0]["loss"] if history else None,
+            "loss_last": history[-1]["loss"] if history else None,
+        },
+    )
+    summary = {
+        "tag": tag,
+        "symbols": syms,
+        "n_bars": {s: int(len(f)) for s, f in frames.items()},
+        "config": {
+            "window": window,
+            "patch": patch,
+            "mask_ratio": mask_ratio,
+            "d_model": d_model,
+            "n_layers": n_layers,
+            "n_heads": n_heads,
+            "epochs": epochs,
+            "batch_size": batch_size,
+            "lr": lr,
+            "stride": stride,
+            "seed": seed,
+        },
+        "history": history,
+        "loss_first": history[0]["loss"] if history else None,
+        "loss_last": history[-1]["loss"] if history else None,
+        "loss_mean_last3": (
+            float(sum(h["loss"] for h in history[-3:]) / len(history[-3:])) if history else None
+        ),
+        "checkpoint": str(ckpt_path),
+        "gpu": gpu_info,
+        "dataset_revision": f"{dataset}@{revision}",
+        "git_sha": sha,
+    }
+    (paths.runs / f"ssl_pretrain_{tag}.json").write_text(json.dumps(summary, indent=2, default=str))
+    modal.Volume.from_name("sbdrl-models").commit()
+    modal.Volume.from_name("sbdrl-runs").commit()
+    if push:
+        import os
+
+        from huggingface_hub import HfApi
+
+        token = os.environ.get("HF_TOKEN", "")
+        if not token.startswith("hf_"):
+            raise SystemExit("--push set but sbdrl-hf-write/HF_TOKEN is not mounted")
+        url = HfApi(token=token).upload_folder(
+            folder_path=str(ckpt_dir),
+            repo_id=HF_MODEL_REPO,
+            repo_type="model",
+            path_in_repo=f"ssl-{tag}",
+            commit_message=f"W45 SSL encoder tag {tag} (sha {sha})",
+        )
+        print(f"[ssl-pretrain] pushed -> {url}")
+        summary["hf_url"] = url
+    return summary
+
+
+@app.function(**_common(None, SSL_IMAGE, timeout=SSL_EMBED_TIMEOUT_S))
+def ssl_embed(
+    symbols: str = SSL_DEFAULT_SYMBOLS,
+    dataset: str = SYNCSTER_HF_REPO,
+    revision: str | None = None,
+    tag: str = SSL_DEFAULT_TAG,
+    gpu: str = "L40S",
+    window: int = 256,
+    patch: int = 16,
+    batch_size: int = 1024,
+    events_only: bool = False,
+    labels_file: str = "",
+    sidecar: str = "",
+    timeout_s: int = SSL_EMBED_TIMEOUT_S,
+) -> dict:
+    """W45: frozen-encoder embeddings for the pool symbols (GPU job).
+
+    Loads /models/ssl-<tag>/encoder.pt, computes the 64-d CLS embedding of the right-aligned
+    window [t-255, t] for EVERY bar of each symbol (default; ``--events-only`` restricts to
+    the rows of ``--labels-file``, keyed (event_time, symbol)) and writes the sidecar parquet
+    /data/processed/dl_emb_<tag>.parquet (or --sidecar). Zero-NaN asserted on the embeddings.
+    """
+    import json
+    import sys
+    import time
+    from dataclasses import replace
+    from pathlib import Path
+
+    import numpy as np
+    import pandas as pd
+
+    sys.path.insert(0, "/root")
+    from sbdrl.config import Paths
+    from sbdrl.features.dl_ssl import DL_FEATURE_COLUMNS, sidecar_from_embeddings
+    from sbdrl.models import ssl as ssl_mod
+
+    if gpu not in GPU_CHOICES:
+        raise SystemExit(f"unknown --gpu {gpu!r}; choose one of {sorted(GPU_CHOICES)}")
+    gpu_info = _assert_gpu_visible(gpu)
+    _print_cost(timeout_s, gpu)
+    meta = _dataset_meta(dataset, "")
+    revision = revision or meta["revision"]
+    syms = [s.strip() for s in symbols.split(",") if s.strip()]
+    paths = replace(
+        Paths(),
+        raw=Path("/data/raw"),
+        processed=Path("/data/processed"),
+        runs=Path("/runs"),
+        models=Path("/models"),
+    )
+    device = "cuda" if ssl_mod._torch().cuda.is_available() else "cpu"
+    ckpt_path = paths.models / f"ssl-{tag}" / "encoder.pt"
+    if not ckpt_path.exists():
+        raise SystemExit(f"missing {ckpt_path} — run --job ssl-pretrain --ssl-tag {tag} first")
+    model, ckpt_meta = ssl_mod.load_ssl_model(ckpt_path, device=device)
+    print(f"[ssl-embed] loaded {ckpt_path} meta={ckpt_meta} device={device}")
+    frames = _ssl_load_frames(syms, dataset, revision, paths)
+
+    t0 = time.time()
+    if events_only:
+        if not labels_file:
+            raise SystemExit("--events-only requires --labels-file (pool labels parquet)")
+        labels = pd.read_parquet(paths.processed / labels_file)
+        tcol = labels.index.name or "event_time"
+        events = (
+            labels.reset_index()[[tcol, "symbol"]]
+            .rename(columns={tcol: "event_time"})
+            .set_index("event_time")
+        )
+        # build per-symbol event positions
+        blocks_t: list = []
+        blocks_s: list[str] = []
+        blocks_e: list = []
+        for sym, df in frames.items():
+            ev = events[events["symbol"] == sym]
+            pos = ssl_mod.event_end_positions(df.index, ev.index)
+            emb = ssl_mod.embed_frame(
+                df, model, window=window, patch=patch, end_positions=pos,
+                batch_size=batch_size, device=device,
+            )
+            blocks_t.extend(list(ev.index))
+            blocks_s.extend([sym] * len(ev))
+            blocks_e.append(emb)
+        emb_all = np.concatenate(blocks_e, axis=0) if blocks_e else np.zeros((0, 64), np.float32)
+        sidecar_df = sidecar_from_embeddings(blocks_t, blocks_s, emb_all)
+    else:
+        # full bars per symbol (cheap via batching): sidecar = every bar row
+        blocks: list[pd.DataFrame] = []
+        for sym, df in frames.items():
+            emb = ssl_mod.embed_frame(df, model, window=window, patch=patch, batch_size=batch_size, device=device)
+            blocks.append(sidecar_from_embeddings(list(df.index), [sym] * len(df), emb))
+            print(f"[ssl-embed] {sym}: embedded {len(df):,} bars ({time.time() - t0:.0f}s)")
+        sidecar_df = pd.concat(blocks, axis=0).sort_index(kind="stable")
+    out_name = sidecar or f"dl_emb_{tag}.parquet"
+    out_path = paths.processed / out_name
+    sidecar_df.to_parquet(out_path)
+    n_rows = int(len(sidecar_df))
+    finite = bool(np.isfinite(sidecar_df[list(DL_FEATURE_COLUMNS)].to_numpy(dtype=np.float32)).all())
+    summary = {
+        "tag": tag,
+        "sidecar": str(out_path),
+        "n_rows": n_rows,
+        "events_only": events_only,
+        "labels_file": labels_file,
+        "symbols": syms,
+        "window": window,
+        "patch": patch,
+        "finite_all": finite,
+        "sec": round(time.time() - t0, 1),
+        "gpu": gpu_info,
+        "ckpt_meta": ckpt_meta,
+        "dataset_revision": f"{dataset}@{revision}",
+    }
+    if not finite:
+        raise SystemExit("zero-NaN policy violated: non-finite dl_emb_* in sidecar")
+    (paths.runs / f"ssl_embed_{tag}.json").write_text(json.dumps(summary, indent=2, default=str))
+    modal.Volume.from_name("sbdrl-data").commit()
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return summary
+
+
+@app.function(**_common(None, BASE_IMAGE, timeout=SSL_JOIN_TIMEOUT_S))  # CPU; parquet IO
+def ssl_join(
+    pool_features: str = "features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet",
+    sidecar: str = "",
+    tag: str = SSL_DEFAULT_TAG,
+    out_tag: str = "dlv3",
+    out_features: str = "",
+) -> dict:
+    """W45 features-job glue (CPU): join the dl_ sidecar onto the EXISTING pool parquet.
+
+    Reads /data/processed/<pool_features> + /data/processed/<sidecar or dl_emb_<tag>.parquet>,
+    joins on (event_time, symbol) via :func:`sbdrl.features.dl_ssl.join_dl_sidecar`
+    (one_to_one; pre-existing columns bit-identical; zero-NaN + completeness asserted) and
+    writes the NEW pool parquet /data/processed/<pool stem>_<out_tag>.parquet (default
+    features_pool_..._v2_dlv3.parquet) + a /runs/ssl_join_<out_tag>.json report. Train the
+    X-arms on it with --features-file <that name> (the labels parquet is unchanged).
+    """
+    import hashlib
+    import json
+    import sys
+    from pathlib import Path
+
+    import numpy as np
+    import pandas as pd
+
+    sys.path.insert(0, "/root")
+    from sbdrl.features.dl_ssl import DL_FEATURE_COLUMNS, join_dl_sidecar, load_sidecar
+
+    processed = Path("/data/processed")
+    runs_dir = Path("/runs")
+    sidecar_name = sidecar or f"dl_emb_{tag}.parquet"
+    fp = processed / pool_features
+    sp = processed / sidecar_name
+    if not fp.exists():
+        raise SystemExit(f"missing {fp} — run --job features-pool first")
+    if not sp.exists():
+        raise SystemExit(f"missing {sp} — run --job ssl-embed --ssl-tag {tag} first")
+    feats = pd.read_parquet(fp)
+    sc = load_sidecar(sp)
+    joined = join_dl_sidecar(feats, sc, require_complete=True)
+    out_name = out_features or (pool_features[: -len(".parquet")] + f"_{out_tag}.parquet")
+    out_path = processed / out_name
+    joined.to_parquet(out_path)
+
+    def _sha(p: Path) -> str:
+        h = hashlib.sha256()
+        with open(p, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 22), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    dl_vals = joined[list(DL_FEATURE_COLUMNS)].to_numpy(dtype=np.float32)
+    report = {
+        "pool_features_in": pool_features,
+        "sidecar_in": sidecar_name,
+        "out_features": out_name,
+        "n_rows": int(len(joined)),
+        "n_cols_in": int(feats.shape[1]),
+        "n_cols_out": int(joined.shape[1]),
+        "dl_cols": list(DL_FEATURE_COLUMNS),
+        "dl_finite_all": bool(np.isfinite(dl_vals).all()),
+        "dl_nan": int(np.isnan(dl_vals).sum()),
+        "pre_existing_cols_identical": True,  # asserted inside join_dl_sidecar
+        "sha256_in": _sha(fp),
+        "sha256_sidecar": _sha(sp),
+    }
+    if report["dl_nan"] or not report["dl_finite_all"]:
+        raise SystemExit("zero-NaN policy violated after join")
+    (runs_dir / f"ssl_join_{out_tag}.json").write_text(json.dumps(report, indent=2, default=str))
+    modal.Volume.from_name("sbdrl-data").commit()
+    modal.Volume.from_name("sbdrl-runs").commit()
+    return report
+
+
 def _git_sha_short() -> str:
     """Entrypoint-side git sha so cloud run_ids carry the code version (ROUND5 HIGH-3).
 
@@ -1537,6 +1954,18 @@ def main(
     label_suffix: str = "",  # W19: label-variant suffix for the pool (e.g. w45_slsweep_tpdol)
     gap_years: str = "",  # W20 (ADR-0015): --job gap930 --gap-years 2016,2017,... (default: dataset years)
     force: bool = False,  # W40: --job ingest-news --force rebuilds the processed news parquets
+    # W45 SSL jobs (lit-dl-drl DO-NEXT #2; all lowercase — modal CLI lowercases params)
+    ssl_tag: str = SSL_DEFAULT_TAG,  # --ssl-tag w45: checkpoint tag for ssl-pretrain/ssl-embed
+    ssl_symbols: str = "",  # --ssl-symbols ES,NQ,... (empty -> SSL_DEFAULT_SYMBOLS, the 5sym pool)
+    ssl_epochs: int = 10,  # --ssl-epochs pretrain epochs
+    ssl_window: int = 256,  # --ssl-window embedding window bars
+    ssl_stride: int = 16,  # --ssl-stride pretrain window stride (bars)
+    ssl_batch: int = 512,  # --ssl-batch pretrain batch size
+    ssl_timeout_s: int = SSL_PRETRAIN_TIMEOUT_S,  # --ssl-timeout-s pretrain cap (gpu job)
+    ssl_events_only: bool = False,  # --ssl-events-only: embed only label-event rows
+    dl_sidecar: str = "",  # --dl-sidecar sidecar parquet name (default dl_emb_<tag>.parquet)
+    join_pool: str = "",  # --join-pool pool features parquet for --job ssl-join
+    out_tag: str = "dlv3",  # --out-tag output suffix for --job ssl-join (v3 pool = v2 + dl_)
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
@@ -1683,9 +2112,73 @@ def main(
     elif job == "gap930":
         # W20 (ADR-0015): 9:30-gap CE-by-10:00 claim validation on the cached bars (CPU)
         print(gap930.remote(symbol, dataset, revision, gap_years))
+    elif job == "ssl-pretrain":
+        # W45 (lit-dl-drl DO-NEXT #2): masked-patch SSL pretraining on the full 1m history
+        # (GPU via with_options like train; --push mounts sbdrl-hf-write for the HF upload)
+        if gpu not in GPU_CHOICES:
+            raise SystemExit(f"unknown --gpu {gpu!r}")
+        _print_cost(ssl_timeout_s, gpu)
+        opts: dict = {"gpu": GPU_CHOICES[gpu], "timeout": ssl_timeout_s}
+        if push:
+            opts["secrets"] = [modal.Secret.from_name("sbdrl-hf-write", required_keys=["HF_TOKEN"])]
+        print(
+            ssl_pretrain.with_options(**opts).remote(
+                symbols=ssl_symbols or SSL_DEFAULT_SYMBOLS,
+                dataset=dataset,
+                revision=revision or None,
+                tag=ssl_tag,
+                gpu=gpu,
+                window=ssl_window,
+                patch=16,
+                mask_ratio=0.4,
+                d_model=64,
+                n_layers=4,
+                n_heads=4,
+                epochs=ssl_epochs,
+                batch_size=ssl_batch,
+                lr=1e-3,
+                stride=ssl_stride,
+                seed=42,
+                push=push,
+                sha=sha,
+                timeout_s=ssl_timeout_s,
+            )
+        )
+    elif job == "ssl-embed":
+        # W45: frozen-encoder embeddings -> sidecar parquet (GPU via with_options)
+        if gpu not in GPU_CHOICES:
+            raise SystemExit(f"unknown --gpu {gpu!r}")
+        _print_cost(SSL_EMBED_TIMEOUT_S, gpu)
+        print(
+            ssl_embed.with_options(gpu=GPU_CHOICES[gpu], timeout=SSL_EMBED_TIMEOUT_S).remote(
+                symbols=ssl_symbols or SSL_DEFAULT_SYMBOLS,
+                dataset=dataset,
+                revision=revision or None,
+                tag=ssl_tag,
+                gpu=gpu,
+                window=ssl_window,
+                patch=16,
+                batch_size=max(ssl_batch, 1024),
+                events_only=ssl_events_only,
+                labels_file=labels_file or "labels_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet",
+                sidecar=dl_sidecar,
+                timeout_s=SSL_EMBED_TIMEOUT_S,
+            )
+        )
+    elif job == "ssl-join":
+        # W45: features-job glue — join the dl_ sidecar onto the existing pool parquet (CPU)
+        print(
+            ssl_join.remote(
+                pool_features=join_pool
+                or "features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet",
+                sidecar=dl_sidecar,
+                tag=ssl_tag,
+                out_tag=out_tag,
+            )
+        )
     else:
         raise SystemExit(
             f"unknown job {job!r} "
             "(ingest|ingest-news|eda|features|features-pool|gpu-check|train|eval|ts-eval|ts-bias|"
-            "ts-arms|meta-train|kz-control|gap930)"
+            "ts-arms|meta-train|kz-control|gap930|ssl-pretrain|ssl-embed|ssl-join)"
         )
