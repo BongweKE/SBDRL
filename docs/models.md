@@ -250,3 +250,26 @@ the signal path; both write additive sections into the run's `metrics.json` (`ts
   on the OOS acted set (`meta_act = act & size > 0` — never originates a trade). Output:
   `runs/<run_id>-meta-<algo>/` with gate-compatible `oos_predictions.parquet`
   (`act`/`pos`/`size`/`meta_action`) + `metrics.json["meta_metrics"]` in the base run.
+
+## W46 layers: HMM regime model + seed-bag ensemble (`models/hmm.py`, `train.py`, W46)
+
+Design: `docs/research/w46-hmm-seedbag-2026-12-19.md`; results: `docs/analysis/w46-hmm/`.
+
+- **Gaussian HMM regime model (`src/sbdrl/models/hmm.py`)**: K-state (default 3) Gaussian-
+  emission HMM on 1h log returns, pure-numpy Baum-Welch (scaled forward-backward, relative-tol
+  early stop, deterministic quantile init, states canonically sorted by mean per fit). It is a
+  **feature source only** (`hmm_` group, docs/features.md §11) — never a filter/gate on events
+  (lit-dl-drl DO-NEXT: regime as input, never a hard filter). Causal: rolling 60d window refit
+  every 7 trading days on bars strictly before the refit day; per-bar forward-filtered
+  posteriors broadcast from the 1h grid to 1m bars after the 1h bar closes; zero-NaN uniform
+  fallback before the first refit. No new dependency (hmmlearn deliberately not added).
+- **Seed-bag ensemble (`train.py::train_advisor(seed_bag=B)`, W46 / pipeline-audit Q6)**: after
+  the single-seed lgbm mini-grid selection, the SELECTED combo is refit per WFO fold with B
+  seeds `seed..seed+B-1` and the **calibrated probas are averaged across the B seeds before
+  conformal** (the expanding-tail calibrator is fit on the bagged raw val proba). Variance
+  `Var(mean) = sigma^2*(rho + (1-rho)/B)` (Breiman 1996) — the sqrt(B) CI-width lever. The
+  16-combo grid selection itself stays single-seed (val-only). `seed_bag=1` (default) is
+  byte-identical to pre-W46 (test-pinned: identical OOS probas). Recorded in
+  `config.json` (`seed_bag`, `seed_bag_seeds`) and `metrics.json` (`seed_bag`); the shipped
+  bundle gains `seed_bag`/`seed_bag_models` keys only when B>1. Modal passthrough:
+  `--job train --seed-bag B` (and `--hmm-regimes K` for the hmm_ group).

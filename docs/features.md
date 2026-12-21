@@ -377,6 +377,34 @@ Design: `docs/research/w45-ssl-2026-12-19.md`; results: `docs/analysis/w45-ssl/`
   embed time, `load_sidecar` rejects non-finite/duplicate keys, `join_dl_sidecar` raises on
   NaN or missing keys (`require_complete=True`).
 
+## 11. `hmm_` group — Gaussian HMM regime probabilities (`features/hmm.py` + `models/hmm.py`, W46)
+
+New ablatable group registered in `FEATURE_GROUPS` as `"hmm_"` (default 3 states) =
+`hmm_state0, hmm_state1, hmm_state2, hmm_regime, hmm_vol_state` — ablate train-side with
+`--extra-drop-cols hmm_`. Design: `docs/research/w46-hmm-seedbag-2026-12-19.md`; results:
+`docs/analysis/w46-hmm/`. Per the lit-dl-drl DO-NEXT rule the regime is an **input feature
+only, never a hard filter** (the W16–W18 hard-filter falsification).
+
+- **Model**: K-state Gaussian-emission HMM on 1h log returns, pure-numpy Baum-Welch
+  (`models/hmm.py::GaussianHMM`, no new dependency), deterministic (quantile init, states
+  sorted by mean ascending per fit so `hmm_state0` is locally the lowest-mean state).
+- **Causality (ADR-0009)**: rolling `window_days=60` window of 1h bars, refit every
+  `refit_every_days=7` trading days on bars **strictly before** the refit day; per-bar
+  posteriors are FORWARD-FILTERED (causal) on the 1h grid and broadcast to each 1m bar as
+  the posterior of the **last completed 1h bar** (shift(1) at the 1h grid + ffill —
+  smoothing would use bars after `t` within the day, i.e. lookahead, so we filter).
+  Future-mutation invariant pinned in `tests/test_w46_hmm_bag.py`.
+- **Columns**: `hmm_state0..K-1` = filtered posteriors (rows sum to 1); `hmm_regime` =
+  argmax; `hmm_vol_state` = highest-emission-variance state of the active fit.
+- **Zero-NaN**: 1m bars before the first possible refit (< `hmm_min_history_days=20` of
+  history) get the uniform fallback `1/K`, `hmm_regime=0`, `hmm_vol_state=0`.
+- **Delivery paths (both causal, same code)**: (a) `pipeline.build_features` bakes the
+  group when `FeatureConfig.enable_hmm_features` is on; (b) train-side
+  `--hmm-regimes K` on the Modal train job (`train.load_event_dataset` computes the group
+  on the full bar frame from the features parquet's `Close` column — pooled frames per
+  symbol via the `symbol` column — so **no pool rebuild is needed**). `hmm_regimes=0`
+  (default) is byte-identical to pre-W46.
+
 ## Engineering notes
 - Detectors are pure functions of OHLCV, unit-tested with known answers + future-mutation
   leak tests; feature matrix cached to `data/processed/features.parquet`.

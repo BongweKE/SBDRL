@@ -68,6 +68,14 @@ patch pretraining + frozen-encoder dl_ embeddings as a new ablatable feature gro
       # then train arms on the joined pool (features_pool_..._v2_dlv3.parquet), e.g.
       # X1 news-only+dl_: --extra-drop-cols htf_,ote_,sess_ ; X2 control: + dl_ ;
       # X3 full+d_l: no drops. Ablate dl_ with --extra-drop-cols dl_.
+
+W46 (lit-dl-drl DO-NEXT "regime as input, never a hard filter" + pipeline-audit Q6
+seed-bag, docs/research/w46-hmm-seedbag-2026-12-19.md) — train passthrough flags:
+      modal run modal_app/app.py --job train --exp <exp> --gpu L40S --symbol POOL \
+          ... [--hmm-regimes 3] [--seed-bag 5]
+      # --hmm-regimes K>0: causal hmm_ regime features computed train-side from the
+      #   features parquet's Close column (no pool rebuild); --seed-bag B: average the
+      #   calibrated probas across B seeds before conformal. Both default off.
 """
 
 from __future__ import annotations
@@ -836,6 +844,8 @@ def train(
     act_rule: str = "threshold",  # W44: threshold (default, pre-W44) | ev (EV act rule)
     ev_mult: str = "",  # W44: pin the EV multiplier, e.g. "0.8" (empty -> tuned over 0.8/1.0/1.2)
     ev_tp_r: str = "",  # W44: payoff cap tp_r for label-variant arms, e.g. "1.5" (empty -> cfg default)
+    hmm_regimes: int = 0,  # W46: 0=off | 2..6 — compute the causal hmm_ regime group train-side
+    seed_bag: int = 1,  # W46: seed-bag ensemble B (avg calibrated probas across B seeds pre-conformal)
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -872,6 +882,11 @@ def train(
         raise SystemExit(f"bad --ev-mult/--ev-tp-r value: {exc!r}") from exc
     if act_rule == "ev" and ev_mult_f is not None and not (0.0 < ev_mult_f <= 10.0):
         raise SystemExit(f"--ev-mult must be in (0, 10], got {ev_mult_f!r}")
+    # W46: validate the hmm / seed-bag passthrough flags early (loud, never silent)
+    if hmm_regimes not in (0, 2, 3, 4, 5, 6):
+        raise SystemExit(f"--hmm-regimes must be 0 (off) or 2..6, got {hmm_regimes!r}")
+    if not (1 <= int(seed_bag) <= 50):
+        raise SystemExit(f"--seed-bag must be in 1..50, got {seed_bag!r}")
     gpu_info = _assert_gpu_visible(gpu)
     _print_cost(timeout_s, gpu)
 
@@ -987,6 +1002,8 @@ def train(
         act_rule_mode=act_rule,  # W44: --act-rule passthrough (threshold|ev)
         ev_mult=ev_mult_f,  # W44: --ev-mult passthrough (pinned multiplier; None -> tuned)
         ev_tp_r=ev_tp_r_f,  # W44: --ev-tp-r passthrough (payoff cap for label variants)
+        hmm_regimes=hmm_regimes,  # W46: --hmm-regimes passthrough (causal hmm_ regime group)
+        seed_bag=seed_bag,  # W46: --seed-bag passthrough (avg calibrated probas over B seeds)
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -1967,6 +1984,8 @@ def main(
     dl_sidecar: str = "",  # --dl-sidecar sidecar parquet name (default dl_emb_<tag>.parquet)
     join_pool: str = "",  # --join-pool pool features parquet for --job ssl-join
     out_tag: str = "dlv3",  # --out-tag output suffix for --job ssl-join (v3 pool = v2 + dl_)
+    hmm_regimes: int = 0,  # W46: --hmm-regimes passthrough to --job train (0=off | 2..6)
+    seed_bag: int = 1,  # W46: --seed-bag passthrough to --job train (B seeds, avg cal probas)
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
@@ -2059,6 +2078,8 @@ def main(
                 act_rule=act_rule,  # W44: --act-rule passthrough (threshold|ev)
                 ev_mult=ev_mult,  # W44: --ev-mult passthrough (string; "" -> tuned over the grid)
                 ev_tp_r=ev_tp_r,  # W44: --ev-tp-r passthrough (string; "" -> cfg default)
+                hmm_regimes=hmm_regimes,  # W46: --hmm-regimes passthrough (hmm_ regime group)
+                seed_bag=seed_bag,  # W46: --seed-bag passthrough (seed-bag ensemble B)
             )
         )
     elif job == "eval":
