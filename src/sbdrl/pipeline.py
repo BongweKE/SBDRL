@@ -46,6 +46,7 @@ from sbdrl.config import Config, Paths, apply_env_overrides
 from sbdrl.data.loaders import ingest_symbol, load_cached
 from sbdrl.data.news import (
     add_news_flags,
+    load_cached_news2_events,
     load_cached_news_events,
     load_cached_news_headlines,
     load_news_events,
@@ -65,6 +66,7 @@ from sbdrl.features.ict import (
 from sbdrl.features.ict_ext import add_dol_map, add_week5_layer
 from sbdrl.features.microstructure import add_microstructure_features
 from sbdrl.features.news import add_news_features
+from sbdrl.features.news2 import add_news2_features
 from sbdrl.features.ote import add_ote_session_features
 from sbdrl.features.temporal import add_fracdiff_returns, add_htf_context, add_overnight_features
 from sbdrl.labels import (
@@ -116,6 +118,14 @@ def build_features(
     except Exception:
         headlines = None
     df = add_news_features(df, news_events, headlines=headlines)
+    # W46: extended ForexFactory calendar group ('news2_' prefix — features/news2.py,
+    # data/news.py ingest-news2 -> processed/news2_events.parquet; None/missing -> zeros).
+    # Ablate train-side with --extra-drop-cols news2_ (FEATURE_GROUPS["news2_"]).
+    try:
+        news2_events = load_cached_news2_events(cfg.paths)
+    except Exception:
+        news2_events = None
+    df = add_news2_features(df, news2_events)
     df = pd.concat([df, detect_fvg(df)], axis=1)
     swings = detect_swings(df, cfg.features.swing_n)  # causal: pivots shifted by swing_n
     df = pd.concat(

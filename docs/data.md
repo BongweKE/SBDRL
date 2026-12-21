@@ -87,6 +87,31 @@ Outputs: `runs/eda/eda_summary.json` + `eda_by_hour.png` (hourly killzone/vol/vo
 `sbdrl features` writes the full feature matrix to `data/processed/features.parquet` (see
 `docs/features.md`). Labels to `data/processed/labels.parquet`.
 
+## News / macro-event calendars (W40 `news_`, W46 `news2_` — ADR-0018)
+Modal `--job ingest-news` writes `processed/news_events.parquet` (from `h0d4r1/SPX` `news.csv`:
+108 rows, all 08:30 NY NFP/CPI/PPI 2021–2023 — no 14:00 FOMC, nothing after 2023) and
+`processed/news_headlines.parquet` (ashraq headline flow). Modal `--job ingest-news2` (W46)
+writes **`processed/news2_events.parquet`** — the extended calendar, index `event_time_utc`
+(UTC), columns `event, currency, impact ('high'/'medium'), event_type, fomc_statement
+(bool), actual, consensus, forecast, previous, surprise_rel, surprise_z, surprise, source`:
+- source `ff` = `Ehsanrs2/Forex_Factory_Calendar@5cf3d34732b7995b3bc455139495257e64b2e1b4`
+  (MIT) `forex_factory_cache.csv`: 83,427 rows 2007-01-01 → 2025-04-07, all currencies; USD
+  high/medium kept (~12.5k rows). `DateTime` carries an explicit +03:30/+04:30 offset →
+  parsed `utc=True` (DST-safe); midnight-local all-day placeholders are re-anchored to the
+  canonical NY release time of the event type (see `sbdrl.data.news.canonical_ny_time`).
+  `Actual/Forecast/Previous` parsed by `parse_ff_number` (`%`, `K/M/B`, `$`); `consensus` =
+  FF `Forecast`; `surprise_rel = (actual−consensus)/|consensus|`; `surprise_z` = trailing-1y
+  per-`event_type` z (shift(1), min 5 obs); `surprise` = z, else clipped rel.
+- source `xoomar` = `XOOMAR/us-economic-release-calendar@7e4ae2088cec74375b082e19d9ab9b4ee324201a`
+  (US public domain, BLS/BEA/Census/Fed schedules in UTC) tail after the FF snapshot max —
+  fills the schedule 2025-04 → 2028 (no actual/consensus → `surprise` NaN → features treat
+  as 0). Pool bars span 2016-05 → 2026-10, so coverage is full schedule 2016→2026-10 and
+  actual/consensus 2016→2025-04.
+Consumed by `sbdrl.features.news2.add_news2_features` (via `load_cached_news2_events` in
+`pipeline.build_features`) and by Modal `--job news2-join` (joins the `news2_` group onto an
+existing pool parquet). Idempotent like `ingest-news` (`--force` rebuilds). Design/coverage:
+`docs/research/w46-news2-2026-12-19.md`.
+
 ## Pooled multi-symbol frames (W19, ADR-0014)
 `modal run modal_app/app.py --job features-pool --symbols ES,NAS100USD[,NQ] [--label-suffix
 w45_slsweep_tpdol] --dataset syncster-data/historical-market-data` (CPU) reads the per-symbol

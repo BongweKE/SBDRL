@@ -23,8 +23,10 @@ mutate all bars after `T`, every feature at bars `<= T` must be bit-identical).
 2. **News** (`data/news.py`): `News_Impact`, `News_High_Impact`. **Known dead**: all 108
    events in `news.csv` are stamped 08:30 NY and only NFP/CPI/PPI appear, so the
    08:15–09:00 window never overlaps a killzone → both columns are constant 0 on every
-   confluence event. Scheduling fix (per-event real release times, FOMC 14:00, scheduled-event
-   features) is a later task (ROUND5 P0-6); do not read edge from these columns.
+   confluence event. Do not read edge from these columns. The W40 `news_` group
+   (`features/news.py`, `FEATURE_GROUPS["news_"]`) and the W46 `news2_` group (§11) are the
+   causal schedule/occurrence/surprise layers on top; the shipped-calendar gaps (no 14:00
+   FOMC, nothing after 2023) are fixed by the W46 extended calendar (ADR-0018, §11).
 3. **ICT / SMC detectors** (`features/ict.py):
    - `fvg_bull/bear` + zone bounds + `fvg_size` — 3-candle imbalance (vectorised).
    - `swing_high/swing_low` — causal confirmed fractal pivots (see causality contract).
@@ -376,6 +378,45 @@ Design: `docs/research/w45-ssl-2026-12-19.md`; results: `docs/analysis/w45-ssl/`
 - **Zero-NaN policy**: channels sanitized (`ohlcv_channels`), embeddings asserted finite at
   embed time, `load_sidecar` rejects non-finite/duplicate keys, `join_dl_sidecar` raises on
   NaN or missing keys (`require_complete=True`).
+
+## 11. `news2_` group — extended ForexFactory calendar (W46, ADR-0018)
+
+New ablatable group registered in `FEATURE_GROUPS` as `"news2_"` — **immediately after the
+`"news_"` line** — ablate train-side with `--extra-drop-cols news2_` (prefix match in
+`train.select_feature_cols`; the two prefixes do not collide: `"news2_x".startswith("news_")`
+is False). Data: `processed/news2_events.parquet` (index `event_time_utc`; columns `event`,
+`currency`, `impact`, `event_type`, `fomc_statement`, `actual`, `consensus`, `forecast`,
+`previous`, `surprise_rel`, `surprise_z`, `surprise`, `source`) built by
+`sbdrl.data.news.ingest_news2_files` / Modal `--job ingest-news2` from
+`Ehsanrs2/Forex_Factory_Calendar@5cf3d34` (MIT; 2007-01-01 → 2025-04-07, intraday times with
+explicit UTC offsets + actual/forecast/previous) + `XOOMAR/us-economic-release-calendar@7e4ae20`
+(US public domain; schedule-only UTC tail to 2028) — USD high/medium-impact events only.
+All-day (midnight-local) FF placeholder rows are re-anchored to the canonical
+America/New_York release time of their type (08:30 BLS default, 10:00 surveys, 10:30 EIA,
+13:00 auctions, 14:00 FOMC, 14:30 press conference). Design + coverage:
+`docs/research/w46-news2-2026-12-19.md`.
+
+Features (`features/news2.py::add_news2_features`, 7 + 15 one-hot columns, all finite):
+
+- `news2_minutes_to_next_event`, `news2_event_in_killzone`, `news2_fomc_today` — SCHEDULE
+  features: public event schedule only (calendar times known ex-ante; `news2_fomc_today` =
+  NY date of a scheduled FOMC statement day). 7-day horizon cap.
+- `news2_surprise_last_event`, `news2_surprise_abs_last` — OCCURRENCE: surprise of the most
+  recent event with `event_time + 5min <= bar close` **that carries a non-NaN surprise**
+  (a 14:00 FOMC statement has no actual/consensus and must not wipe the 08:30 CPI surprise
+  in the PM killzone), decayed `0.5 ** (minutes_since / 60)`. `surprise` itself is the
+  trailing-1y per-type z-score (shifted — no self-inclusion), falling back to the clipped
+  relative surprise `(actual−consensus)/|consensus|`.
+- `news2_high_impact_within_2h`, `news2_n_events_last_4h`, `news2_ev_<type>` one-hots —
+  OCCURRENCE, embargo-gated exactly like `news_` (an event at 14:00 never flags the 13:59
+  bar; test-pinned in `tests/test_news2.py`).
+
+- **Delivery path (sidecar join, not a pool rebuild)**: Modal `--job news2-join` computes the
+  group per symbol block (positional — pooled index has duplicate timestamps across
+  symbols) onto the existing pool parquet → `features_pool_..._v2_news2.parquet`
+  (239 → 261 cols), asserting zero-NaN; `pipeline.build_features` also adds the group on
+  fresh feature builds via `load_cached_news2_events`. Train the arms on the joined parquet
+  via `--features-file`. Arms results: `docs/analysis/w46-news/`.
 
 ## Engineering notes
 - Detectors are pure functions of OHLCV, unit-tested with known answers + future-mutation
