@@ -598,6 +598,7 @@ def features(
     symbol: str = "",
     dataset: str = HF_DATASET_REPO,
     revision: str | None = None,
+    extra_combos: str = "",
 ) -> dict:
     """Build the full feature matrix + windowed confluence labels on the cached data (all years).
 
@@ -607,7 +608,11 @@ def features(
     features_<symbol>.parquet + labels_<symbol>.parquet to /data/processed and a summary to
     /runs. With ``variants=True`` (ROUND7 week-6 event-scarcity levers) the SAME run also
     writes labels_w45.parquet (confluence window 45) and labels_v30/v20.parquet (barrier
-    horizon 30/20) with per-variant event counts in the summary.
+    horizon 30/20) with per-variant event counts in the summary. ``extra_combos`` (W48,
+    ``--extra-combos`` passthrough) is exported as env ``SBDRL_EXTRA_COMBOS`` so the run
+    additionally emits those compound cells, e.g.
+    ``w=45,v=45,sl=sweep_extreme,tp=dol`` -> labels_<symbol>_w45_v45_slsweep_tpdol.parquet
+    (labels._variant_specs; same axis-lever gating as config extra_combos).
     """
     import sys
     from dataclasses import replace
@@ -616,6 +621,9 @@ def features(
     sys.path.insert(0, "/root")
     from sbdrl.config import Config, Paths
     from sbdrl.pipeline import run_features_and_labels
+
+    if extra_combos:  # W48: per-run extra compound label cells (see labels.extra_combos_from_env)
+        os.environ["SBDRL_EXTRA_COMBOS"] = extra_combos
 
     cfg = Config()
     # Resolve --dataset/--symbol through HF_DATASETS (parquet entries carry a per-symbol
@@ -1979,6 +1987,7 @@ def main(
     step_days: int = 30,  # W18: WFO step in days (passthrough)
     window: int = 30,
     variants: bool = False,
+    extra_combos: str = "",  # W48: --extra-combos passthrough to --job features (SBDRL_EXTRA_COMBOS)
     years: str = "2021,2022,2023",
     timeout_s: int = TRAIN_TIMEOUT_S,
     algo: str = "ppo",
@@ -2103,7 +2112,7 @@ def main(
     elif job == "eda":
         print(eda.remote())
     elif job == "features":
-        print(features.remote(window, variants, symbol, dataset, revision))
+        print(features.remote(window, variants, symbol, dataset, revision, extra_combos))
     elif job == "features-pool":
         # W19 (ADR-0014): pooled multi-symbol features/labels + merged pool cost model (CPU)
         print(features_pool.remote(symbols, label_suffix, dataset, revision))
