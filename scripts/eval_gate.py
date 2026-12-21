@@ -62,6 +62,17 @@ wall, docs/research/council-critique-2026-12-19.md §1) — a FAIL there is stat
 meaningless. v1/v2/v3 stay byte-identical; v4 is reported alongside v2 and promotion
 still requires v2 (evals/baseline.json policy, docs/evaluation.md).
 
+``--profile v5`` (W44, ADR-0017) = **the v4 check set re-run on the SIZED rows**: when the
+``--oos`` recompute found a causal ``size`` column, the trading blocks gated by v5 are read
+from the sized recompute (``cost_sweep_sized`` / ``oos_trading_sized`` /
+``trading_metrics_ext_sized`` / ``per_year_sized`` / ``positive_year_fraction_sized`` /
+``acted_rule_sized`` — i.e. everything computed on ``ret_R*size``), the v3-style W40 trading
+extension gates are appended on the SIZED ext block, and the unit rows stay under the
+``*_unit`` keys for reporting. When the oos parquet has NO ``size`` column (or no sized
+recompute is present), size is treated as 1 and v5 gates the UNIT rows — identical to v4 +
+the unit trading ext. v1/v2/v3/v4 stay byte-identical; promotion still requires v2; v5 is
+reported alongside v4 (ADR-0017).
+
 ``--matrix FILE`` (several metrics.json paths — a JSON list, or ``{"runs": [...],
 "alpha": 0.05, "n_trials": M}``) prints per-run verdicts, a Holm step-down
 (:func:`holm_adjust`) family-wise verdict across the matrix, a matrix PBO note
@@ -101,7 +112,7 @@ touch-sensitive fills (candle3-low+1tick entries) at ``P < 1``, e.g. ``--fill-pr
 Exit codes: 0 = all checks PASS, 1 = at least one FAIL (incl. missing keys), 2 = input unreadable.
 
 Usage:
-    python scripts/eval_gate.py [runs/<run_id>/metrics.json] [--profile v1|v2|v3|v4] [--costs costs.json]
+    python scripts/eval_gate.py [runs/<run_id>/metrics.json] [--profile v1|v2|v3|v4|v5] [--costs costs.json]
     python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v2 --costs evals/es_costs.json \
         --exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet
     python scripts/eval_gate.py --matrix matrix.json --profile v2   # per-run + Holm family-wise
@@ -473,7 +484,13 @@ def evaluate(metrics: dict, profile: str = "v1", cost_model: dict | None = None)
     trading-metric checks on ``metrics["trading_metrics_ext"]``
     (:func:`_evaluate_v3_trading_ext`); ``profile="v4"`` (W42, ADR-0016) = v2 with a
     THREE-VALUED per-killzone expectancy verdict (PASS/FAIL/INSUFFICIENT,
-    ``V4_MIN_N_KZ``) — v1/v2/v3 checks are not modified.
+    ``V4_MIN_N_KZ``) — v1/v2/v3 checks are not modified; ``profile="v5"`` (W44,
+    ADR-0017) = the v4 check set + the v3 trading-ext gates, both re-run on the
+    SIZED view of the metrics (:func:`_sized_view` — ``cost_sweep_sized`` /
+    ``oos_trading_sized`` / ``trading_metrics_ext_sized`` / ``per_year_sized``
+    / ``positive_year_fraction_sized`` / ``acted_rule_sized``, i.e. everything
+    computed on ``ret_R*size``; size absent -> unit, size=1). v1/v2/v3/v4 are
+    not modified.
     ``cost_model`` is the per-killzone ``{kz: cost_R}``
     map (see :func:`cost_model_from_metrics`) used to interpret the cost_sweep
     multiplier row cost_R == 1.0 as the realistic per-killzone cost.
@@ -484,9 +501,64 @@ def evaluate(metrics: dict, profile: str = "v1", cost_model: dict | None = None)
         return _evaluate_v2(metrics, cost_model) + _evaluate_v3_trading_ext(metrics)
     if profile == "v4":
         return _evaluate_v2(metrics, cost_model, three_valued=True)
+    if profile == "v5":
+        view, _mode = _sized_view(metrics)
+        return _evaluate_v2(view, cost_model, three_valued=True) + _evaluate_v3_trading_ext(view)
     if profile != "v1":
-        raise ValueError(f"unknown profile {profile!r} (expected 'v1', 'v2', 'v3' or 'v4')")
+        raise ValueError(f"unknown profile {profile!r} (expected 'v1', 'v2', 'v3', 'v4' or 'v5')")
     return _evaluate_v1(metrics)
+
+
+def _sized_view(metrics: dict) -> tuple[dict, str]:
+    """W44 (ADR-0017) — the v5 SIZED view of a parsed metrics dict.
+
+    When the ``--oos`` recompute found a causal ``size`` column it emitted the sized
+    trading blocks under ``cost_sweep_sized`` / ``oos_trading_sized`` /
+    ``trading_metrics_ext_sized`` / ``per_year_sized`` / ``positive_year_fraction_sized``
+    / ``acted_rule_sized`` (all computed on ``ret_R*size``); v5 gates THOSE rows, so this
+    returns a shallow copy of ``metrics`` with the trading keys re-pointed at the sized
+    blocks and the unit rows kept under ``*_unit`` keys. The pooled breakeven is re-pointed
+    at the sized sweep's own ``breakeven_cost_R`` (the top-level key would stay unit).
+
+    When no sized recompute is present (no ``size`` column in the oos parquet — the unit
+    champion — or no ``--oos`` at all), size is treated as 1: the view is the metrics
+    unchanged (mode ``"unit"``) and v5 gates the unit rows, exactly v4 + the unit trading
+    ext. Returns ``(view, mode)`` with mode ``"sized"`` / ``"unit"``.
+    """
+    sw = metrics.get("cost_sweep_sized")
+    if not (isinstance(sw, list) and sw):
+        return dict(metrics), "unit"
+    view = dict(metrics)
+    view["cost_sweep_unit"] = metrics.get("cost_sweep")
+    view["oos_trading_unit"] = metrics.get("oos_trading")
+    view["trading_metrics_ext_unit"] = metrics.get("trading_metrics_ext")
+    view["per_year_unit"] = metrics.get("per_year")
+    view["acted_rule_unit"] = metrics.get("acted_rule")
+    view["cost_sweep"] = sw
+    if metrics.get("oos_trading_sized") is not None:
+        view["oos_trading"] = metrics["oos_trading_sized"]
+    if metrics.get("trading_metrics_ext_sized") is not None:
+        view["trading_metrics_ext"] = metrics["trading_metrics_ext_sized"]
+    if metrics.get("per_year_sized") is not None:
+        view["per_year"] = metrics["per_year_sized"]
+    if metrics.get("positive_year_fraction_sized") is not None:
+        view["positive_year_fraction"] = metrics["positive_year_fraction_sized"]
+    if metrics.get("acted_rule_sized") is not None:
+        view["acted_rule"] = metrics["acted_rule_sized"]
+        if _is_num(view["acted_rule"].get("n_trades")):
+            view["n_acted_trades"] = int(view["acted_rule"]["n_trades"])
+    be = next(
+        (
+            float(r["breakeven_cost_R"])
+            for r in sw
+            if isinstance(r, dict) and _is_num(r.get("breakeven_cost_R"))
+        ),
+        None,
+    )
+    if be is not None:
+        view["breakeven_cost_R"] = be  # sized sweep's own breakeven multiplier
+    view["sizing_mode"] = "sized"
+    return view, "sized"
 
 
 def _cost_R_map(cost_model: object) -> dict[str, float]:
@@ -881,6 +953,14 @@ def _recompute_from_oos(
             symbol=acted["symbol"] if (use_pool and len(acted)) else None,
             cost_R_by_symbol_killzone=pool_map if use_pool else None,
             p_fill=p_fill,  # W20 (ADR-0015)
+            # W44 (ADR-0017): same W33 day-block fix as the unit call — without dates the
+            # RangeIndex (pooled reset_index) collapses every trade into one 1970 'day'
+            # and the sized pooled CI degenerates to the point estimate.
+            dates=(
+                pd.DatetimeIndex(pd.to_datetime(acted["event_time"]))
+                if "event_time" in acted.columns
+                else None
+            ),
         )
         if (
             cmap or use_pool
@@ -924,9 +1004,41 @@ def _recompute_from_oos(
         m["oos_trading_sized"] = trading_metrics_R(
             pd.Series(ret_eff.to_numpy(dtype=float), index=acted.index)
         )
+        # W44 (ADR-0017): the sized view that profile v5 gates needs the sized per-year,
+        # positive-year fraction, extended trading metrics and acted-rule stats too.
+        # The sized per-year uses the event_time axis when present (pooled parquets are
+        # reset_index'd above, so a RangeIndex would collapse every year to 1970); the
+        # UNIT per_year path below is left byte-identical.
+        if "event_time" in acted.columns:
+            ev_times_sz = pd.DatetimeIndex(pd.to_datetime(acted["event_time"]))
+        else:
+            ev_times_sz = pd.DatetimeIndex(pd.to_datetime(acted.index))
+        ret_gross_sized = ret_eff.to_numpy(dtype=float)
+        if p_fill is not None:  # W20: same fill-prob scaling as the unit gross series
+            ret_gross_sized = ret_gross_sized * p_fill
+        yrs_sz = pd.Series(ret_gross_sized, index=ev_times_sz.year)
+        per_year_sized = yrs_sz.groupby(level=0).sum()
+        m["per_year_sized"] = {int(a): float(b) for a, b in per_year_sized.items()}
+        m["positive_year_fraction_sized"] = (
+            float((per_year_sized > 0).mean()) if len(per_year_sized) else None
+        )
+        m["trading_metrics_ext_sized"] = trading_metrics_ext(
+            pd.Series(ret_gross_sized, index=ev_times_sz), event_times=ev_times_sz
+        )
+        m["acted_rule_sized"] = {
+            "n_trades": int(len(acted)),
+            "act_rate": float(len(acted) / len(kept)),
+            "n_events_oos": int(len(kept)),
+            "n_trades_sized": int((sz > 0).sum()),  # acted rows with nonzero size
+            "size_mean": float(sz.mean()) if len(sz) else 0.0,
+            "size_max": float(sz.max()) if len(sz) else 0.0,
+        }
         notes.append(
             "oos parquet carries a 'size' column: sized advisory recompute (pos*size) under "
-            "'cost_sweep_sized' / 'oos_trading_sized'; gated rows stay unit-size (unchanged)"
+            "'cost_sweep_sized' / 'oos_trading_sized'; gated rows stay unit-size (unchanged). "
+            "W44 (ADR-0017): v5-sized keys also emitted — 'trading_metrics_ext_sized' / "
+            "'per_year_sized' / 'positive_year_fraction_sized' / 'acted_rule_sized' (unit rows "
+            "kept under '*_unit'); --profile v5 gates the sized rows"
         )
     # per-killzone classification metrics on the filtered event set
     per_kz: dict = {}
@@ -972,6 +1084,16 @@ def _recompute_from_oos(
             "n_events_oos": int(len(kept)),
         }
         m["n_acted_trades"] = int(len(acted))
+    if has_size and len(acted):
+        # W44 (ADR-0017): keep the unit trading blocks under '*_unit' so the v5 sized
+        # view (:func:`_sized_view`) can report unit alongside sized. New keys only —
+        # the v1-v4 check paths and notes are unchanged.
+        m["cost_sweep_unit"] = m.get("cost_sweep")
+        m["oos_trading_unit"] = m.get("oos_trading")
+        m["trading_metrics_ext_unit"] = m.get("trading_metrics_ext")
+        m["per_year_unit"] = m.get("per_year")
+        m["positive_year_fraction_unit"] = m.get("positive_year_fraction")
+        m["acted_rule_unit"] = m.get("acted_rule")
     m["killzone_filter"] = {
         "excluded": sorted(excl),
         "source": f"oos:{oos_path}",
@@ -1076,13 +1198,16 @@ def run_p_value(metrics: dict, profile: str = "v2") -> tuple[float, str]:
     metrics.json; else derived from the gated cost_sweep row's bootstrap CI
     (normal approx: SE = (hi-lo)/(2*z_0.975), p = 1 - Phi(exp/SE)). v2/v3/v4 gate at the
     per-killzone realistic-cost row (cost_R == 1.0 multiplier), v1 at the 0.1R row.
+    v5 (W44, ADR-0017) reads the SIZED gated row (the sized view's cost_sweep[1.0]).
     No CI -> p = 1.0 (never a pass).
     """
     for path in ("holm_p_value", "overfit.holm_p_value", "p_value"):
         v, found = _get(metrics, path)
         if found and _is_num(v):
             return float(v), path
-    want = V2_GATE_COST_MULT if profile in ("v2", "v3", "v4") else GATE_COST_R
+    if profile == "v5":  # W44 (ADR-0017): p-value on the sized gated row
+        metrics, _mode = _sized_view(metrics)
+    want = V2_GATE_COST_MULT if profile in ("v2", "v3", "v4", "v5") else GATE_COST_R
     sweep, found = _get(metrics, "cost_sweep")
     if found and isinstance(sweep, list):
         for e in sweep:
@@ -1889,9 +2014,9 @@ def evaluate_matrix(
     else:
         pbo_note_ok = False
         lines.append("MATRIX PBO NOTE: no run logged overfit.pbo — cannot assess; FAIL")
-    # DSR N=M check (v2/v3/v4 only)
+    # DSR N=M check (v2/v3/v4/v5 only)
     n_ok = True
-    if profile in ("v2", "v3", "v4"):
+    if profile in ("v2", "v3", "v4", "v5"):
         bad = [(name, n) for name, _, _, _, _, n, _ in run_rows if n != m_matrix]
         n_ok = not bad
         lines.append(
@@ -1903,13 +2028,13 @@ def evaluate_matrix(
         lines.append(
             "DSR N note (v1): logged n_trials per run "
             + str([(name, n) for name, _, _, _, _, n, _ in run_rows])
-            + "; N=M enforced only in profile v2/v3/v4"
+            + "; N=M enforced only in profile v2/v3/v4/v5"
         )
-    verdict = fw_pass and pbo_note_ok and (n_ok if profile in ("v2", "v3", "v4") else True)
+    verdict = fw_pass and pbo_note_ok and (n_ok if profile in ("v2", "v3", "v4", "v5") else True)
     lines.append(
         f"RESULT: {'PASS' if verdict else 'FAIL'} (family-wise Holm {'PASS' if fw_pass else 'FAIL'}, "
         f"matrix PBO note {'OK' if pbo_note_ok else 'FAIL'}"
-        + (f", N=M {'OK' if n_ok else 'FAIL'}" if profile in ("v2", "v4") else "")
+        + (f", N=M {'OK' if n_ok else 'FAIL'}" if profile in ("v2", "v4", "v5") else "")
         + ")"
     )
     return "\n".join(lines), (0 if verdict else 1)
@@ -1923,6 +2048,7 @@ def render(
         "v2": "EVAL GATE v2 (ROUND11_next-phase §5 Tier-1)",
         "v3": "EVAL GATE v3 (v2 + W40 trading metrics — additive, v1/v2 unchanged)",
         "v4": "EVAL GATE v4 (v2 + three-valued per-kz expectancy verdict — ADR-0016)",
+        "v5": "EVAL GATE v5 (v4 checks + trading ext on SIZED returns ret_R*size — ADR-0017)",
     }
     title = titles.get(profile, f"EVAL GATE ({profile})")
     lines = [f"{title}, profile {profile} — {source}"]
@@ -1946,7 +2072,9 @@ def render(
         f"({n_gating - n_fail}/{n_gating} checks passed)"
     )
     if n_insuff:
-        result += f"; {n_insuff} INSUFFICIENT reported separately (not gating, ADR-0016)"
+        # v5 inherits v4's three-valued block (ADR-0016); v5 itself is ADR-0017
+        adr = "ADR-0017" if profile == "v5" else "ADR-0016"
+        result += f"; {n_insuff} INSUFFICIENT reported separately (not gating, {adr})"
     lines.append(result)
     return "\n".join(lines)
 
@@ -1961,14 +2089,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--profile",
-        choices=["v1", "v2", "v3", "v4"],
+        choices=["v1", "v2", "v3", "v4", "v5"],
         default="v1",
         help="v1 = ROUND5 gate (default, unchanged, for comparability); v2 = ROUND11_next-phase §5 "
         "(per-killzone realistic costs, >=2/3 killzones, DSR>=0.90 with N=M logged); v3 = v2 + "
         "ADDITIVE W40 trading-metric gates on metrics['trading_metrics_ext'] "
         "(profit_factor>=1.5, calmar>=0.3, sortino_annualized>0, kelly_f>0); v4 = v2 with a "
         "THREE-VALUED per-kz expectancy verdict (PASS/FAIL/INSUFFICIENT when n_kz < "
-        f"{V4_MIN_N_KZ}, INSUFFICIENT not gating; ADR-0016) — v1/v2/v3 unchanged",
+        f"{V4_MIN_N_KZ}, INSUFFICIENT not gating; ADR-0016); v5 = v4 checks + trading ext "
+        "re-run on the SIZED rows (cost_sweep_sized / trading_metrics_ext_sized / "
+        "per_year_sized on ret_R*size; size absent -> unit) — ADR-0017 — v1/v2/v3/v4 unchanged",
     )
     ap.add_argument(
         "--costs",
@@ -2052,6 +2182,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"EVAL GATE: killzone filter failed: {e}", file=sys.stderr)
             return 2
     cmap = cost_model_from_metrics(metrics, args.costs)
+    if args.profile == "v5":  # W44 (ADR-0017): say which rows v5 gates
+        _view, mode = _sized_view(metrics)
+        if mode == "sized":
+            kz_notes.append(
+                "profile v5 (ADR-0017): trading blocks gated on SIZED returns ret_R*size — "
+                "cost_sweep_sized / oos_trading_sized / trading_metrics_ext_sized / "
+                "per_year_sized / positive_year_fraction_sized (unit rows under '*_unit')"
+            )
+        else:
+            kz_notes.append(
+                "profile v5 (ADR-0017): no sized recompute present (oos parquet has no 'size' "
+                "column) — size treated as 1; v5 gates the UNIT trading rows (== v4 + unit ext)"
+            )
     checks = evaluate(metrics, profile=args.profile, cost_model=cmap)
     print(render(checks, str(path), profile=args.profile, notes=kz_notes))
     return 0 if all(c.ok for c in checks) else 1

@@ -1111,3 +1111,223 @@ def test_v1_v2_v3_golden_output_unchanged_by_v4():
     assert (
         "RESULT: FAIL (21/22 checks passed)" in out_fail
     )  # only the PM cell fails in v2 (3 kz: 2/3 summary still passes)
+
+
+# ---------------------------------------------------------------------------
+# Gate v5 (W44, ADR-0017): v4 checks + W40 trading-ext gates re-run on the SIZED
+# rows (cost_sweep_sized / oos_trading_sized / trading_metrics_ext_sized /
+# per_year_sized / positive_year_fraction_sized / acted_rule_sized — everything
+# computed on ret_R*size). Size absent -> unit (size=1). v1/v2/v3/v4 stay
+# byte-identical (golden below).
+# ---------------------------------------------------------------------------
+
+GOLDEN_V4 = """EVAL GATE v4 (v2 + three-valued per-kz expectancy verdict — ADR-0016), profile v4 — FIXTURE
+[PASS] cost_model_covers_killzones value={'SB_AM': 0.112, 'SB_PM': 0.125, 'SB_London': 1.2} :: per-killzone realistic cost_R: {'SB_AM': 0.112, 'SB_PM': 0.125, 'SB_London': 1.2}
+[PASS] pooled_pr_auc_ci_lower>base(0.3800) value=0.42 :: pooled OOS PR-AUC CI lower 0.4200 must be > pooled base rate 0.3800 (v2 #1)
+[PASS] per_kz_ci_lower>max(0.325,base) in >=2/3 kz value=3 :: SB_AM: lo=0.44 vs >0.400 CLEAR; SB_London: lo=0.4 vs >0.360 CLEAR; SB_PM: lo=0.41 vs >0.370 CLEAR
+[PASS] expectancy_R@1.0R(per-kz)>=0.05R value=0.08 :: acted expectancy at per-kz realistic cost 0.08 must be >= 0.05R; per-kz expectancy at realistic cost: SB_AM=0.09, SB_London=0.07, SB_PM=0.069
+[PASS] expectancy_ci_lower>0 @per-kz cost value=0.03 :: expectancy CI lower 0.03 at per-kz realistic cost must be > 0
+[PASS] n_trades>=300 value=400 :: n_trades 400 at realistic cost must be >= 300
+[PASS] per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0) value=0.09 :: SB_AM at the realistic per-kz cost: expectancy_R 0.09 must be >= 0.05R and CI lower 0.04 must be > 0
+[PASS] per_kz_expectancy.SB_London@1.0R(exp>=0.05R,ci>0) value=0.07 :: SB_London at the realistic per-kz cost: expectancy_R 0.07 must be >= 0.05R and CI lower 0.02 must be > 0
+[INSUFFICIENT] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=0.069 :: SB_PM at the realistic per-kz cost: expectancy_R 0.069 must be >= 0.05R and CI lower -0.612 must be > 0; verdict=INSUFFICIENT (n_kz=30 < MIN_N_KZ=40 on the filtered OOS set — too few trades to gate; reported, NOT gating; ADR-0016)
+[PASS] per_kz_expectancy>=2/3 value=2 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0), v4 three-valued (ADR-0016): 2 PASS / 0 FAIL / 1 INSUFFICIENT — INSUFFICIENT excluded from the ratio: 2/2 = 1.000 of the gating killzones pass, need >= 2 (>= 2/3 of the 2 gating killzones, and >= 1 PASS); INSUFFICIENT (not gating): SB_PM; SB_AM: exp=0.09 ci_lo=0.04 n=200 PASS; SB_London: exp=0.07 ci_lo=0.02 n=80 PASS; SB_PM: exp=0.069 ci_lo=-0.612 n=30 INSUFFICIENT
+[PASS] pbo<=0.10 value=0.05 :: PBO 0.05 must be <= 0.1 (primary; matrix bar 0.35 in --matrix mode)
+[PASS] dsr_corrected>=0.90 & N logged value=0.95 :: corrected DSR 0.95 must be >= 0.9 with n_trials (N=M) logged; logged N=24
+[PASS] mcc>=0.05 value=0.1 :: MCC 0.1 must be >= 0.05
+[PASS] ece<=0.05 value=0.03 :: ECE 0.03 must be <= 0.05
+[PASS] brier<brier_base_rate value=0.2 :: Brier 0.2 must be < base-rate constant 0.2356
+[PASS] conformal_coverage_oos in [0.85,0.95] value=0.9 :: OOS conformal coverage 0.9 must be in [0.85, 0.95]
+[PASS] coverage_per_kz.SB_AM in [0.85,0.95] value=0.9 :: per-killzone OOS coverage SB_AM 0.9 must be in [0.85, 0.95]
+[PASS] coverage_per_kz.SB_London in [0.85,0.95] value=0.91 :: per-killzone OOS coverage SB_London 0.91 must be in [0.85, 0.95]
+[PASS] coverage_per_kz.SB_PM in [0.85,0.95] value=0.89 :: per-killzone OOS coverage SB_PM 0.89 must be in [0.85, 0.95]
+[PASS] positive_year_fraction>=0.6 value=0.7 :: positive-year fraction 0.7 must be >= 0.6
+[PASS] breakeven_cost_R>=0.2R value=0.3 :: breakeven cost 0.3R must be >= 0.2R (realistic cost ~0.11-0.13R RTH, ~1.2R at 03:00 on ES)
+[PASS] constant_model_folds<50% value=0.1 :: constant-model folds 10/100 = 0.10 must be < 50%
+RESULT: PASS (21/21 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)"""
+
+
+def _synthetic_oos_parquet_sized(tmp_path: Path, size: float | dict) -> Path:
+    """Same 120-event synthetic OOS parquet as _synthetic_oos_parquet PLUS a causal
+    'size' column: a scalar applied to every row, or a {killzone: size} map."""
+    import pandas as pd
+
+    p = _synthetic_oos_parquet(tmp_path)
+    df = pd.read_parquet(p)
+    if isinstance(size, dict):
+        df["size"] = df["killzone"].map(size).astype(float)
+    else:
+        df["size"] = float(size)
+    out = tmp_path / "oos_predictions_sized.parquet"
+    df.to_parquet(out)
+    return out
+
+
+def test_v1_v2_v3_v4_golden_output_unchanged_by_v5():
+    """Backward compatibility (ADR-0017): profiles v1/v2/v3/v4 render BYTE-IDENTICAL
+    output after the v5 change — the existing golden test covers v1/v2/v3; v4 is
+    pinned here on the _v4_fixture shape."""
+    assert eval_gate.render(
+        eval_gate.evaluate(passing_metrics(), profile="v1"), "FIXTURE", profile="v1"
+    ) == GOLDEN_V1
+    assert (
+        eval_gate.render(
+            eval_gate.evaluate(passing_metrics_v2(), profile="v2", cost_model=ES_COSTS),
+            "FIXTURE",
+            profile="v2",
+        )
+        == GOLDEN_V2
+    )
+    assert (
+        eval_gate.render(
+            eval_gate.evaluate(passing_metrics_v2(), profile="v3", cost_model=ES_COSTS),
+            "FIXTURE",
+            profile="v3",
+        )
+        == GOLDEN_V3
+    )
+    out_v4 = eval_gate.render(
+        eval_gate.evaluate(_v4_fixture(), profile="v4", cost_model=ES_COSTS), "FIXTURE", profile="v4"
+    )
+    assert out_v4 == GOLDEN_V4
+    with pytest.raises(ValueError, match="v5"):
+        eval_gate.evaluate(passing_metrics_v2(), profile="v9")
+
+
+def test_v5_sized_parquet_emits_sized_keys_and_gates_sized_rows(tmp_path):
+    """With a 'size' column in the oos parquet the recompute emits the v5 sized keys
+    (cost_sweep_sized / oos_trading_sized / trading_metrics_ext_sized / per_year_sized /
+    positive_year_fraction_sized / acted_rule_sized) and keeps the unit rows under
+    '*_unit'; profile v5 gates the SIZED rows (uniform size=2 doubles the gated
+    expectancy) while v4 on the same recomputed metrics still gates the unit rows."""
+    oos = _synthetic_oos_parquet_sized(tmp_path, 2.0)
+    m = passing_metrics_v2()
+    m["cost_model"] = dict(ES_COSTS)
+    m2, notes = eval_gate.apply_killzone_filter(m, "SB_London", oos_path=str(oos))
+    # sized keys present, unit keys preserved
+    for k in (
+        "cost_sweep_sized",
+        "oos_trading_sized",
+        "trading_metrics_ext_sized",
+        "per_year_sized",
+        "positive_year_fraction_sized",
+        "acted_rule_sized",
+    ):
+        assert k in m2, k
+    for k in ("cost_sweep_unit", "oos_trading_unit", "trading_metrics_ext_unit", "per_year_unit"):
+        assert k in m2, k
+    assert any("v5-sized keys" in n for n in notes)
+    row1 = next(r for r in m2["cost_sweep"] if abs(r["cost_R"] - 1.0) < 1e-9)
+    row1s = next(r for r in m2["cost_sweep_sized"] if abs(r["cost_R"] - 1.0) < 1e-9)
+    # uniform size=2 scales the net exactly by 2 (cost scales with |pos*size| too)
+    assert row1s["expectancy_R"] == pytest.approx(2.0 * row1["expectancy_R"], rel=1e-9)
+    assert row1s["expectancy_ci_lower"] == pytest.approx(2.0 * row1["expectancy_ci_lower"], rel=1e-9)
+    assert m2["trading_metrics_ext_sized"]["cum_R"] == pytest.approx(
+        2.0 * m2["trading_metrics_ext"]["cum_R"], rel=1e-9
+    )
+    assert m2["acted_rule_sized"]["n_trades"] == 80
+    assert m2["acted_rule_sized"]["n_trades_sized"] == 80
+    # v5 gates the sized row, v4 the unit row, on the SAME recomputed metrics
+    by5 = {c.name: c for c in eval_gate.evaluate(m2, profile="v5", cost_model=ES_COSTS)}
+    by4 = {c.name: c for c in eval_gate.evaluate(m2, profile="v4", cost_model=ES_COSTS)}
+    chk = "expectancy_R@1.0R(per-kz)>=0.05R"
+    assert by5[chk].value == pytest.approx(row1s["expectancy_R"], rel=1e-9)
+    assert by4[chk].value == pytest.approx(row1["expectancy_R"], rel=1e-9)
+    # v5 appends the W40 trading-ext gates on the SIZED ext block
+    ext_names = [c.name for c in eval_gate.evaluate(m2, profile="v5", cost_model=ES_COSTS)]
+    assert any(n.startswith("trading_ext.") for n in ext_names)
+    assert not any(n.startswith("trading_ext.") for n in by4)
+    # sized view helper
+    view, mode = eval_gate._sized_view(m2)
+    assert mode == "sized" and view["cost_sweep"] is m2["cost_sweep_sized"]
+    assert view["cost_sweep_unit"] is m2["cost_sweep"]
+    assert view["sizing_mode"] == "sized"
+
+
+def test_v5_size_absent_is_unit(tmp_path):
+    """No 'size' column (the unit champion): no sized keys are emitted, _sized_view
+    falls back to unit (size=1), and v5's gated expectancy equals v4's unit value."""
+    oos = _synthetic_oos_parquet(tmp_path)  # no size column
+    m = passing_metrics_v2()
+    m["cost_model"] = dict(ES_COSTS)
+    m2, notes = eval_gate.apply_killzone_filter(m, "SB_London", oos_path=str(oos))
+    assert "cost_sweep_sized" not in m2
+    assert not any("v5-sized keys" in n for n in notes)
+    view, mode = eval_gate._sized_view(m2)
+    assert mode == "unit" and view["cost_sweep"] is m2["cost_sweep"]
+    by5 = {c.name: c for c in eval_gate.evaluate(m2, profile="v5", cost_model=ES_COSTS)}
+    by4 = {c.name: c for c in eval_gate.evaluate(m2, profile="v4", cost_model=ES_COSTS)}
+    chk = "expectancy_R@1.0R(per-kz)>=0.05R"
+    assert by5[chk].value == pytest.approx(by4[chk].value, rel=1e-12)
+    # v5 on unit == v4 + the W40 trading-ext gates on the (unit) ext block, which the
+    # --oos recompute emits -> 4 extra checks (profit_factor/calmar/sortino/kelly_f)
+    checks5 = eval_gate.evaluate(m2, profile="v5", cost_model=ES_COSTS)
+    n4 = len(eval_gate.evaluate(m2, profile="v4", cost_model=ES_COSTS))
+    assert len(checks5) == n4 + 4
+    assert sum(1 for c in checks5 if c.name.startswith("trading_ext.")) == 4
+
+
+def test_v5_sized_gate_bites_when_sizing_shrinks_edge(tmp_path):
+    """uniform size=0.01: the sized gated expectancy ~0.0033R < 0.05R -> v5 FAILS the
+    expectancy check while v4 on the same recompute passes (unit 0.33R): v5 really
+    reads the sized rows."""
+    oos = _synthetic_oos_parquet_sized(tmp_path, 0.01)
+    m = passing_metrics_v2()
+    m["cost_model"] = dict(ES_COSTS)
+    m2, _ = eval_gate.apply_killzone_filter(m, "SB_London", oos_path=str(oos))
+    by5 = {c.name: c for c in eval_gate.evaluate(m2, profile="v5", cost_model=ES_COSTS)}
+    by4 = {c.name: c for c in eval_gate.evaluate(m2, profile="v4", cost_model=ES_COSTS)}
+    chk = "expectancy_R@1.0R(per-kz)>=0.05R"
+    assert not by5[chk].ok and by5[chk].value < 0.05
+    assert by4[chk].ok and by4[chk].value >= 0.05
+    # per-killzone sized cells scale too (AM 0.388 -> 0.00388 < 0.05R)
+    assert not by5["per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)"].ok
+
+
+def test_v5_accepted_everywhere_profiles_are_parsed(tmp_path, capsys):
+    """'v5' is accepted by evaluate(), run_p_value (sized gated row when present, else
+    unit), the CLI --profile choices, --matrix mode (N=M check + per-run lines) and
+    render()'s title/INSUFFICIENT tag (ADR-0017)."""
+    m = _v4_fixture()
+    checks = eval_gate.evaluate(m, profile="v5", cost_model=ES_COSTS)
+    assert any(c.name.startswith("trading_ext.") or c.name == "trading_metrics_ext" for c in checks)
+    p, src = eval_gate.run_p_value(m, "v5")
+    assert src == "cost_sweep[1.0R].expectancy_ci"
+    out = eval_gate.render(checks, "FIXTURE", profile="v5")
+    assert out.startswith("EVAL GATE v5 (v4 checks + trading ext on SIZED returns ret_R*size — ADR-0017)")
+    assert "ADR-0017" in out.splitlines()[-1]
+
+    # CLI end-to-end on a SIZED parquet: note says v5 gates the sized rows
+    oos = _synthetic_oos_parquet_sized(tmp_path, 2.0)
+    mm = passing_metrics_v2()
+    mm["cost_model"] = dict(ES_COSTS)
+    pth = write(tmp_path, mm)
+    costs = tmp_path / "costs.json"
+    costs.write_text(json.dumps(ES_COSTS))
+    rc = eval_gate.main(
+        [str(pth), "--profile", "v5", "--costs", str(costs), "--exclude-killzones", "SB_London",
+         "--oos", str(oos)]
+    )
+    out = capsys.readouterr().out
+    assert rc in (0, 1)
+    assert "EVAL GATE v5" in out
+    assert "profile v5 (ADR-0017): trading blocks gated on SIZED returns ret_R*size" in out
+
+    # CLI on the UNIT parquet: note says size treated as 1
+    oos_u = _synthetic_oos_parquet(tmp_path)
+    rc = eval_gate.main(
+        [str(pth), "--profile", "v5", "--costs", str(costs), "--exclude-killzones", "SB_London",
+         "--oos", str(oos_u)]
+    )
+    out = capsys.readouterr().out
+    assert rc in (0, 1)
+    assert "size treated as 1; v5 gates the UNIT trading rows" in out
+
+    # matrix mode with v5: N=M check runs, per-run lines carry the profile
+    runs = [_write_v2_run(tmp_path, f"run-{n}") for n in "abc"]
+    matrix = tmp_path / "matrix.json"
+    matrix.write_text(json.dumps({"runs": [str(r) for r in runs]}))
+    rc = eval_gate.main(["--matrix", str(matrix), "--profile", "v5", "--costs", str(costs)])
+    out = capsys.readouterr().out
+    assert rc in (0, 1)
+    assert "profile v5" in out and "DSR N=M CHECK: M=3" in out and "-> OK" in out

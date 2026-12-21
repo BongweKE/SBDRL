@@ -1,0 +1,325 @@
+{
+  "date": "2026-12-21",
+  "branch": "feat/w44-sizing-v5",
+  "adr": "ADR-0017",
+  "run": "pool-w41-5sym-s15-a4dropall-f427791-20261219-144258",
+  "oos": "/home/pro-g/w41-wt/runs/pool-w41-5sym-s15-a4dropall-f427791-20261219-144258-oos.parquet",
+  "metrics": "/home/pro-g/w41-wt/runs/pool-w41-5sym-s15-a4dropall-f427791-20261219-144258-metrics.json",
+  "gate_cmd": "PYTHONPATH=src .venv/bin/python scripts/eval_gate.py <metrics.json> --profile v5 --exclude-killzones SB_London --oos <oos.parquet>",
+  "join": {
+    "dist_dol_R": "features_pool_ES-NAS100USD-NQ-GC-SI_w45_slsweep_tpdol_v2.parquet on (utc=event_time, symbol), 0/2336 NaN",
+    "p_cal": "proba_cal (oos parquet)",
+    "cost_R": "cost_model_pool[symbol][killzone] (metrics.json cost_model, ADR-0014)",
+    "ATR14": "ATR column (features parquet); sigma_ref[sym] = median ATR over that symbol's pre-OOS rows"
+  },
+  "sigma_ref": {
+    "ES": 0.44642857142857145,
+    "GC": 1.2142857142857142,
+    "NAS100USD": 6.198928571428561,
+    "NQ": 0.7857142857142857,
+    "SI": 0.02035714285714363
+  },
+  "unit": {
+    "n_acted": 277,
+    "n_sized_pos": 277,
+    "size_mean": 1.0,
+    "size_max": 1.0,
+    "cum_R": 77.19427637113792,
+    "cum_R_ci": [
+      3.32573989796429,
+      192.55731692985674
+    ],
+    "result": "FAIL",
+    "failing": [
+      "n_trades>=300"
+    ],
+    "insufficient": [
+      "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+    ],
+    "unit_expectancy_R": 0.2786796980907506,
+    "unit_expectancy_ci": [
+      0.012367700923699548,
+      0.6824630041221638
+    ],
+    "unit_cum_R": 77.19427637113792,
+    "unit_cum_R_ci": [
+      3.32573989796429,
+      192.55731692985674
+    ],
+    "n_checks": 25
+  },
+  "arms": {
+    "S1_halfkelly_perb": {
+      "formula": "b_e=min(dist_dol_R,2.0); size=clip(0.5*(p_cal-(1-p_cal)/b_e),0,5)",
+      "size_mean": 0.23947955547020364,
+      "size_max": 0.4578934786989513,
+      "n_acted": 277,
+      "n_sized_pos": 253,
+      "sized_cum_R_net": 7.484202540951419,
+      "sized_cum_R_ci": [
+        -5.235167793171809,
+        23.58516820103063
+      ],
+      "sized_expectancy_R": 0.02958182822510442,
+      "sized_expectancy_ci": [
+        -0.02149439989078789,
+        0.08902471957122518
+      ],
+      "sized_n_trades": 253,
+      "sized_per_kz": {
+        "SB_AM": {
+          "n_trades": 227,
+          "expectancy_R": 0.03377239687667274,
+          "expectancy_ci_lower": -0.019019780539413392
+        },
+        "SB_PM": {
+          "n_trades": 26,
+          "expectancy_R": -0.007005059617434429,
+          "expectancy_ci_lower": -0.15874319942157514
+        }
+      },
+      "sized_ext": {
+        "cum_R": 15.582908948938394,
+        "expectancy_R": 0.06439218573941484,
+        "profit_factor": 2.100254708391094,
+        "calmar": 19.778969314531214,
+        "sortino_annualized": 9.103800035155597,
+        "kelly_f": 0.4048065297621383,
+        "max_drawdown_R": -1.0849115367955167,
+        "sharpe_per_trade": 0.14994113193360048
+      },
+      "v5_result": "FAIL",
+      "v5_gating_pass": 19,
+      "v5_gating_total": 24,
+      "v5_insufficient_line": "; 1 INSUFFICIENT reported separately (not gating, ADR-0017)",
+      "v5_failing": [
+        "expectancy_R@1.0R(per-kz)>=0.05R",
+        "expectancy_ci_lower>0 @per-kz cost",
+        "n_trades>=300",
+        "per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)",
+        "per_kz_expectancy>=2/3"
+      ],
+      "v5_insufficient": [
+        "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+      ],
+      "sized_parquet": "/home/pro-g/w44c-scratch/arms/S1_halfkelly_perb-oos-sized.parquet"
+    },
+    "S2_fullkelly_perb": {
+      "formula": "S1 without the 0.5 (full Kelly), clipped [0,5] \u2014 diagnostic",
+      "size_mean": 0.4789591109404073,
+      "size_max": 0.9157869573979026,
+      "n_acted": 277,
+      "n_sized_pos": 253,
+      "sized_cum_R_net": 14.968405081902837,
+      "sized_cum_R_ci": [
+        -10.470335586343618,
+        47.17033640206126
+      ],
+      "sized_expectancy_R": 0.05916365645020884,
+      "sized_expectancy_ci": [
+        -0.04298879978157578,
+        0.17804943914245036
+      ],
+      "sized_n_trades": 253,
+      "sized_per_kz": {
+        "SB_AM": {
+          "n_trades": 227,
+          "expectancy_R": 0.06754479375334548,
+          "expectancy_ci_lower": -0.038039561078826785
+        },
+        "SB_PM": {
+          "n_trades": 26,
+          "expectancy_R": -0.014010119234868858,
+          "expectancy_ci_lower": -0.3174863988431503
+        }
+      },
+      "sized_ext": {
+        "cum_R": 31.16581789787679,
+        "expectancy_R": 0.12878437147882968,
+        "profit_factor": 2.100254708391094,
+        "calmar": 19.778969314531214,
+        "sortino_annualized": 9.103800035155597,
+        "kelly_f": 0.4048065297621383,
+        "max_drawdown_R": -2.1698230735910333,
+        "sharpe_per_trade": 0.14994113193360048
+      },
+      "v5_result": "FAIL",
+      "v5_gating_pass": 20,
+      "v5_gating_total": 24,
+      "v5_insufficient_line": "; 1 INSUFFICIENT reported separately (not gating, ADR-0017)",
+      "v5_failing": [
+        "expectancy_ci_lower>0 @per-kz cost",
+        "n_trades>=300",
+        "per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)",
+        "per_kz_expectancy>=2/3"
+      ],
+      "v5_insufficient": [
+        "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+      ],
+      "sized_parquet": "/home/pro-g/w44c-scratch/arms/S2_fullkelly_perb-oos-sized.parquet"
+    },
+    "S3_vol_scaled": {
+      "formula": "S1 * clip(sigma_ref/ATR14, 0.5, 2), clipped [0,5]",
+      "size_mean": 0.13288908652381495,
+      "size_max": 0.5182867517376386,
+      "n_acted": 277,
+      "n_sized_pos": 253,
+      "sized_cum_R_net": 5.99207493072393,
+      "sized_cum_R_ci": [
+        -1.7635748786216618,
+        16.820879063778225
+      ],
+      "sized_expectancy_R": 0.023684090635272454,
+      "sized_expectancy_ci": [
+        -0.007688110569123267,
+        0.06453468384719376
+      ],
+      "sized_n_trades": 253,
+      "sized_per_kz": {
+        "SB_AM": {
+          "n_trades": 227,
+          "expectancy_R": 0.025488566034257813,
+          "expectancy_ci_lower": -0.006664401526752236
+        },
+        "SB_PM": {
+          "n_trades": 26,
+          "expectancy_R": 0.007929632344131044,
+          "expectancy_ci_lower": -0.08119861926376418
+        }
+      },
+      "sized_ext": {
+        "cum_R": 10.15136800866701,
+        "expectancy_R": 0.041947801688706605,
+        "profit_factor": 2.3490667754212256,
+        "calmar": 24.83602636578512,
+        "sortino_annualized": 10.868322996071594,
+        "kelly_f": 0.4437765247909096,
+        "max_drawdown_R": -0.5628490157668399,
+        "sharpe_per_trade": 0.1414966255154842
+      },
+      "v5_result": "FAIL",
+      "v5_gating_pass": 19,
+      "v5_gating_total": 24,
+      "v5_insufficient_line": "; 1 INSUFFICIENT reported separately (not gating, ADR-0017)",
+      "v5_failing": [
+        "expectancy_R@1.0R(per-kz)>=0.05R",
+        "expectancy_ci_lower>0 @per-kz cost",
+        "n_trades>=300",
+        "per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)",
+        "per_kz_expectancy>=2/3"
+      ],
+      "v5_insufficient": [
+        "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+      ],
+      "sized_parquet": "/home/pro-g/w44c-scratch/arms/S3_vol_scaled-oos-sized.parquet"
+    },
+    "S4_dd_cushion": {
+      "formula": "S1 * max(0, 1 - DD/(0.2*equity)); equity = causal cumsum of unit net (ret_R-cost_R*|pos| on acted) up to t-1; DD vs running peak",
+      "size_mean": 0.02112497681381151,
+      "size_max": 0.40045024356943637,
+      "n_acted": 277,
+      "n_sized_pos": 29,
+      "sized_cum_R_net": 0.08494370998710185,
+      "sized_cum_R_ci": [
+        -1.2695081936536967,
+        1.55060544266611
+      ],
+      "sized_expectancy_R": 0.0029290934478310984,
+      "sized_expectancy_ci": [
+        -0.048712905168845536,
+        0.05051231882437187
+      ],
+      "sized_n_trades": 29,
+      "sized_per_kz": {
+        "SB_AM": {
+          "n_trades": 26,
+          "expectancy_R": 0.006047584468672489,
+          "expectancy_ci_lower": -0.04956490889133242
+        },
+        "SB_PM": {
+          "n_trades": 3,
+          "expectancy_R": -0.024097828732794285,
+          "expectancy_ci_lower": -0.03232954098142251
+        }
+      },
+      "sized_ext": {
+        "cum_R": 0.45408521130830803,
+        "expectancy_R": 0.0168179707891966,
+        "profit_factor": 1.4520981191386657,
+        "calmar": 0.9791141496122987,
+        "sortino_annualized": 1.1549862773925799,
+        "kelly_f": 0.21909202737902372,
+        "max_drawdown_R": -0.638636126623962,
+        "sharpe_per_trade": 0.1294295307825748
+      },
+      "v5_result": "FAIL",
+      "v5_gating_pass": 17,
+      "v5_gating_total": 23,
+      "v5_insufficient_line": "; 2 INSUFFICIENT reported separately (not gating, ADR-0017)",
+      "v5_failing": [
+        "expectancy_R@1.0R(per-kz)>=0.05R",
+        "expectancy_ci_lower>0 @per-kz cost",
+        "n_trades>=300",
+        "per_kz_expectancy>=2/3",
+        "positive_year_fraction>=0.6",
+        "trading_ext.profit_factor>=1.5"
+      ],
+      "v5_insufficient": [
+        "per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0)",
+        "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+      ],
+      "sized_parquet": "/home/pro-g/w44c-scratch/arms/S4_dd_cushion-oos-sized.parquet"
+    },
+    "S5_uniform_half": {
+      "formula": "size = 0.5 uniform \u2014 control",
+      "size_mean": 0.5,
+      "size_max": 0.5,
+      "n_acted": 277,
+      "n_sized_pos": 277,
+      "sized_cum_R_net": 38.59713818556896,
+      "sized_cum_R_ci": [
+        1.662869948982145,
+        96.27865846492837
+      ],
+      "sized_expectancy_R": 0.1393398490453753,
+      "sized_expectancy_ci": [
+        0.006183850461849774,
+        0.3412315020610819
+      ],
+      "sized_n_trades": 277,
+      "sized_per_kz": {
+        "SB_AM": {
+          "n_trades": 247,
+          "expectancy_R": 0.1520964578300913,
+          "expectancy_ci_lower": 0.007713124184652794
+        },
+        "SB_PM": {
+          "n_trades": 30,
+          "expectancy_R": 0.03431043671788056,
+          "expectancy_ci_lower": -0.3058993863951808
+        }
+      },
+      "sized_ext": {
+        "cum_R": 54.13101143106398,
+        "expectancy_R": 0.20350004297392474,
+        "profit_factor": 2.866586601071172,
+        "calmar": 26.883101932056626,
+        "sortino_annualized": 16.681567852691977,
+        "kelly_f": 0.5091723077816351,
+        "max_drawdown_R": -2.7727851164593114,
+        "sharpe_per_trade": 0.13687259476437275
+      },
+      "v5_result": "FAIL",
+      "v5_gating_pass": 23,
+      "v5_gating_total": 24,
+      "v5_insufficient_line": "; 1 INSUFFICIENT reported separately (not gating, ADR-0017)",
+      "v5_failing": [
+        "n_trades>=300"
+      ],
+      "v5_insufficient": [
+        "per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0)"
+      ],
+      "sized_parquet": "/home/pro-g/w44c-scratch/arms/S5_uniform_half-oos-sized.parquet"
+    }
+  }
+}
