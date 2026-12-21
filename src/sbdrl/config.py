@@ -147,6 +147,17 @@ class FeatureConfig:
     # Default ON; the off arm is the train-side `--extra-drop-cols htf_` prefix drop
     # (select_feature_cols), so features and train-days are never confounded (W15c lesson).
     enable_htf_ref_features: bool = True
+    # W46 (lit-dl-drl DO-NEXT: regime as input, never a hard filter): the ``hmm_``
+    # regime group (features/hmm.py + models/hmm.py). OFF by default so a plain
+    # features run is unchanged; when ON, ``pipeline.build_features`` bakes the group
+    # into the features parquet. The train-side arm is Modal ``--job train
+    # --hmm-regimes K`` (train.load_event_dataset computes the SAME group on the fly
+    # from the features parquet's Close column — no pool rebuild needed).
+    enable_hmm_features: bool = False
+    hmm_states: int = 3  # number of HMM states (2..6)
+    hmm_window_days: int = 60  # rolling fit window (1h bars) ending strictly before the refit day
+    hmm_refit_every_days: int = 7  # refit cadence in trading days (params always from bars < t)
+    hmm_min_history_days: int = 20  # min history before the first refit (uniform fallback before)
 
 
 @dataclass(frozen=True)

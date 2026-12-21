@@ -53,6 +53,7 @@ from sbdrl.data.news import (
 )
 from sbdrl.data.sessions import add_killzone_flags, add_session_flags, add_time_features
 from sbdrl.eval.costs import cost_model_per_killzone
+from sbdrl.features.hmm import add_hmm_features
 from sbdrl.features.htf import add_htf_ref_features
 from sbdrl.features.ict import (
     detect_fvg,
@@ -156,6 +157,25 @@ def build_features(
     # Needs the fvg_*/swing_*/dol_* columns above, so it is concatenated after them; all
     # causal (closed bars <= t only) — see docs/features.md §9 and the W41 research note.
     df = pd.concat([df, add_ote_session_features(df, df["ATR"], cfg.features.fvg_max_age)], axis=1)
+    # W46 (lit-dl-drl DO-NEXT: regime as input, never a hard filter): the ``hmm_``
+    # regime group (features/hmm.py + models/hmm.py) — causal rolling 60d 1h fit, bars
+    # < t only, zero-NaN. OFF by default (byte-identical features); ON bakes the group
+    # into the features parquet. The train-side arm is Modal ``--job train
+    # --hmm-regimes K``, which computes the same group from the parquet's Close column.
+    if cfg.features.enable_hmm_features:
+        df = pd.concat(
+            [
+                df,
+                add_hmm_features(
+                    df,
+                    n_states=cfg.features.hmm_states,
+                    window_days=cfg.features.hmm_window_days,
+                    refit_every_days=cfg.features.hmm_refit_every_days,
+                    min_history_days=cfg.features.hmm_min_history_days,
+                ),
+            ],
+            axis=1,
+        )
     df = add_fracdiff_returns(df, cfg.features.fracdiff_window, d=cfg.features.fracdiff_d)
     return df
 

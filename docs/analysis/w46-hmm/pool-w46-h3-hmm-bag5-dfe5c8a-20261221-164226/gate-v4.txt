@@ -1,0 +1,26 @@
+EVAL GATE v4 (v2 + three-valued per-kz expectancy verdict — ADR-0016), profile v4 — /tmp/w46-gate/pool-w46-h3-hmm-bag5-dfe5c8a-20261221-164226/metrics.json
+[note] killzone filter (--exclude-killzones ['SB_London']), recomputed from /tmp/w46-gate/pool-w46-h3-hmm-bag5-dfe5c8a-20261221-164226/oos.parquet: 1717/2336 OOS events kept
+[note] pooled multi-symbol cost model (ADR-0014): per-row cost = cost_model_pool[symbol][killzone] over symbols ['ES', 'GC', 'NAS100USD', 'NQ', 'SI']
+[note] recomputed on the filtered event set: cost_sweep (same grid, per-kz multiplier costs + per-kz bootstrap CI at the cost_R==1.0 row), per_killzone classification, per_year / positive_year_fraction, acted_rule / oos_trading, trading_metrics_ext (W40: reported in v2, gated in v3 — spec docs/research/trading-metrics-spec-2026-12-19.md)
+[PASS] cost_model_covers_killzones value={'ES': {'SB_AM': 0.11237458193979934, 'SB_London': 1.2, 'SB_PM': 0.12537313432835906}, 'NAS100USD': {'SB_AM': 0.029295853241727007, 'SB_London': 0.19319227230911282, 'SB_PM': 0.03549845750750155}, 'NQ': {'SB_AM': 0.02736156351791531, 'SB_London': 0.35294117647064216, 'SB_PM': 0.039344262295081964}, 'GC': {'SB_AM': 0.06807131280388899, 'SB_London': 0.7216494845360509, 'SB_PM': 0.1900452488687986}, 'SI': {'SB_AM': 3.5593220338982845, 'SB_London': 27.814569536424138, 'SB_PM': 5.029940119760431}} :: pooled per-symbol realistic cost_R (ADR-0014): {'ES': {'SB_AM': 0.11237458193979934, 'SB_London': 1.2, 'SB_PM': 0.12537313432835906}, 'NAS100USD': {'SB_AM': 0.029295853241727007, 'SB_London': 0.19319227230911282, 'SB_PM': 0.03549845750750155}, 'NQ': {'SB_AM': 0.02736156351791531, 'SB_London': 0.35294117647064216, 'SB_PM': 0.039344262295081964}, 'GC': {'SB_AM': 0.06807131280388899, 'SB_London': 0.7216494845360509, 'SB_PM': 0.1900452488687986}, 'SI': {'SB_AM': 3.5593220338982845, 'SB_London': 27.814569536424138, 'SB_PM': 5.029940119760431}}
+[PASS] pooled_pr_auc_ci_lower>base(0.4589) value=0.6359417763815886 :: pooled OOS PR-AUC CI lower 0.6359 must be > pooled base rate 0.4589 (v2 #1)
+[PASS] per_kz_ci_lower>max(0.325,base) in >=2/2 kz value=2 :: SB_AM: lo=0.7213405377828072 vs >0.554 CLEAR; SB_PM: lo=0.38528759541761337 vs >0.325 CLEAR
+[PASS] expectancy_R@1.0R(per-kz)>=0.05R value=0.17683085646669597 :: acted expectancy at per-kz realistic cost 0.17683085646669597 must be >= 0.05R; per-kz expectancy at realistic cost: SB_AM=0.21641923618225237, SB_PM=-0.23123398060134698
+[FAIL] expectancy_ci_lower>0 @per-kz cost value=-0.07184415678029407 :: expectancy CI lower -0.07184415678029407 at per-kz realistic cost must be > 0
+[FAIL] n_trades>=300 value=294 :: n_trades 294 at realistic cost must be >= 300
+[FAIL] per_kz_expectancy.SB_AM@1.0R(exp>=0.05R,ci>0) value=0.21641923618225237 :: SB_AM at the realistic per-kz cost: expectancy_R 0.21641923618225237 must be >= 0.05R and CI lower -0.058259312633001256 must be > 0
+[INSUFFICIENT] per_kz_expectancy.SB_PM@1.0R(exp>=0.05R,ci>0) value=-0.23123398060134698 :: SB_PM at the realistic per-kz cost: expectancy_R -0.23123398060134698 must be >= 0.05R and CI lower -0.7326955420963113 must be > 0; verdict=INSUFFICIENT (n_kz=26 < MIN_N_KZ=40 on the filtered OOS set — too few trades to gate; reported, NOT gating; ADR-0016)
+[FAIL] per_kz_expectancy>=2/3 value=0 :: per-killzone expectancy at realistic cost (exp>=0.05R AND ci_lower>0), v4 three-valued (ADR-0016): 0 PASS / 1 FAIL / 1 INSUFFICIENT — INSUFFICIENT excluded from the ratio: 0/1 = 0.000 of the gating killzones pass, need >= 1 (>= 2/3 of the 1 gating killzones, and >= 1 PASS); INSUFFICIENT (not gating): SB_PM; SB_AM: exp=0.21641923618225237 ci_lo=-0.058259312633001256 n=268 fail; SB_PM: exp=-0.23123398060134698 ci_lo=-0.7326955420963113 n=26 INSUFFICIENT
+[PASS] pbo<=0.10 value=0.013 :: PBO 0.013 must be <= 0.1 (primary; matrix bar 0.35 in --matrix mode)
+[PASS] dsr_corrected>=0.90 & N logged value=0.9998772730521436 :: corrected DSR 0.9998772730521436 must be >= 0.9 with n_trials (N=M) logged; logged N=95
+[PASS] mcc>=0.05 value=0.34842263556848857 :: MCC 0.34842263556848857 must be >= 0.05
+[PASS] ece<=0.05 value=0.0458021158528353 :: ECE 0.0458021158528353 must be <= 0.05
+[PASS] brier<brier_base_rate value=0.21264796513790893 :: Brier 0.21264796513790893 must be < base-rate constant 0.2483
+[PASS] conformal_coverage_oos in [0.85,0.95] value=0.8839897260273972 :: OOS conformal coverage 0.8839897260273972 must be in [0.85, 0.95]
+[PASS] coverage_per_kz.SB_AM in [0.85,0.95] value=0.8816621499548328 :: per-killzone OOS coverage SB_AM 0.8816621499548328 must be in [0.85, 0.95]
+[PASS] coverage_per_kz.SB_London in [0.85,0.95] value=0.8885298869143781 :: per-killzone OOS coverage SB_London 0.8885298869143781 must be in [0.85, 0.95]
+[PASS] coverage_per_kz.SB_PM in [0.85,0.95] value=0.8836065573770492 :: per-killzone OOS coverage SB_PM 0.8836065573770492 must be in [0.85, 0.95]
+[PASS] positive_year_fraction>=0.6 value=1.0 :: positive-year fraction 1.0 must be >= 0.6
+[PASS] breakeven_cost_R>=0.2R value=2.488366655194574 :: breakeven cost 2.488366655194574R must be >= 0.2R (realistic cost ~0.11-0.13R RTH, ~1.2R at 03:00 on ES)
+[PASS] constant_model_folds<50% value=0.0 :: constant-model folds 0/223 = 0.00 must be < 50%
+RESULT: FAIL (16/20 checks passed); 1 INSUFFICIENT reported separately (not gating, ADR-0016)

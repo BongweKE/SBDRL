@@ -130,6 +130,21 @@ windows):
   (synthetic n~600 run: see tests + docs/evaluation.md); selection stays on val
   Brier only. At small per-fold tails isotonic overfits (step-like map, ECE up),
   Platt-on-logit is the simpler calibrator and auto picks it there.
+
+W46 (lit-dl-drl DO-NEXT "regime as input, never a hard filter" + pipeline-audit Q6):
+- **``hmm_regimes``** (default 0 = off, byte-identical): computes the causal ``hmm_``
+  regime group (features/hmm.py + models/hmm.py — rolling 60d window of 1h log returns
+  per symbol, refit every 7 trading days on bars strictly before the refit day; per-bar
+  FORWARD-FILTERED posteriors broadcast from the 1h grid to 1m bars after the 1h bar
+  closes; zero-NaN uniform fallback before the first refit) from the features parquet's
+  Close column inside ``load_event_dataset``. The group is a plain feature group
+  (FEATURE_GROUPS["hmm_"], ablatable with ``--extra-drop-cols hmm_``) — never a filter.
+- **``seed_bag``** (default 1 = off, byte-identical): after the single-seed lgbm
+  mini-grid selection, the SELECTED combo is refit per fold with B seeds
+  ``seed..seed+B-1`` and the CALIBRATED probas are averaged across the B seeds BEFORE
+  conformal (the calibrator is fit on the bagged raw val proba of the expanding tail;
+  Var(mean) = sigma^2*(rho+(1-rho)/B), Breiman 1996 — the sqrt(B) CI lever of audit Q6).
+  Recorded in config.json ("seed_bag", "seed_bag_seeds") and metrics.json.
 """
 
 from __future__ import annotations
@@ -168,6 +183,7 @@ from sbdrl.eval.sizing import (
     sized_pnl_R,
 )
 from sbdrl.eval.walkforward import anchored_walk_forward, purged_embargoed_folds
+from sbdrl.features.hmm import add_hmm_features
 from sbdrl.features.htf import HTF_REF_RAW_COLS
 from sbdrl.models.calibration import (
     ALPHA_EFF_MIN,
@@ -591,9 +607,22 @@ def load_event_dataset(
     features_path: Path,
     labels_path: Path,
     extra_drop_cols: tuple[str, ...] = (),
+    hmm_regimes: int = 0,
 ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
     feats = pd.read_parquet(features_path)
     labels = pd.read_parquet(labels_path)
+    if hmm_regimes:
+        # W46: compute the causal ``hmm_`` regime group (features/hmm.py + models/hmm.py)
+        # on the FULL bar frame (causality needs the whole history, not just event rows)
+        # from the parquet's Close column; per symbol for pooled frames. The group is
+        # picked up by select_feature_cols like any other feature (droppable with the
+        # ``hmm_`` extra-drop prefix). hmm_regimes=0 -> pre-W46 behavior, byte-identical.
+        if not (2 <= int(hmm_regimes) <= 6):
+            raise ValueError(f"hmm_regimes must be 0 (off) or 2..6, got {hmm_regimes!r}")
+        hmm_df = add_hmm_features(feats, n_states=int(hmm_regimes))
+        missing = [c for c in hmm_df.columns if c not in feats.columns]
+        if missing:
+            feats = pd.concat([feats, hmm_df[missing]], axis=1)
     meta_cols = [
         c
         for c in [
@@ -1141,6 +1170,18 @@ def train_advisor(
     act_rule_mode: str = "threshold",
     ev_mult: float | None = None,
     ev_tp_r: float | None = None,
+    # W46 (lit-dl-drl DO-NEXT: regime as input, never a hard filter): ``hmm_regimes`` K>0
+    # computes the causal ``hmm_`` regime group (features/hmm.py + models/hmm.py) from
+    # the features parquet's Close column inside load_event_dataset (rolling 60d window
+    # of 1h log returns fit on bars strictly before the refit day; per-bar filtered
+    # posteriors; zero-NaN). 0 (default) = pre-W46 behavior, byte-identical.
+    hmm_regimes: int = 0,
+    # W46 (pipeline-audit 2026-12-19 Q6): seed-bag ensemble — after the (single-seed)
+    # lgbm mini-grid selection, the SELECTED combo is refit per fold with B seeds
+    # ``seed..seed+B-1`` and the CALIBRATED probas are averaged across the B seeds
+    # BEFORE conformal (Var(mean) = sigma^2*(rho + (1-rho)/B) — Breiman 1996; the
+    # sqrt(B) CI-width lever). B=1 (default) = pre-W46 behavior, byte-identical.
+    seed_bag: int = 1,
 ) -> dict:
     if tune_mode not in ("pooled", "per_fold"):
         raise ValueError(f"tune_mode must be 'pooled' or 'per_fold', got {tune_mode!r}")
@@ -1150,6 +1191,13 @@ def train_advisor(
         raise ValueError(f"sizing must be one of {ALL_SIZING_MODES}, got {sizing!r}")
     if cal_method not in (*CAL_METHODS, "auto"):
         raise ValueError(f"cal_method must be one of {CAL_METHODS} or 'auto', got {cal_method!r}")
+    # W46: validate the hmm / seed-bag knobs (loud, never silent)
+    hmm_regimes = int(hmm_regimes)
+    if hmm_regimes != 0 and not (2 <= hmm_regimes <= 6):
+        raise ValueError(f"hmm_regimes must be 0 (off) or 2..6, got {hmm_regimes!r}")
+    seed_bag = int(seed_bag)
+    if not (1 <= seed_bag <= 50):
+        raise ValueError(f"seed_bag must be in 1..50, got {seed_bag!r}")
     # W43: normalize + validate the per-killzone conformal alpha (unknown kz / bad alpha -> ValueError)
     alpha_kz_map = _norm_alpha_kz(alpha_kz)
     if embargo_bars is None:
@@ -1169,7 +1217,9 @@ def train_advisor(
     lgbm_grid = lgbm_param_grid if lgbm_param_grid is not None else LGBM_PARAM_GRID
     combos = grid_combos(lgbm_grid)
 
-    X, y, meta = load_event_dataset(features_path, labels_path, extra_drop_cols=extra_drop_cols)
+    X, y, meta = load_event_dataset(
+        features_path, labels_path, extra_drop_cols=extra_drop_cols, hmm_regimes=hmm_regimes
+    )
     idx = X.index
     # W44: EV act-rule per-event inputs — b_e from the entry-time dist_dol_* feature
     # columns, cost_R from the per-(symbol,killzone) cost model (the same source the
@@ -1249,6 +1299,10 @@ def train_advisor(
             "early_stopping_rounds": early_stopping_rounds,
             "min_train_events": min_train_events,
             "seed": seed,
+            # W46: hmm_ regime group + seed-bag ensemble knobs (recorded like every knob)
+            "hmm_regimes": hmm_regimes,
+            "seed_bag": seed_bag,
+            "seed_bag_seeds": [seed + b for b in range(seed_bag)],
             "act_rule": "conformal singleton {win} AND p_cal >= p_thresh; (alpha, p_thresh) "
             "tuned on the POOLED purged/embargoed val tails of all folds (tune_mode='pooled'; "
             "'per_fold' keeps the week-4 behavior); identical per fold and in the aggregate",
@@ -1480,7 +1534,59 @@ def train_advisor(
     cal_method_counts: dict[str, int] = {}
     for spec in fold_specs:  # window order (wi ascending) -> the tail really expands
         f = fitted[(spec["wi"], best_ci)]
-        exp_p.append(np.asarray(f["proba_val"], dtype=float))
+        # W46 seed-bag: refit the SELECTED combo with B seeds (the 16-combo grid
+        # selection above stays single-seed — val-only selection, documented). The bag
+        # averages the CALIBRATED probas across seeds (the calibrator is fit on the
+        # bagged RAW val proba of the expanding tail); B=1 reuses the grid fit and is
+        # byte-identical to pre-W46.
+        if seed_bag > 1:
+            models_b = []
+            pv_seeds = []
+            pt_seeds = []
+            for b in range(seed_bag):
+                s_b = seed + b
+                if per_kz_models:
+                    m_b = fit_per_kz_gbms(
+                        spec["X_fit"],
+                        spec["y_fit"],
+                        spec["kz_fit"],
+                        selected_params,
+                        seed=s_b,
+                        X_val=spec["X_val"],
+                        y_val=spec["y_val"],
+                        kz_val=spec["kz_val"],
+                        early_stopping_rounds=early_stopping_rounds,
+                        min_group_events=min_train_events,
+                    )
+                else:
+                    m_b = fit_gbm(
+                        spec["X_fit"],
+                        spec["y_fit"],
+                        selected_params,
+                        seed=s_b,
+                        eval_set=(spec["X_val"], spec["y_val"]),
+                        early_stopping_rounds=early_stopping_rounds,
+                    )
+                models_b.append(m_b)
+                pv_seeds.append(
+                    np.asarray(_model_proba(m_b, spec["X_val"], spec["kz_val"]), dtype=float)
+                )
+                pt_seeds.append(
+                    np.asarray(_model_proba(m_b, spec["Xte"], spec["kz_te"]), dtype=float)
+                )
+            proba_val_bag = np.mean(np.stack(pv_seeds, axis=0), axis=0)
+            proba_te_bag = np.mean(np.stack(pt_seeds, axis=0), axis=0)
+            best_iter_bag = max(best_iteration_of(m) for m in models_b)
+        else:
+            models_b = [f["model"]]
+            pv_seeds = [np.asarray(f["proba_val"], dtype=float)]
+            pt_seeds = [
+                np.asarray(_model_proba(f["model"], spec["Xte"], spec["kz_te"]), dtype=float)
+            ]
+            proba_val_bag = pv_seeds[0]
+            proba_te_bag = pt_seeds[0]
+            best_iter_bag = f["best_iteration"]
+        exp_p.append(proba_val_bag)
         exp_y.append(np.asarray(spec["y_val"].to_numpy(), dtype=float))
         exp_g.append(np.asarray(spec["kz_val"]))
         p_exp = np.concatenate(exp_p)
@@ -1490,27 +1596,35 @@ def train_advisor(
         calibrator, cal_method_sel, cal_briers = _fit_expanding_calibrator(
             p_exp,
             y_exp,
-            np.asarray(f["proba_val"], dtype=float),
+            proba_val_bag,
             y_val_arr,
             g_exp=g_exp,
             g_cur=np.asarray(spec["kz_val"]),
         )
+        # W46: average the CALIBRATED per-seed probas (B=1 -> the single calibrated proba,
+        # byte-identical); conformal is fit downstream on these bagged p_cal values
         if cal_mondrian and isinstance(calibrator, dict):
-            p_cal_val = apply_group_calibrators(calibrator, f["proba_val"], spec["kz_val"])
+            p_cal_val = np.mean(
+                [apply_group_calibrators(calibrator, ps, spec["kz_val"]) for ps in pv_seeds], axis=0
+            )
         else:
-            p_cal_val = apply_calibrator(calibrator, f["proba_val"])
+            p_cal_val = np.mean([apply_calibrator(calibrator, ps) for ps in pv_seeds], axis=0)
         cal_brier = float(np.mean((p_cal_val - y_val_arr) ** 2))  # held-out val tail Brier
         cal_method_counts[cal_method_sel] = cal_method_counts.get(cal_method_sel, 0) + 1
         fold_cache.append(
             {
                 "wi": spec["wi"],
                 "w": spec["w"],
-                "model": f["model"],
+                "model": models_b[0],  # W46: first seed (provenance); models_b carries all
+                "models_b": models_b,  # W46 seed-bag: the B per-fold models
                 "calibrator": calibrator,  # week-7: fit on the EXPANDING val tail
                 "te_pos": spec["te_pos"],
                 "Xte_index": spec["Xte"].index,
-                # W35: per-killzone models score each OOS event with its killzone's GBM
-                "proba_te": _model_proba(f["model"], spec["Xte"], spec["kz_te"]),
+                # W35: per-killzone models score each OOS event with its killzone's GBM;
+                # W46: proba_te is the bagged raw proba (mean over seeds)
+                "proba_te": proba_te_bag,
+                "proba_te_seeds": pt_seeds,  # W46: per-seed OOS raw probas (bag input)
+                "proba_val_seeds": pv_seeds,  # W46: per-seed val raw probas (bag input)
                 "yte": spec["yte"],
                 "ret_te": spec["ret_te"],
                 "dir_te": spec["dir_te"],
@@ -1526,7 +1640,7 @@ def train_advisor(
                 "cal_method": cal_method_sel,
                 "cal_n": int(len(p_exp)),  # expanding tail size (all purged val up to this fold)
                 "val_n": int(len(y_val_arr)),  # this fold's held-out tail size
-                "best_iteration": f["best_iteration"],
+                "best_iteration": int(best_iter_bag),
             }
         )
 
@@ -1698,10 +1812,21 @@ def train_advisor(
     for fc in fold_cache:
         wi, w = fc["wi"], fc["w"]
         models.append(fc["model"])
+        # W46 seed-bag: p_cal_te = mean over the B seeds of the per-seed CALIBRATED proba
+        # (conformal below is applied to this bagged p_cal, i.e. averaging happens
+        # BEFORE conformal as designed); B=1 -> the single calibrated proba (identical)
         if cal_mondrian and isinstance(fc["calibrator"], dict):
-            p_cal_te = apply_group_calibrators(fc["calibrator"], fc["proba_te"], fc["kz_te"])
+            p_cal_te = np.mean(
+                [
+                    apply_group_calibrators(fc["calibrator"], ps, fc["kz_te"])
+                    for ps in fc["proba_te_seeds"]
+                ],
+                axis=0,
+            )
         else:
-            p_cal_te = apply_calibrator(fc["calibrator"], fc["proba_te"])
+            p_cal_te = np.mean(
+                [apply_calibrator(fc["calibrator"], ps) for ps in fc["proba_te_seeds"]], axis=0
+            )
         if tune_mode == "pooled":
             assert pooled_tuning is not None  # set above when tune_mode == "pooled"
             conformal = pooled_tuning["conformal"]
@@ -2201,6 +2326,9 @@ def train_advisor(
             else {"enabled": False}
         ),
         "embargo_bars": embargo_bars,
+        # W46: hmm_ regime group + seed-bag ensemble records
+        "hmm_regimes": hmm_regimes,
+        "seed_bag": seed_bag,
         "dataset_revision": dataset_revision_full,
         "folds": fold_rows,
         "dsr": deflated_sharpe(
@@ -2289,6 +2417,11 @@ def train_advisor(
             else None
         ),
         "ev_payoff_cols": ("dist_dol_buy_R", "dist_dol_sell_R"),
+        # W46: only present when the knobs are ON, so a default (hmm_regimes=0,
+        # seed_bag=1) bundle is key-identical to pre-W46
+        **({"hmm_regimes": hmm_regimes} if hmm_regimes else {}),
+        **({"seed_bag": seed_bag, "seed_bag_models": {str(fc["wi"]): fc["models_b"] for fc in fold_cache}}
+           if seed_bag > 1 else {}),
         "run_id": run_id,
         "exp": exp,
     }
