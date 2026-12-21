@@ -959,7 +959,7 @@ def train(
         mondrian_pthresh=mondrian_pthresh,  # W33: per-killzone act threshold
         per_kz_models=per_kz_models,  # W35: per-killzone GBMs (PM-ci gate arm)
         meta_label=meta_label,  # W39: AFML meta-labeling act rule v2
-        act_rule=act_rule,  # W44: --act-rule passthrough (threshold|ev)
+        act_rule_mode=act_rule,  # W44: --act-rule passthrough (threshold|ev)
         ev_mult=ev_mult_f,  # W44: --ev-mult passthrough (pinned multiplier; None -> tuned)
         ev_tp_r=ev_tp_r_f,  # W44: --ev-tp-r passthrough (payoff cap for label variants)
     )

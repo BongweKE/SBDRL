@@ -297,9 +297,18 @@ def test_modal_cli_act_rule_and_alpha_kz_passthrough():
     # train() validates + forwards into train_advisor(...)
     j = src.index("result = train_advisor(")
     blk2 = src[j : j + 4000]
-    for s in ("alpha_kz=alpha_kz", "act_rule=act_rule", "ev_mult=ev_mult_f", "ev_tp_r=ev_tp_r_f"):
+    for s in ("alpha_kz=alpha_kz", "act_rule_mode=act_rule", "ev_mult=ev_mult_f", "ev_tp_r=ev_tp_r_f"):
         assert s in blk2, f"train() does not forward {s}"
     assert 'act_rule not in ("threshold", "ev")' in src  # loud validation
+    # every kwarg forwarded to train_advisor must exist in its signature (regression:
+    # a wrong kwarg name TypeErrors only inside the Modal container)
+    train_src = (REPO_ROOT / "src" / "sbdrl" / "train.py").read_text()
+    sig_block = train_src[train_src.index("def train_advisor("):]
+    sig_head = sig_block[: sig_block.index(") -> dict:")]
+    sig_params = set(re.findall(r"(\w+):", sig_head)) | set(re.findall(r"\*\*(\w+)", sig_head))
+    forwarded = set(re.findall(r"(\w+)=", blk2[: blk2.index(")") ]))
+    unknown = {k for k in forwarded if k not in sig_params and k != "kwargs"}
+    assert not unknown, f"train_advisor() got unexpected kwargs: {unknown}"
 
 
 # ---- e2e smoke: train_advisor with act_rule_mode="ev" --------------------------
