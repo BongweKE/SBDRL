@@ -94,6 +94,47 @@ W43 (per-killzone conformal alpha, e.g. ``--alpha-kz SB_PM=0.15``):
   so a per-killzone alpha changes only the per-group coverage TARGET, never
   the validity of the procedure. Larger alpha -> narrower sets -> more
   singleton acts in that killzone (the PM power-wall lever).
+
+W47 (audit Q5, APS/RAPS conformal sets — Romano et al. 2020 arXiv:2006.02544;
+Angelopoulos et al. 2021 arXiv:2009.14715), selected by
+``--conformal-mode {threshold,aps,raps}`` (default ``threshold`` =
+byte-identical pre-W47):
+- :class:`APSConformalAdvisor` — **adaptive prediction sets**: the conformity
+  score of a sample is the RANDOMIZED cumulative probability up to and
+  including the true class, ``s = cum_{j: p_(j) > p_y} p_(j) + U*p_y`` with
+  ``U ~ U(0,1)`` (sorted descending by proba, stable tie-break), and the set
+  at prediction is ``{y : cum_{j: p_(j) > p_y} p_(j) + U*p_y <= q_hat}`` with a
+  FRESH ``U`` per row. Unlike the threshold score ``1 - p_y`` (which ignores
+  the rest of the distribution), the APS score adapts to the whole proba
+  vector, so a skewed proba (one dominant class) yields small sets and a
+  flat proba yields large sets — the set size tracks the model's own
+  uncertainty instead of a single cutoff. Marginal coverage
+  ``P(Y in C(X)) >= 1 - alpha`` holds for ANY conformity score (finite-sample,
+  exchangeable), so APS keeps the guarantee while typically producing MORE
+  singletons at the same alpha when the proba is peaked.
+- :class:`RAPSConformalAdvisor` — **regularized APS**: adds the size penalty
+  ``lambda * max(0, rank - k_reg)`` to the score (rank 1-indexed in the sorted
+  order), both at fit (calibration scores) and at prediction (set
+  membership). NOTE for our K=3 classes: with ``k_reg >= 3`` the penalty is
+  always 0 and RAPS == APS exactly, so the informative grid is
+  ``k_reg < K`` (e.g. ``--raps-k-reg 1,2,3,5``); the defaults
+  ``k_reg=5, lambda=0.1`` are the paper defaults.
+- Randomization is DETERMINISTIC: every draw comes from
+  ``np.random.default_rng(self.rng_seed)`` (default 42) re-seeded per call,
+  so sets are a pure function of (proba rows, seed) — no global RNG state, no
+  NaN (probas are clipped to [0, 1] before sorting; degenerate all-zero rows
+  get score 0 everywhere and are covered by any ``q_hat >= 0``).
+- Mondrian is preserved: :class:`MondrianConformalAdvisor` gains
+  ``conformal_mode`` / ``raps_k_reg`` / ``raps_lambda`` / ``conformal_seed``
+  and builds the per-group advisor class selected by ``conformal_mode``
+  (threshold -> the existing fast path, byte-identical; aps/raps -> per-group
+  cumulative sets). The module-level :func:`predict_set` dispatcher is
+  unchanged. ACI (``adapt_aci``) is only defined for threshold mode and
+  raises ``ValueError`` otherwise. The ACT RULE IS UNCHANGED: singleton set
+  {win} AND ``p_cal >= p_thresh``.
+- :func:`parse_raps_grid` validates the CLI strings (``--raps-k-reg "1,2,3"``,
+  ``--raps-lambda "0.05,0.1,0.2"``) into tuples — ``k_reg`` ints >= 1,
+  ``lambda`` floats >= 0; anything else raises ``ValueError``.
 """
 
 from __future__ import annotations
@@ -128,6 +169,94 @@ ALPHA_EFF_MIN: float = 0.02
 # quantile (q_hat = max score -> empty sets -> act on everything); >= 0.5 is
 # not a "confidence" set anymore (below coin-flip coverage target).
 ALPHA_KZ_MAX: float = 0.5
+
+# W47 (APS/RAPS conformal modes): the set-construction mode selected by
+# --conformal-mode. "threshold" = the pre-W47 score 1 - p_y (default,
+# byte-identical); "aps" = randomized cumulative-proba sets (Romano et al.
+# 2020); "raps" = APS + size regularization (Angelopoulos et al. 2021).
+CONFORMAL_MODES: tuple = ("threshold", "aps", "raps")
+
+# W47: RAPS defaults (the paper defaults). NOTE: with K=3 classes and
+# k_reg >= 3 the regularizer is identically 0 (RAPS == APS), so the useful
+# grid is k_reg < K — the CLI accepts comma lists (--raps-k-reg 1,2,3,5).
+DEFAULT_RAPS_K_REG: int = 5
+DEFAULT_RAPS_LAMBDA: float = 0.1
+# W47: seed for the APS/RAPS randomization U ~ U(0,1) — re-seeded per call, so
+# sets are a deterministic function of (probas, seed); never touches the
+# global RNG (the default threshold mode draws nothing at all).
+DEFAULT_CONFORMAL_SEED: int = 42
+
+
+def parse_raps_grid(raw, *, name: str, integer: bool = False):
+    """W47: parse a RAPS hyperparameter CLI value into a validated tuple.
+
+    Accepts a comma string (``"1,2,3"`` / ``"0.05,0.1"``), a single scalar, or
+    an iterable. ``integer=True`` -> ``k_reg`` entries (ints >= 1); else
+    ``lambda`` entries (floats >= 0, finite). Empty/None -> the single
+    default (``DEFAULT_RAPS_K_REG`` / ``DEFAULT_RAPS_LAMBDA``). Anything
+    invalid raises ``ValueError`` (loud, never silently clamped).
+    """
+    default = DEFAULT_RAPS_K_REG if integer else DEFAULT_RAPS_LAMBDA
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return (default,)
+    parts: list
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, (int, float)):
+        parts = [raw]
+    else:
+        parts = list(raw)
+    if not parts:
+        return (default,)
+    out: list = []
+    for p in parts:
+        try:
+            v = float(p)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"bad {name} entry {p!r}: {e}") from e
+        if not np.isfinite(v):
+            raise ValueError(f"{name} entry {p!r} is not finite")
+        if integer:
+            if not float(v).is_integer() or int(v) < 1:
+                raise ValueError(f"{name} entries must be integers >= 1, got {p!r}")
+            out.append(int(v))
+        else:
+            if v < 0.0:
+                raise ValueError(f"{name} entries must be >= 0, got {p!r}")
+            out.append(float(v))
+    # dedupe, keep order
+    return tuple(dict.fromkeys(out))
+
+
+def make_conformal_advisor(
+    mode: str,
+    alpha: float,
+    flat_mass: float = 0.0,
+    raps_k_reg: int = DEFAULT_RAPS_K_REG,
+    raps_lambda: float = DEFAULT_RAPS_LAMBDA,
+    conformal_seed: int = DEFAULT_CONFORMAL_SEED,
+) -> ConformalAdvisor:
+    """W47: factory for the per-group/pooled conformal advisor class by mode.
+
+    ``threshold`` -> :class:`ConformalAdvisor` (pre-W47, byte-identical);
+    ``aps`` -> :class:`APSConformalAdvisor`; ``raps`` ->
+    :class:`RAPSConformalAdvisor`. Unknown mode -> ``ValueError``.
+    """
+    if mode == "threshold":
+        return ConformalAdvisor(alpha=alpha, flat_mass=float(flat_mass))
+    if mode == "aps":
+        return APSConformalAdvisor(
+            alpha=alpha, flat_mass=float(flat_mass), rng_seed=int(conformal_seed)
+        )
+    if mode == "raps":
+        return RAPSConformalAdvisor(
+            alpha=alpha,
+            flat_mass=float(flat_mass),
+            raps_k_reg=int(raps_k_reg),
+            raps_lambda=float(raps_lambda),
+            rng_seed=int(conformal_seed),
+        )
+    raise ValueError(f"conformal mode must be one of {CONFORMAL_MODES}, got {mode!r}")
 
 
 def parse_alpha_kz(raw: str | dict | None) -> dict[str, float]:
@@ -486,7 +615,7 @@ def set_coverage(y_true: np.ndarray, sets: np.ndarray, classes: tuple = CONFORMA
 
 @dataclass
 class ConformalAdvisor:
-    """APS-style conformal set over 3 classes using calibrated probs.
+    """Threshold split-conformal set over 3 classes using calibrated probs.
 
     q_hat = (1-alpha) quantile of conformity scores s = 1 - p_true_class on a calibration set.
     Prediction set = {c : p_c >= 1 - q_hat}. Singleton => act; else abstain.
@@ -497,6 +626,13 @@ class ConformalAdvisor:
     the singleton rule then never fires (ROUND6: gbm-v3 acted on 0/858 events).
     ``n_cal`` records the calibration-set size so the quantile's reliability is
     auditable; OOS coverage must land in [0.85, 0.95] for alpha in {0.05..0.15}.
+
+    W47: ``mode`` is ``"threshold"`` here (the pre-W47 score); the subclasses
+    :class:`APSConformalAdvisor` / :class:`RAPSConformalAdvisor` override
+    :meth:`_conformity_scores` and :meth:`predict_set` with the cumulative
+    rules. ``fit`` below is shared: it sorts whatever
+    :meth:`_conformity_scores` returns and takes the same finite-sample
+    quantile ``ceil((n+1)(1-alpha))`` (capped at n).
     """
 
     alpha: float = 0.10
@@ -504,12 +640,21 @@ class ConformalAdvisor:
     classes: tuple = CONFORMAL_CLASSES
     n_cal: int = 0
     flat_mass: float = 0.0
+    mode: str = "threshold"  # W47: "threshold" | "aps" | "raps" (subclasses)
+
+    def _conformity_scores(self, proba_cal: np.ndarray, y_true: np.ndarray) -> np.ndarray:
+        """Conformity score per calibration sample (threshold: ``1 - p_true``).
+
+        W47: subclasses override (APS/RAPS use the randomized cumulative
+        score); the parent expression is kept verbatim so the default mode is
+        byte-identical to pre-W47.
+        """
+        class_index = {c: i for i, c in enumerate(self.classes)}
+        return 1.0 - proba_cal[np.arange(len(y_true)), [class_index[int(v)] for v in y_true]]
 
     def fit(self, proba_cal: np.ndarray, y_true: np.ndarray) -> ConformalAdvisor:
-        class_index = {c: i for i, c in enumerate(self.classes)}
         proba_cal = np.asarray(proba_cal, dtype=float)
-        scores = 1.0 - proba_cal[np.arange(len(y_true)), [class_index[int(v)] for v in y_true]]
-        scores_arr = np.sort(np.asarray(scores, dtype=float))
+        scores_arr = np.sort(np.asarray(self._conformity_scores(proba_cal, y_true), dtype=float))
         n = len(scores_arr)
         k = int(np.ceil((n + 1) * (1 - self.alpha)))
         k = min(k, n)
@@ -553,8 +698,16 @@ class ConformalAdvisor:
         pooled purged val tails in time order) — adapting on OOS/test labels would
         leak. ``alpha_eff`` defaults to ``self.alpha``. Returns the adaptation
         record ``{gamma, n_steps, q0, q_final, n_err}``.
+
+        W47: only defined for the threshold mode (the ACI recursion is written
+        in ``1 - p_y`` score space); aps/raps modes raise ``ValueError``.
         """
         assert self.q_hat is not None, "fit() first"
+        if self.mode != "threshold":  # W47: ACI recursion is threshold-score space only
+            raise ValueError(
+                f"adapt_aci is only defined for conformal mode 'threshold', got {self.mode!r} "
+                "(W47: aps/raps use the cumulative score, not 1 - p_y)"
+            )
         if not 0.0 < gamma <= 1.0:
             raise ValueError(f"gamma must be in (0, 1], got {gamma}")
         a_eff = float(self.alpha if alpha_eff is None else alpha_eff)
@@ -580,6 +733,122 @@ class ConformalAdvisor:
             "q_final": float(q),
             "n_err": int(n_err),
         }
+
+
+@dataclass
+class APSConformalAdvisor(ConformalAdvisor):
+    """W47: APS — adaptive prediction sets (Romano et al. 2020, arXiv:2006.02544).
+
+    Conformity score of a sample with true class ``y``:
+    ``s = sum_{j: p_(j) > p_y} p_(j) + U * p_y`` — the RANDOMIZED cumulative
+    probability up to and including the true class in the descending-sorted
+    proba row (stable tie-break by class index), ``U ~ U(0,1)``. The prediction
+    set is ``{y : cum_{j: p_(j) > p_y} p_(j) + U*p_y <= q_hat}`` with a FRESH
+    ``U`` per row and ``q_hat`` the same finite-sample quantile as the parent
+    (``ceil((n+1)(1-alpha))/n`` of the calibration scores). Because the score
+    is non-decreasing in the rank, the set is always a PREFIX of the sorted
+    classes. Marginal coverage ``P(Y in C(X)) >= 1 - alpha`` holds exactly
+    like for any conformity score (finite sample, exchangeable).
+
+    Determinism / zero-NaN: every ``U`` is drawn from
+    ``np.random.default_rng(self.rng_seed)`` re-seeded PER CALL (fit draws
+    ``n_cal`` values; predict_set draws ``n_rows``), so the sets are a pure
+    function of (proba rows, seed) and never touch the global RNG. Probas are
+    clipped to [0, 1] before sorting (no NaN can enter); an all-zero row gets
+    score 0 everywhere and is covered by any ``q_hat >= 0``.
+    """
+
+    mode: str = "aps"
+    rng_seed: int = DEFAULT_CONFORMAL_SEED
+
+    def _u(self, n: int) -> np.ndarray:
+        """Deterministic uniform draw of length n from the seeded RNG."""
+        return np.random.default_rng(int(self.rng_seed)).random(int(n))
+
+    def _sorted(self, proba: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return (sorted_proba [n,K] desc, order [n,K]) with stable ties; proba clipped."""
+        p = np.clip(np.asarray(proba, dtype=float), 0.0, 1.0)
+        if p.ndim != 2:
+            raise ValueError(f"proba must be 2-D [n, K], got shape {p.shape}")
+        order = np.argsort(-p, axis=1, kind="stable")
+        return np.take_along_axis(p, order, axis=1), order
+
+    def _reg(self, ranks0: np.ndarray) -> np.ndarray:
+        """RAPS size regularization on 0-indexed ranks — 0 for plain APS."""
+        return np.zeros_like(ranks0, dtype=float)
+
+    def _score_matrix(self, proba: np.ndarray, u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(S, order): S[i, r] = score of the class at sorted rank r in row i.
+
+        ``S[i, r] = cum_{l<r} p_(l) + u_i * p_(r) + reg(r)`` (reg = 0 for APS).
+        Non-decreasing in r, so ``S <= q_hat`` is a prefix of the sorted order.
+        """
+        ps, order = self._sorted(proba)
+        cum = np.cumsum(ps, axis=1)
+        cum_before = cum - ps
+        ranks0 = np.arange(ps.shape[1])[None, :]
+        S = cum_before + u[:, None] * ps + self._reg(ranks0)
+        return S, order
+
+    def _conformity_scores(self, proba_cal: np.ndarray, y_true: np.ndarray) -> np.ndarray:
+        """APS calibration scores: randomized cumulative proba at the true class rank."""
+        proba_cal = np.asarray(proba_cal, dtype=float)
+        y_true = np.asarray(y_true)
+        if len(y_true) != proba_cal.shape[0]:
+            raise ValueError("y_true must align with proba_cal rows")
+        class_index = {c: i for i, c in enumerate(self.classes)}
+        y_col = np.array([class_index[int(v)] for v in y_true])
+        u = self._u(len(y_true))
+        S, order = self._score_matrix(proba_cal, u)
+        # rank (0-indexed) of the true class within each row's sorted order
+        rank_of = (order == y_col[:, None]).argmax(axis=1)
+        return S[np.arange(len(y_true)), rank_of]
+
+    def predict_set(self, proba_cal: np.ndarray) -> np.ndarray:
+        """Boolean set matrix [n, K]: class at rank r in the set iff ``S[i, r] <= q_hat``."""
+        assert self.q_hat is not None, "fit() first"
+        proba_cal = np.asarray(proba_cal, dtype=float)
+        u = self._u(proba_cal.shape[0])  # fresh, deterministic per call
+        S, order = self._score_matrix(proba_cal, u)
+        in_set_sorted = (S <= float(self.q_hat)).astype("int8")
+        out = np.zeros(proba_cal.shape, dtype="int8")
+        np.put_along_axis(out, order, in_set_sorted, axis=1)
+        return out
+
+
+@dataclass
+class RAPSConformalAdvisor(APSConformalAdvisor):
+    """W47: RAPS — regularized APS (Angelopoulos et al. 2021, arXiv:2009.14715).
+
+    Adds the size penalty ``lambda * max(0, rank - k_reg)`` (rank 1-indexed) to
+    the APS score, both in the calibration scores and in the set membership —
+    classes beyond the ``k_reg``-th sorted class must "pay" ``lambda`` each,
+    which shrinks the sets when the proba mass is spread over many classes.
+    Still a valid conformity score, so the marginal ``>= 1 - alpha`` coverage
+    guarantee is unchanged; only the EFFICIENCY (set size) moves.
+
+    NOTE: with K classes and ``k_reg >= K`` the penalty is identically 0 and
+    RAPS == APS (our K=3, so the paper default ``k_reg=5`` degenerates — the
+    informative grid is ``k_reg < K``, e.g. ``--raps-k-reg 1,2,3,5``).
+    """
+
+    mode: str = "raps"
+    raps_k_reg: int = DEFAULT_RAPS_K_REG
+    raps_lambda: float = DEFAULT_RAPS_LAMBDA
+
+    def __post_init__(self) -> None:
+        k = int(self.raps_k_reg)
+        lam = float(self.raps_lambda)
+        if k < 1:
+            raise ValueError(f"raps_k_reg must be an integer >= 1, got {self.raps_k_reg!r}")
+        if not np.isfinite(lam) or lam < 0.0:
+            raise ValueError(f"raps_lambda must be a finite float >= 0, got {self.raps_lambda!r}")
+        self.raps_k_reg = k
+        self.raps_lambda = lam
+
+    def _reg(self, ranks0: np.ndarray) -> np.ndarray:
+        """lambda * max(0, (rank0 + 1) - k_reg) broadcast over rows."""
+        return float(self.raps_lambda) * np.maximum(0, ranks0 + 1 - int(self.raps_k_reg))
 
 
 @dataclass
@@ -621,6 +890,17 @@ class MondrianConformalAdvisor:
     killzone. Default ``{}`` = every group uses ``alpha`` — byte-identical
     to the pre-W43 behavior. ``alpha_eff`` still records the effective
     (post-margin) alpha actually used per group.
+
+    W47 (APS/RAPS): ``conformal_mode`` (``threshold`` default = byte-identical
+    pre-W47), ``raps_k_reg`` / ``raps_lambda`` / ``conformal_seed`` select the
+    per-group advisor CLASS via :func:`make_conformal_advisor` — Mondrian is
+    preserved (one advisor per killzone, per-group finite-sample guarantee
+    ``coverage_g >= 1 - alpha_g`` holds for ANY conformity score, so it holds
+    for the APS/RAPS cumulative scores too). ``predict_set`` keeps the
+    threshold fast path byte-identical and delegates to the per-group
+    cumulative ``predict_set`` for aps/raps. ``adapt_aci`` is threshold-only
+    (raises for aps/raps). The act rule is unchanged (singleton {win} AND
+    ``p_cal >= p_thresh``).
     """
 
     alpha: float = 0.10
@@ -630,6 +910,12 @@ class MondrianConformalAdvisor:
         0.0  # W11: scalar or {group: margin}; alpha_eff = max(alpha - margin, ALPHA_EFF_MIN)
     )
     alpha_kz: dict = field(default_factory=dict)  # W43: {killzone: base alpha} override
+    # W47: conformal set-construction mode (threshold = pre-W47 byte-identical)
+    # + RAPS regularization + the APS/RAPS randomization seed
+    conformal_mode: str = "threshold"
+    raps_k_reg: int = DEFAULT_RAPS_K_REG
+    raps_lambda: float = DEFAULT_RAPS_LAMBDA
+    conformal_seed: int = DEFAULT_CONFORMAL_SEED
     advisors: dict = field(default_factory=dict)  # group str -> ConformalAdvisor
     default: ConformalAdvisor | None = None  # pooled fallback for unseen groups
     n_cal: dict = field(default_factory=dict)  # group str -> n calibration points
@@ -647,6 +933,31 @@ class MondrianConformalAdvisor:
                     f"alpha_kz[{k!r}] must be in the open interval (0, {ALPHA_KZ_MAX}), got {a}"
                 )
         self.alpha_kz = ak
+        # W47: validate the conformal mode + RAPS knobs at construction (loud)
+        if self.conformal_mode not in CONFORMAL_MODES:
+            raise ValueError(
+                f"conformal_mode must be one of {CONFORMAL_MODES}, got {self.conformal_mode!r}"
+            )
+        kreg = int(self.raps_k_reg)
+        lam = float(self.raps_lambda)
+        if kreg < 1:
+            raise ValueError(f"raps_k_reg must be an integer >= 1, got {self.raps_k_reg!r}")
+        if not np.isfinite(lam) or lam < 0.0:
+            raise ValueError(f"raps_lambda must be a finite float >= 0, got {self.raps_lambda!r}")
+        self.raps_k_reg = kreg
+        self.raps_lambda = lam
+        self.conformal_seed = int(self.conformal_seed)
+
+    def _make_advisor(self, alpha: float) -> ConformalAdvisor:
+        """W47: per-group advisor of the class selected by ``conformal_mode``."""
+        return make_conformal_advisor(
+            self.conformal_mode,
+            alpha,
+            flat_mass=self.flat_mass,
+            raps_k_reg=self.raps_k_reg,
+            raps_lambda=self.raps_lambda,
+            conformal_seed=self.conformal_seed,
+        )
 
     def _alpha_eff(self, alpha: float, group: str | None = None) -> float:
         """W11: effective miscoverage with the safety margin, floored at ALPHA_EFF_MIN.
@@ -673,16 +984,15 @@ class MondrianConformalAdvisor:
         # W43: the per-kz base alpha overrides the global alpha for that group
         # (parse_alpha_kz); "default" may be overridden with the key "default"
         a_def = self._alpha_eff(float(self.alpha_kz.get("default", self.alpha)), "default")
-        self.default = ConformalAdvisor(alpha=a_def, flat_mass=self.flat_mass).fit(
-            proba_cal, y_true
-        )
+        # W47: the pooled fallback is the advisor class selected by conformal_mode
+        self.default = self._make_advisor(a_def).fit(proba_cal, y_true)
         self.alpha_eff = {"default": a_def}
         self.advisors = {}
         self.n_cal = {}
         for g in np.unique(groups):
             m = groups == g
             a_g = self._alpha_eff(float(self.alpha_kz.get(str(g), self.alpha)), str(g))
-            adv = ConformalAdvisor(alpha=a_g, flat_mass=self.flat_mass).fit(proba_cal[m], y_true[m])
+            adv = self._make_advisor(a_g).fit(proba_cal[m], y_true[m])
             self.advisors[str(g)] = adv
             self.n_cal[str(g)] = int(m.sum())
             self.alpha_eff[str(g)] = a_g
@@ -706,6 +1016,11 @@ class MondrianConformalAdvisor:
         ``{gamma, n_steps, groups: {g: {alpha_eff, q0, q_final, n_err}}}``.
         """
         assert self.default is not None, "fit() first"
+        if self.conformal_mode != "threshold":  # W47: ACI recursion is threshold-score space only
+            raise ValueError(
+                f"adapt_aci is only defined for conformal mode 'threshold', got "
+                f"{self.conformal_mode!r} (W47: aps/raps use the cumulative score)"
+            )
         if not 0.0 < gamma <= 1.0:
             raise ValueError(f"gamma must be in (0, 1], got {gamma}")
         class_index = {c: i for i, c in enumerate(self.classes)}
@@ -744,17 +1059,29 @@ class MondrianConformalAdvisor:
         return float(adv.q_hat)
 
     def predict_set(self, proba_cal: np.ndarray, groups: np.ndarray) -> np.ndarray:
-        """Boolean set matrix [n, len(classes)] using each row's GROUP quantile."""
+        """Boolean set matrix [n, len(classes)] using each row's GROUP quantile.
+
+        W47: ``conformal_mode="threshold"`` keeps the pre-W47 fast path
+        (``p_c >= 1 - q_hat``, byte-identical); aps/raps delegate each group's
+        rows to that group advisor's cumulative :meth:`predict_set`.
+        """
         assert self.default is not None, "fit() first"
         proba_cal = np.asarray(proba_cal, dtype=float)
         groups = np.asarray(groups)
         if len(groups) != proba_cal.shape[0]:
             raise ValueError("groups must align with proba_cal rows")
         out = np.zeros(proba_cal.shape, dtype="int8")
+        if self.conformal_mode == "threshold":
+            for g in np.unique(groups):
+                m = groups == g
+                thresh = 1.0 - self._q_hat(g)
+                out[m] = (proba_cal[m] >= thresh).astype("int8")
+            return out
+        # W47 aps/raps: per-group cumulative sets via the group advisor
         for g in np.unique(groups):
             m = groups == g
-            thresh = 1.0 - self._q_hat(g)
-            out[m] = (proba_cal[m] >= thresh).astype("int8")
+            adv = self.advisors.get(str(g), self.default)
+            out[m] = adv.predict_set(proba_cal[m])
         return out
 
     def coverage(self, y_true: np.ndarray, proba_cal: np.ndarray, groups: np.ndarray) -> float:

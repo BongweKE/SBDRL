@@ -145,6 +145,30 @@ W46 (lit-dl-drl DO-NEXT "regime as input, never a hard filter" + pipeline-audit 
   conformal (the calibrator is fit on the bagged raw val proba of the expanding tail;
   Var(mean) = sigma^2*(rho+(1-rho)/B), Breiman 1996 — the sqrt(B) CI lever of audit Q6).
   Recorded in config.json ("seed_bag", "seed_bag_seeds") and metrics.json.
+
+W47 (audit Q5 — APS/RAPS conformal sets, Romano et al. 2020 arXiv:2006.02544 /
+Angelopoulos et al. 2021 arXiv:2009.14715, as ALTERNATIVES to the threshold
+split-conformal set):
+- **``conformal_mode``** — ``"threshold"`` (default = byte-identical pre-W47:
+  score ``1 - p_y``, set ``{c : p_c >= 1 - q_hat}``), ``"aps"`` (randomized
+  cumulative-proba sets, per-group Mondrian preserved), ``"raps"`` (APS +
+  ``lambda * max(0, rank - k_reg)`` size regularization). Implemented as new
+  classes in ``models/calibration.py`` (``APSConformalAdvisor`` /
+  ``RAPSConformalAdvisor`` + the ``MondrianConformalAdvisor.conformal_mode``
+  dispatch); the ACT RULE IS UNCHANGED (singleton {win} AND
+  ``p_cal >= p_thresh``). Randomization is deterministic
+  (``conformal_seed=seed``, re-seeded per call; the threshold mode draws
+  nothing). ACI (``adaptive_conformal``) is threshold-only and raises for
+  aps/raps.
+- **``raps_k_reg`` / ``raps_lambda``** — comma lists (``"1,2,3,5"`` /
+  ``"0.05,0.1,0.2"``) swept as an EXTRA grid dimension in
+  ``tune_act_rule`` (defaults ``(5,)`` / ``(0.1,)`` = the paper defaults; with
+  K=3 classes ``k_reg >= 3`` degenerates RAPS == APS, so the informative grid
+  is ``k_reg < 3``). Selected with everything else on the pooled val tail by
+  val net R under the same feasibility filter. Recorded in config.json
+  (``conformal_mode``, ``raps_k_reg``, ``raps_lambda``) and
+  ``metrics.json["tuning"]``; the bundle gains ``conformal_mode`` keys only
+  when non-default (pre-W47 bundle key-identical).
 """
 
 from __future__ import annotations
@@ -188,13 +212,17 @@ from sbdrl.features.htf import HTF_REF_RAW_COLS
 from sbdrl.models.calibration import (
     ALPHA_EFF_MIN,
     CAL_METHODS,
-    ConformalAdvisor,
+    CONFORMAL_MODES,
+    DEFAULT_RAPS_K_REG,
+    DEFAULT_RAPS_LAMBDA,
     MondrianConformalAdvisor,
     apply_calibrator,
     apply_group_calibrators,
     fit_calibrator,
     fit_group_calibrators,
+    make_conformal_advisor,
     parse_alpha_kz,
+    parse_raps_grid,
     proba3,
     set_coverage,
 )
@@ -835,6 +863,15 @@ def tune_act_rule(
     cost_arr: np.ndarray | None = None,
     ev_mult_grid: tuple[float, ...] = EV_MULT_GRID,
     ev_mult_fixed: float | None = None,
+    # W47 (audit Q5): conformal set-construction mode — "threshold" (default,
+    # byte-identical pre-W47) | "aps" | "raps" (see models/calibration.py).
+    # ``raps_k_reg`` / ``raps_lambda`` are swept as an extra grid dimension
+    # (raps mode only; single-element defaults = the paper defaults 5 / 0.1).
+    # ``conformal_seed`` seeds the aps/raps randomization (deterministic).
+    conformal_mode: str = "threshold",
+    raps_k_reg: tuple[int, ...] | str = (DEFAULT_RAPS_K_REG,),
+    raps_lambda: tuple[float, ...] | str = (DEFAULT_RAPS_LAMBDA,),
+    conformal_seed: int = 42,
 ) -> dict:
     """Grid-search (alpha, p_thresh) for the ONE act rule on a purged/embargoed val tail.
 
@@ -885,6 +922,18 @@ def tune_act_rule(
     The objective/feasibility (val net R at the per-event cost, act_rate, coverage band)
     are unchanged; the chosen multiplier is recorded as ``ev_mult``. Default
     ``act_rule_mode="threshold"`` is the pre-W44 rule, byte-identical.
+
+    W47 (audit Q5, APS/RAPS conformal sets): ``conformal_mode`` selects the
+    set-construction mode (``threshold`` default = byte-identical pre-W47;
+    ``aps``/``raps`` = cumulative-proba sets, see ``models/calibration.py``).
+    The Mondrian per-killzone structure is preserved (one advisor per group,
+    whatever the mode). For ``raps``, ``raps_k_reg`` x ``raps_lambda`` is
+    swept as an extra grid dimension on the same pooled val tail, under the
+    same feasibility filter and objective; the selected combo is recorded on
+    the returned dict (``conformal_mode`` / ``raps_k_reg`` / ``raps_lambda``)
+    and on every grid row. The act rule itself is UNCHANGED (singleton {win}
+    AND p_cal >= p_thresh). ``adaptive_conformal`` (ACI) is threshold-only:
+    combining it with aps/raps raises ``ValueError``.
     """
     p_cal = np.asarray(p_cal, dtype=float)
     y = np.asarray(y)
@@ -904,6 +953,18 @@ def tune_act_rule(
     # W44: validate the EV act-rule inputs (never silently degrade)
     if act_rule_mode not in ACT_RULE_MODES:
         raise ValueError(f"act_rule_mode must be one of {ACT_RULE_MODES}, got {act_rule_mode!r}")
+    # W47: validate the conformal-mode knobs (loud, never silent)
+    if conformal_mode not in CONFORMAL_MODES:
+        raise ValueError(
+            f"conformal_mode must be one of {CONFORMAL_MODES}, got {conformal_mode!r}"
+        )
+    k_reg_grid = parse_raps_grid(raps_k_reg, name="raps_k_reg", integer=True)
+    lam_grid = parse_raps_grid(raps_lambda, name="raps_lambda", integer=False)
+    if adaptive_conformal and conformal_mode != "threshold":
+        raise ValueError(
+            f"adaptive_conformal (ACI) is only defined for conformal_mode='threshold', "
+            f"got {conformal_mode!r} (W47: aps/raps use the cumulative score)"
+        )
     ev = act_rule_mode == "ev"
     if ev:
         if b_e is None or cost_arr is None:
@@ -925,66 +986,93 @@ def tune_act_rule(
         min(coverage_band[1] + m_shift, 1.0),
     )
 
-    def _fit_conf(alpha: float, p3: np.ndarray):
+    # W47: raps combos are an extra grid dimension (raps mode only; threshold/aps
+    # ignore the raps knobs but still record the requested values — single combo
+    # by default, so the default grid is byte-identical to pre-W47)
+    raps_combos: list[tuple[int, float]] = (
+        [(k, lam) for k in k_reg_grid for lam in lam_grid]
+        if conformal_mode == "raps"
+        else [(int(k_reg_grid[0]), float(lam_grid[0]))]
+    )
+
+    def _fit_conf(alpha: float, p3: np.ndarray, k_reg: int = 0, lam: float = 0.0):
         if groups is None:
-            return ConformalAdvisor(alpha=alpha, flat_mass=float(flat_mass)).fit(p3, y3)
+            # W47: pooled single advisor of the class selected by conformal_mode
+            return make_conformal_advisor(
+                conformal_mode,
+                alpha,
+                flat_mass=float(flat_mass),
+                raps_k_reg=k_reg or int(k_reg_grid[0]),
+                raps_lambda=lam if lam else float(lam_grid[0]),
+                conformal_seed=int(conformal_seed),
+            ).fit(p3, y3)
         return MondrianConformalAdvisor(
             alpha=alpha,
             flat_mass=float(flat_mass),
             alpha_margin=alpha_margin,
             alpha_kz=alpha_kz_map,  # W43: per-killzone base-alpha override
+            # W47: set-construction mode + RAPS knobs + randomization seed
+            conformal_mode=conformal_mode,
+            raps_k_reg=k_reg or int(k_reg_grid[0]),
+            raps_lambda=lam if lam else float(lam_grid[0]),
+            conformal_seed=int(conformal_seed),
         ).fit(p3, y3, groups)
 
     def _scan(alphas: list[float], candidates: list[dict]) -> None:
-        for alpha in alphas:
-            p3 = proba3(p_cal, flat_mass)
-            conf = _fit_conf(float(alpha), p3)
-            sets = conformal_predict_set(conf, p3, groups)
-            cov = set_coverage(y3, sets)
-            cov_g = coverage_by_group(y3, sets, groups) if groups is not None else {}
-            n_cal_g = dict(conf.n_cal) if isinstance(conf, MondrianConformalAdvisor) else {}
-            # W44: threshold mode iterates the flat p_thresh grid (unchanged); EV mode
-            # iterates the multiplier grid and acts on the per-event EV inequality
-            thresh_iter: list[tuple[float | None, float | None]] = (
-                [(None, m) for m in mults] if ev else [(float(p_th), None) for p_th in p_thresh_grid]
-            )
-            for p_th, mult in thresh_iter:
-                if ev:
-                    assert b_e is not None and cost_arr is not None and mult is not None
-                    act = act_rule_ev(p_cal, b_e, cost_arr, float(mult))
-                    net = float(
-                        np.sum(np.where(act, ret_R, 0.0) - cost_arr * act.astype(float))
-                    )
-                else:
-                    assert p_th is not None
-                    act = act_rule(sets, p_cal, float(p_th))
-                    net = float(np.sum(strategy_pnl_R(np.where(act, 1.0, 0.0), ret_R, cost)))
-                n_act = int(act.sum())
-                act_rate = n_act / n if n else 0.0
-                feasible = (act_rate >= min_act_rate) and (band_eff[0] <= cov <= band_eff[1])
-                if groups is not None:
-                    # Mondrian feasibility: pooled AND per-group (groups with enough
-                    # calibration points) coverage inside the (margin-shifted) band
-                    for g, c in cov_g.items():
-                        if n_cal_g.get(g, 0) >= min_group_cal and not (
-                            band_eff[0] <= c <= band_eff[1]
-                        ):
-                            feasible = False
-                row: dict = {
-                    "alpha": float(alpha),
-                    "p_thresh": float(p_th) if p_th is not None else None,
-                    "n_act": n_act,
-                    "act_rate": float(act_rate),
-                    "coverage": float(cov),
-                    "coverage_per_group": cov_g,
-                    "net_R": net,
-                    "feasible": bool(feasible),
-                    "conformal": conf,
-                }
-                if ev:  # W44: record the EV multiplier on the grid row (ev mode only)
-                    assert mult is not None
-                    row["mult"] = float(mult)
-                candidates.append(row)
+        for k_reg, lam in raps_combos:  # W47: raps grid dimension (single combo unless raps)
+            for alpha in alphas:
+                p3 = proba3(p_cal, flat_mass)
+                conf = _fit_conf(float(alpha), p3, k_reg, lam)
+                sets = conformal_predict_set(conf, p3, groups)
+                cov = set_coverage(y3, sets)
+                cov_g = coverage_by_group(y3, sets, groups) if groups is not None else {}
+                n_cal_g = dict(conf.n_cal) if isinstance(conf, MondrianConformalAdvisor) else {}
+                # W44: threshold mode iterates the flat p_thresh grid (unchanged); EV mode
+                # iterates the multiplier grid and acts on the per-event EV inequality
+                thresh_iter: list[tuple[float | None, float | None]] = (
+                    [(None, m) for m in mults] if ev else [(float(p_th), None) for p_th in p_thresh_grid]
+                )
+                for p_th, mult in thresh_iter:
+                    if ev:
+                        assert b_e is not None and cost_arr is not None and mult is not None
+                        act = act_rule_ev(p_cal, b_e, cost_arr, float(mult))
+                        net = float(
+                            np.sum(np.where(act, ret_R, 0.0) - cost_arr * act.astype(float))
+                        )
+                    else:
+                        assert p_th is not None
+                        act = act_rule(sets, p_cal, float(p_th))
+                        net = float(np.sum(strategy_pnl_R(np.where(act, 1.0, 0.0), ret_R, cost)))
+                    n_act = int(act.sum())
+                    act_rate = n_act / n if n else 0.0
+                    feasible = (act_rate >= min_act_rate) and (band_eff[0] <= cov <= band_eff[1])
+                    if groups is not None:
+                        # Mondrian feasibility: pooled AND per-group (groups with enough
+                        # calibration points) coverage inside the (margin-shifted) band
+                        for g, c in cov_g.items():
+                            if n_cal_g.get(g, 0) >= min_group_cal and not (
+                                band_eff[0] <= c <= band_eff[1]
+                            ):
+                                feasible = False
+                    row: dict = {
+                        "alpha": float(alpha),
+                        "p_thresh": float(p_th) if p_th is not None else None,
+                        "n_act": n_act,
+                        "act_rate": float(act_rate),
+                        "coverage": float(cov),
+                        "coverage_per_group": cov_g,
+                        "net_R": net,
+                        "feasible": bool(feasible),
+                        "conformal": conf,
+                        # W47: conformal mode + raps combo on every grid row
+                        "conformal_mode": str(conformal_mode),
+                        "raps_k_reg": int(k_reg),
+                        "raps_lambda": float(lam),
+                    }
+                    if ev:  # W44: record the EV multiplier on the grid row (ev mode only)
+                        assert mult is not None
+                        row["mult"] = float(mult)
+                    candidates.append(row)
 
     alphas = [float(a) for a in alpha_grid]
     candidates: list[dict] = []
@@ -1079,6 +1167,14 @@ def tune_act_rule(
         "alpha_kz": {k: float(v) for k, v in alpha_kz_map.items()},
         "adaptive_conformal": bool(adaptive_conformal),
         "aci": aci_record,
+        # W47 (audit Q5): conformal set-construction mode + the selected raps combo
+        # ("threshold" + the default single raps combo = byte-identical pre-W47 grid)
+        "conformal_mode": str(conformal_mode),
+        "raps_k_reg": int(best["raps_k_reg"]),
+        "raps_lambda": float(best["raps_lambda"]),
+        "raps_k_reg_grid": [int(k) for k in k_reg_grid],
+        "raps_lambda_grid": [float(l) for l in lam_grid],
+        "conformal_seed": int(conformal_seed),
         "grid": [{k: v for k, v in c.items() if k != "conformal"} for c in candidates],
     }
 
@@ -1182,6 +1278,18 @@ def train_advisor(
     # BEFORE conformal (Var(mean) = sigma^2*(rho + (1-rho)/B) — Breiman 1996; the
     # sqrt(B) CI-width lever). B=1 (default) = pre-W46 behavior, byte-identical.
     seed_bag: int = 1,
+    # W47 (audit Q5): APS/RAPS conformal sets as alternatives to the threshold
+    # split-conformal set — ``conformal_mode`` "threshold" (default, byte-identical
+    # pre-W47) | "aps" | "raps"; ``raps_k_reg`` / ``raps_lambda`` accept comma
+    # strings ("1,2,3,5" / "0.05,0.1,0.2") or tuples and are swept as an extra
+    # grid dimension in tune_act_rule (raps mode; defaults = paper defaults
+    # 5 / 0.1). Mondrian per-killzone is preserved; the act rule is unchanged.
+    # Recorded in config.json ("conformal_mode", "raps_k_reg", "raps_lambda",
+    # "conformal_seed") and metrics.json["tuning"].
+    conformal_mode: str = "threshold",
+    raps_k_reg: tuple[int, ...] | str = (DEFAULT_RAPS_K_REG,),
+    raps_lambda: tuple[float, ...] | str = (DEFAULT_RAPS_LAMBDA,),
+    conformal_seed: int | None = None,  # None -> the run's `seed`
 ) -> dict:
     if tune_mode not in ("pooled", "per_fold"):
         raise ValueError(f"tune_mode must be 'pooled' or 'per_fold', got {tune_mode!r}")
@@ -1198,6 +1306,20 @@ def train_advisor(
     seed_bag = int(seed_bag)
     if not (1 <= seed_bag <= 50):
         raise ValueError(f"seed_bag must be in 1..50, got {seed_bag!r}")
+    # W47: validate + normalize the conformal-mode knobs (bad mode / bad raps
+    # grid -> ValueError, loud; aci + non-threshold mode -> ValueError)
+    if conformal_mode not in CONFORMAL_MODES:
+        raise ValueError(
+            f"conformal_mode must be one of {CONFORMAL_MODES}, got {conformal_mode!r}"
+        )
+    k_reg_grid = parse_raps_grid(raps_k_reg, name="raps_k_reg", integer=True)
+    lam_grid = parse_raps_grid(raps_lambda, name="raps_lambda", integer=False)
+    c_seed = int(seed if conformal_seed is None else conformal_seed)
+    if adaptive_conformal and conformal_mode != "threshold":
+        raise ValueError(
+            f"adaptive_conformal (ACI) is only defined for conformal_mode='threshold', "
+            f"got {conformal_mode!r} (W47)"
+        )
     # W43: normalize + validate the per-killzone conformal alpha (unknown kz / bad alpha -> ValueError)
     alpha_kz_map = _norm_alpha_kz(alpha_kz)
     if embargo_bars is None:
@@ -1303,6 +1425,12 @@ def train_advisor(
             "hmm_regimes": hmm_regimes,
             "seed_bag": seed_bag,
             "seed_bag_seeds": [seed + b for b in range(seed_bag)],
+            # W47: conformal set-construction mode + raps knobs (threshold + the
+            # single-default raps combo = byte-identical pre-W47 grid)
+            "conformal_mode": conformal_mode,
+            "raps_k_reg": [int(k) for k in k_reg_grid],
+            "raps_lambda": [float(l) for l in lam_grid],
+            "conformal_seed": c_seed,
             "act_rule": "conformal singleton {win} AND p_cal >= p_thresh; (alpha, p_thresh) "
             "tuned on the POOLED purged/embargoed val tails of all folds (tune_mode='pooled'; "
             "'per_fold' keeps the week-4 behavior); identical per fold and in the aggregate",
@@ -1693,6 +1821,11 @@ def train_advisor(
             b_e=b_pool,
             cost_arr=cost_pool,
             ev_mult_fixed=ev_mult,
+            # W47: conformal mode + raps grid + randomization seed passthrough
+            conformal_mode=conformal_mode,
+            raps_k_reg=k_reg_grid,
+            raps_lambda=lam_grid,
+            conformal_seed=c_seed,
         )
         # record the chosen (alpha, p_thresh) in config.json (ROUND6: one pair, recorded)
         _update_config_json(
@@ -1859,6 +1992,11 @@ def train_advisor(
                     else None
                 ),
                 ev_mult_fixed=ev_mult,
+                # W47: conformal mode + raps grid + randomization seed (per-fold path)
+                conformal_mode=conformal_mode,
+                raps_k_reg=k_reg_grid,
+                raps_lambda=lam_grid,
+                conformal_seed=c_seed,
             )
             conformal = t["conformal"]
             alpha_c = t["alpha"]
@@ -2221,6 +2359,13 @@ def train_advisor(
                 # W44: act-rule mode + EV multiplier (threshold mode: "threshold"/None)
                 "act_rule": pooled_tuning.get("act_rule", "threshold"),
                 "ev_mult": pooled_tuning.get("ev_mult"),
+                # W47: conformal set-construction mode + selected raps combo + grids
+                "conformal_mode": pooled_tuning.get("conformal_mode", "threshold"),
+                "raps_k_reg": pooled_tuning.get("raps_k_reg"),
+                "raps_lambda": pooled_tuning.get("raps_lambda"),
+                "raps_k_reg_grid": pooled_tuning.get("raps_k_reg_grid"),
+                "raps_lambda_grid": pooled_tuning.get("raps_lambda_grid"),
+                "conformal_seed": pooled_tuning.get("conformal_seed"),
                 "grid": pooled_tuning["grid"],
             }
             if pooled_tuning is not None
@@ -2249,6 +2394,14 @@ def train_advisor(
             if pooled_tuning is not None
             else {}
         ),
+        # W47 (audit Q5): conformal set-construction mode used for the OOS sets
+        # ("threshold" = pre-W47 byte-identical); the advisor object itself also
+        # carries conformal_mode/raps_k_reg/raps_lambda/conformal_seed
+        "conformal_mode": (
+            pooled_tuning.get("conformal_mode", "threshold") if pooled_tuning is not None else "threshold"
+        ),
+        "raps_k_reg": (pooled_tuning.get("raps_k_reg") if pooled_tuning is not None else None),
+        "raps_lambda": (pooled_tuning.get("raps_lambda") if pooled_tuning is not None else None),
         # week-6 (ROUND7): GBM mini-grid record + constant-model detector summary
         "lgbm_tuning": lgbm_tuning_record,
         "oos_proba_nunique": int(np.unique(oos_proba_raw[mask]).size) if mask.any() else 0,
@@ -2422,6 +2575,13 @@ def train_advisor(
         **({"hmm_regimes": hmm_regimes} if hmm_regimes else {}),
         **({"seed_bag": seed_bag, "seed_bag_models": {str(fc["wi"]): fc["models_b"] for fc in fold_cache}}
            if seed_bag > 1 else {}),
+        # W47: only present when the conformal mode is NOT the default threshold,
+        # so a default bundle is key-identical to pre-W47 (the advisor object in
+        # "conformal" carries the mode either way)
+        **({"conformal_mode": conformal_mode} if conformal_mode != "threshold" else {}),
+        **({"raps_k_reg": pooled_tuning["raps_k_reg"], "raps_lambda": pooled_tuning["raps_lambda"]}
+           if (conformal_mode == "raps" and pooled_tuning is not None) else {}),
+        **({"conformal_seed": c_seed} if conformal_mode != "threshold" else {}),
         "run_id": run_id,
         "exp": exp,
     }
