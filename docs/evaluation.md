@@ -430,7 +430,7 @@ invalidation, spec 2.3). Emitted by `--job features --variants` like the other a
 (`{"<dotted.path or glob>": "reason"}`) for fields a run could not produce — the gate prints the
 reason on the FAIL line. **A missing key is an explicit FAIL, never a pass.**
 
-## Edge gate — `scripts/eval_gate.py` (profiles v1 / v2 / v3 / v4)
+## Edge gate — `scripts/eval_gate.py` (profiles v1 / v2 / v3 / v4 / v5)
 
 ```
 PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json                 # default profile v1
@@ -439,6 +439,8 @@ PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile 
     --exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet   # W13 AM/PM-only ES gate
 PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v4 \
     --exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet   # W42: v2 + three-valued per-kz (ADR-0016)
+PYTHONPATH=src python scripts/eval_gate.py runs/<run_id>/metrics.json --profile v5 \
+    --exclude-killzones SB_London --oos runs/<run_id>/artifacts/oos_predictions.parquet   # W44: v4 + trading ext on SIZED rows (ADR-0017)
 PYTHONPATH=src python scripts/eval_gate.py --matrix matrix.json --profile v2             # matrix + Holm
 ```
 
@@ -446,11 +448,12 @@ Exit 0 = PASS, 1 = FAIL with a readable per-check report, 2 = unreadable input. 
 an explicit FAIL, never a pass. **v1 is the default and is byte-for-byte the ROUND5 gate** so
 all existing evals stay comparable; **v2 is the pre-registered ROUND11_next-phase §5 Tier-1
 gate** (W11-gate); **v3** = v2 + the additive W40 trading-metric gates; **v4** (W42, ADR-0016) = v2
-with a **three-valued per-killzone expectancy verdict** (see below). v1/v2/v3 output is unchanged by
-v4. **Promotion policy: unchanged** — the CI `model-eval-gate` job still runs the default (v1) gate on
+with a **three-valued per-killzone expectancy verdict** (see below); **v5** (W44, ADR-0017) = v4 +
+the trading ext, re-run on the **sized** rows (see below). v1/v2/v3/v4 output is unchanged by
+v5. **Promotion policy: unchanged** — the CI `model-eval-gate` job still runs the default (v1) gate on
 `evals/baseline.json`, and promoting a run still requires the **v2** gate (ROUND31 §5: "v2 stays the
-promotion gate"; `evals/README.md`). v4 is reported **alongside** v2 in future waves, never instead of
-it.
+promotion gate"; `evals/README.md`). v4 and v5 are reported **alongside** v2 in future waves, never
+instead of it.
 
 ### Profile v1 (ROUND5 P1, default — unchanged)
 
@@ -599,6 +602,45 @@ n=30, half-width ~0.68R vs point +0.069R); 40 is far below the champion AM n=247
 (ci_lo +0.014). The critique's pre-registered n_min=50 was considered; 40 is adopted and both values are
 recorded in the ADR. v1/v2/v3 are byte-identical (golden tests in `tests/test_eval_gate.py`); v4 is
 reported alongside v2, and **promotion still requires v2** (`evals/baseline.json` policy).
+
+### Profile v5 (W44, ADR-0017) — v4 checks re-run on SIZED returns (`ret_R*size`)
+
+Motivation (eval-threshold/contract change → ADR-0017): W15-a3 (ADR-0011) sizing writes a causal
+`size` column and the `--oos` recompute already emitted sized advisory keys
+(`cost_sweep_sized` / `oos_trading_sized`), but the gated rows stayed unit-size, so sizing could
+never affect a gate. W40's `kelly_p` shrank because the **pooled** val payoff b=0.557 blends TP/SL
+outcomes; the per-event `b_e = min(dist_dol_R, 2.0)` may fix the Kelly sign per event
+(`docs/research/sizing-risk-news-2026-12-19.md` §1.0) — testable only if sized returns are
+**gateable**. **v5 = the v4 check set + the W40 trading-ext gates, with every trading quantity
+read from the sized recompute**:
+
+- when the `--oos` parquet has a `size` column, the recompute also emits
+  `trading_metrics_ext_sized`, `per_year_sized`, `positive_year_fraction_sized`,
+  `acted_rule_sized` (adds `n_trades_sized` = acted rows with size>0) alongside
+  `cost_sweep_sized` / `oos_trading_sized`, and keeps the unit rows under `*_unit`
+  (`cost_sweep_unit`, `oos_trading_unit`, `trading_metrics_ext_unit`, `per_year_unit`, …).
+  `_sized_view(metrics)` re-points the trading keys at the sized blocks (incl.
+  `breakeven_cost_R` ← the sized sweep's own breakeven multiplier); `evaluate(profile="v5")` =
+  `_evaluate_v2(view, three_valued=True)` + `_evaluate_v3_trading_ext(view)`.
+- **size absent → unit**: no `size` column (the unit champion) or no `--oos` ⇒ size treated as 1
+  and v5 gates the unit rows (== v4 + unit trading ext); `main()` prints a `[note]` saying which
+  rows v5 gates.
+- classification checks (PR-AUC CI, MCC, ECE, Brier, coverage) are unchanged — sizing does not
+  touch `y`/`proba_cal`. `n_trades>=300` on the sized sweep counts acted rows with size>0 (a
+  size-0 row is not a trade). The v4 three-valued per-kz verdict applies to the sized per-kz
+  cells (`cost_sweep_sized[1.0].per_killzone.<kz>`), INSUFFICIENT reported not gating.
+- W44 fix in the sized path only: the sized `cost_sweep_with_ci` call now passes `dates=` (W33
+  day-block fix was previously unit-only) — without it the sized pooled bootstrap CI degenerated
+  to the point estimate on pooled (RangeIndex) parquets. Unit rows/notes untouched.
+- `run_p_value` reads the sized gated row; `--matrix` runs the DSR N=M check for v5; `render()`
+  titles v5 and tags INSUFFICIENT with ADR-0017.
+
+**What does NOT change:** v1/v2/v3/v4 byte-identical (golden tests
+`test_v1_v2_v3_golden_output_unchanged_by_v4`, `test_v1_v2_v3_v4_golden_output_unchanged_by_v5`);
+promotion still requires **v2** — v5 is reported alongside v2/v4, never instead of them.
+**Risks (ADR-0017):** sizing cannot create edge, only scale it (uniform size s scales cum_R and
+its CI by s); **sized ci_lo>0 while unit ci_lo<0 on the same events = cost-model red flag**,
+audit the cost model before believing it. W44 arm results: `docs/analysis/w44-sizing/`.
 
 ### Matrix mode + Holm (multiple-testing control, ROUND11_next-phase §4.2)
 
