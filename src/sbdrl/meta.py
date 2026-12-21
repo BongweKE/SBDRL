@@ -599,12 +599,24 @@ def replay_run_signals(
     p_thresh = float(tuning.get("p_thresh", 0.5))
     flat_mass = float(cfg_json.get("flat_mass", 0.0))
     alpha_margin = cfg_json.get("alpha_margin", 0.0)
+    # W47: honor the run's conformal set-construction mode (threshold default =
+    # pre-W47 byte-identical) when rebuilding the Mondrian advisor for the meta layer
+    conformal_mode = str(cfg_json.get("conformal_mode", tuning.get("conformal_mode", "threshold")))
+    raps_k_reg = cfg_json.get("raps_k_reg", [5])
+    raps_lambda = cfg_json.get("raps_lambda", [0.1])
+    conformal_seed = int(cfg_json.get("conformal_seed", 42))
     p_pool = np.concatenate(pooled_p)
     y_pool = np.concatenate(pooled_y)
     g_pool = np.concatenate(pooled_g)
     y3 = np.where(y_pool == 1, 1, -1)
     conf = MondrianConformalAdvisor(
-        alpha=alpha, flat_mass=flat_mass, alpha_margin=alpha_margin
+        alpha=alpha,
+        flat_mass=flat_mass,
+        alpha_margin=alpha_margin,
+        conformal_mode=conformal_mode,
+        raps_k_reg=int(raps_k_reg[0]) if isinstance(raps_k_reg, list) else int(raps_k_reg),
+        raps_lambda=float(raps_lambda[0]) if isinstance(raps_lambda, list) else float(raps_lambda),
+        conformal_seed=conformal_seed,
     ).fit(proba3(p_pool, flat_mass), y3, g_pool)
 
     frame = pd.DataFrame(

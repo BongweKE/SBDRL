@@ -76,6 +76,12 @@ seed-bag, docs/research/w46-hmm-seedbag-2026-12-19.md) — train passthrough fla
       # --hmm-regimes K>0: causal hmm_ regime features computed train-side from the
       #   features parquet's Close column (no pool rebuild); --seed-bag B: average the
       #   calibrated probas across B seeds before conformal. Both default off.
+# W47 (audit Q5: APS/RAPS conformal sets, docs/research/w47-aps-2026-12-19.md) —
+# train passthrough flags (all lowercase, at the END of the train region):
+#       modal run modal_app/app.py --job train --exp <exp> --gpu L40S --symbol POOL \
+#           ... [--conformal-mode aps|raps] [--raps-k-reg 1,2,3,5] [--raps-lambda 0.05,0.1,0.2]
+#   --conformal-mode threshold (default) is byte-identical to pre-W47; aps/raps switch
+#   the conformal SET construction (Mondrian per-killzone + act rule unchanged).
 """
 
 from __future__ import annotations
@@ -859,6 +865,9 @@ def train(
     ev_tp_r: str = "",  # W44: payoff cap tp_r for label-variant arms, e.g. "1.5" (empty -> cfg default)
     hmm_regimes: int = 0,  # W46: 0=off | 2..6 — compute the causal hmm_ regime group train-side
     seed_bag: int = 1,  # W46: seed-bag ensemble B (avg calibrated probas across B seeds pre-conformal)
+    conformal_mode: str = "threshold",  # W47: threshold (default, pre-W47) | aps | raps
+    raps_k_reg: str = "5",  # W47: --raps-k-reg passthrough, comma list e.g. "1,2,3,5"
+    raps_lambda: str = "0.1",  # W47: --raps-lambda passthrough, comma list e.g. "0.05,0.1,0.2"
 ) -> dict:
     """Train the GBM advisor under anchored walk-forward on /data; artifacts to /runs/<run_id>.
 
@@ -900,6 +909,16 @@ def train(
         raise SystemExit(f"--hmm-regimes must be 0 (off) or 2..6, got {hmm_regimes!r}")
     if not (1 <= int(seed_bag) <= 50):
         raise SystemExit(f"--seed-bag must be in 1..50, got {seed_bag!r}")
+    # W47: validate the conformal-mode / raps passthrough flags early (loud, never silent)
+    if conformal_mode not in ("threshold", "aps", "raps"):
+        raise SystemExit(f"unknown --conformal-mode {conformal_mode!r}; choose threshold|aps|raps")
+    try:
+        from sbdrl.models.calibration import parse_raps_grid
+
+        raps_k_reg_t = parse_raps_grid(raps_k_reg, name="--raps-k-reg", integer=True)
+        raps_lambda_t = parse_raps_grid(raps_lambda, name="--raps-lambda", integer=False)
+    except ValueError as exc:
+        raise SystemExit(f"bad --raps-k-reg/--raps-lambda: {exc!r}") from exc
     gpu_info = _assert_gpu_visible(gpu)
     _print_cost(timeout_s, gpu)
 
@@ -1017,6 +1036,9 @@ def train(
         ev_tp_r=ev_tp_r_f,  # W44: --ev-tp-r passthrough (payoff cap for label variants)
         hmm_regimes=hmm_regimes,  # W46: --hmm-regimes passthrough (causal hmm_ regime group)
         seed_bag=seed_bag,  # W46: --seed-bag passthrough (avg calibrated probas over B seeds)
+        conformal_mode=conformal_mode,  # W47: --conformal-mode passthrough (threshold|aps|raps)
+        raps_k_reg=raps_k_reg_t,  # W47: --raps-k-reg passthrough (parsed tuple)
+        raps_lambda=raps_lambda_t,  # W47: --raps-lambda passthrough (parsed tuple)
     )
     modal.Volume.from_name("sbdrl-runs").commit()
     modal.Volume.from_name("sbdrl-models").commit()
@@ -2009,6 +2031,9 @@ def main(
     news2_events_file: str = NEWS2_EVENTS_PARQUET,  # processed news2 events parquet name
     hmm_regimes: int = 0,  # W46: --hmm-regimes passthrough to --job train (0=off | 2..6)
     seed_bag: int = 1,  # W46: --seed-bag passthrough to --job train (B seeds, avg cal probas)
+    conformal_mode: str = "threshold",  # W47: --conformal-mode passthrough (threshold|aps|raps)
+    raps_k_reg: str = "5",  # W47: --raps-k-reg passthrough to --job train (comma list)
+    raps_lambda: str = "0.1",  # W47: --raps-lambda passthrough to --job train (comma list)
 ):
     yrs = [int(y) for y in years.split(",") if y.strip()]
     # Resolve --dataset/--symbol through HF_DATASETS (incl. parquet "symbols" entries,
@@ -2128,6 +2153,9 @@ def main(
                 ev_tp_r=ev_tp_r,  # W44: --ev-tp-r passthrough (string; "" -> cfg default)
                 hmm_regimes=hmm_regimes,  # W46: --hmm-regimes passthrough (hmm_ regime group)
                 seed_bag=seed_bag,  # W46: --seed-bag passthrough (seed-bag ensemble B)
+                conformal_mode=conformal_mode,  # W47: --conformal-mode passthrough (threshold|aps|raps)
+                raps_k_reg=raps_k_reg,  # W47: --raps-k-reg passthrough (comma list)
+                raps_lambda=raps_lambda,  # W47: --raps-lambda passthrough (comma list)
             )
         )
     elif job == "eval":

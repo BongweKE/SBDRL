@@ -273,3 +273,44 @@ Design: `docs/research/w46-hmm-seedbag-2026-12-19.md`; results: `docs/analysis/w
   `config.json` (`seed_bag`, `seed_bag_seeds`) and `metrics.json` (`seed_bag`); the shipped
   bundle gains `seed_bag`/`seed_bag_models` keys only when B>1. Modal passthrough:
   `--job train --seed-bag B` (and `--hmm-regimes K` for the hmm_ group).
+
+## W47 layers: APS/RAPS conformal sets (`--conformal-mode {threshold,aps,raps}`, audit Q5)
+
+Design: `docs/research/w47-aps-2026-12-19.md`; results: `docs/analysis/w47-aps/`.
+
+- **Set-construction modes** (`src/sbdrl/models/calibration.py`, selected by
+  `train_advisor(conformal_mode=...)` / Modal `--conformal-mode`):
+  - `threshold` (DEFAULT, byte-identical to pre-W47): score `s = 1 - p_true`, set
+    `{c : p_c >= 1 - q_hat}`.
+  - `aps` — **adaptive prediction sets** (Romano et al. 2020, arXiv:2006.02544):
+    `APSConformalAdvisor`, score = randomized cumulative proba up to and including
+    the true class `cum_{j: p_(j)>p_y} p_(j) + U*p_y` (`U ~ U(0,1)`), set =
+    `{y : cum + U*p_y <= q_hat}` with a fresh `U` per row. The set adapts to the
+    whole proba vector (peaked proba -> small sets, flat proba -> large sets)
+    instead of a single cutoff; the marginal `coverage >= 1 - alpha` guarantee
+    holds for any conformity score.
+  - `raps` — **regularized APS** (Angelopoulos et al. 2021, arXiv:2009.14715):
+    `RAPSConformalAdvisor` adds `lambda * max(0, rank - k_reg)` to the score.
+    NOTE: with K=3 classes, `k_reg >= 3` degenerates RAPS == APS, so the
+    informative grid is `k_reg < 3` (defaults `k_reg=5, lambda=0.1` are the paper
+    defaults; `--raps-k-reg 1,2,3,5 --raps-lambda 0.05,0.1,0.2` sweeps a small grid
+    on the pooled val tail inside `tune_act_rule`).
+- **Mondrian preserved**: `MondrianConformalAdvisor(conformal_mode=...)` builds one
+  advisor of the selected class PER KILLZONE (per-group finite-sample guarantee
+  holds for any conformity score); `predict_set` keeps the threshold fast path
+  byte-identical and delegates to the per-group cumulative sets for aps/raps.
+  The **act rule is unchanged**: singleton `{win}` AND `p_cal >= p_thresh`.
+- **Deterministic randomization**: every `U` comes from
+  `np.random.default_rng(conformal_seed)` (default = the run `seed`) re-seeded per
+  call — sets are a pure function of (probas, seed), never the global RNG (the
+  threshold mode draws nothing). Probas are clipped to [0,1] before sorting —
+  zero NaN. ACI (`adaptive_conformal`) is threshold-only and raises for aps/raps.
+- Recorded in `config.json` (`conformal_mode`, `raps_k_reg`, `raps_lambda`,
+  `conformal_seed`), `metrics.json["tuning"]` + `metrics.json["conformal_mode"]`;
+  the shipped bundle gains `conformal_mode`/`raps_*`/`conformal_seed` keys only
+  when the mode is non-default (default bundle key-identical to pre-W47).
+  Modal passthrough (all lowercase, end of the train region):
+  `--job train --conformal-mode aps|raps [--raps-k-reg 1,2,3,5] [--raps-lambda 0.05,0.1,0.2]`.
+  Tests: `tests/test_w47_aps.py` (marginal coverage on skewed synthetic probas,
+  RAPS <= APS set size, byte-identical default, group-local leakage-free
+  quantiles, validation).
