@@ -11,5 +11,5 @@ vectorbt>=0.26        # fast backtesting sweeps (free tier)
 duckdb>=2.0.1
 seaborn>=0.13
 plotly>=7.2.0
-scikit-fuzzy>=0.4     # legacy fuzzy preprocessing (from archive)
+scikit-fuzzy>=0.5.0     # legacy fuzzy preprocessing (from archive)
 scikit-fda>=0.9       # legacy MBD/FDDR (from archive)
